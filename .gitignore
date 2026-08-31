@@ -4,3 +4,5 @@ sdkconfig
 sdkconfig.old
 dependencies.lock
 sdkconfig.defaults.local
+output.txt
+*.log
