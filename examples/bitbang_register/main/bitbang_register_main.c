@@ -20,6 +20,7 @@
 #include "esp_app_desc.h"
 #include "com/amazonaws/kinesis/video/utils/Include.h"
 #include "esp_log.h"
+#include "esp_heap_caps.h"
 #include "esp_wifi.h"
 #include "esp_event.h"
 #include "esp_netif.h"
@@ -106,6 +107,22 @@ static void on_state(bitbang_protocol_state_t state, void *user)
     }
 }
 
+/* Internal DRAM and PSRAM, current free and lowest ever seen. */
+static void heap_report(const char *tag)
+{
+    size_t i_free = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    size_t i_min  = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
+    size_t i_tot  = heap_caps_get_total_size(MALLOC_CAP_INTERNAL);
+    size_t p_free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+    size_t p_min  = heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM);
+    size_t p_tot  = heap_caps_get_total_size(MALLOC_CAP_SPIRAM);
+
+    ESP_LOGI(TAG, "%s: internal %u/%u free (low %u) | psram %u/%u free (low %u)",
+             tag,
+             (unsigned) i_free, (unsigned) i_tot, (unsigned) i_min,
+             (unsigned) p_free, (unsigned) p_tot, (unsigned) p_min);
+}
+
 void app_main(void)
 {
     esp_err_t err = nvs_flash_init();
@@ -159,6 +176,7 @@ void app_main(void)
     ESP_LOGW(TAG, "KVS debug logging on -- noisy, and it logs from the ICE task");
 #endif
     ESP_LOGI(TAG, "webrtc initialized, data-channel only");
+    heap_report("after init");
 
     /* After app_webrtc_init, not before: init runs bitbang_protocol_init,
      * which zeroes the protocol state and would drop an observer set
@@ -170,7 +188,11 @@ void app_main(void)
         return;
     }
 
+    /* PSRAM holds no static sections, so its use is invisible to the linker
+     * and only a runtime probe can answer for it. Low-water marks matter
+     * more than the instantaneous figure: a session peaks and then frees. */
     while (1) {
+        heap_report("heap");
         vTaskDelay(pdMS_TO_TICKS(10000));
     }
 }
