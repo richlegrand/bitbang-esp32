@@ -1,6 +1,25 @@
 --- a/components/app_webrtc/src/app_webrtc.c
 +++ b/components/app_webrtc/src/app_webrtc.c
-@@ -2089,6 +2089,29 @@
+@@ -1237,8 +1237,16 @@
+             /*
+              * For viewer, session should already exist. Use unified interface to process the answer.
+              */
+-            pAppWebRTCSession = pSampleConfiguration->webrtcSessionList[0];
+-            CHK(pAppWebRTCSession != NULL, STATUS_INVALID_OPERATION);
++            /* LOCAL PATCH (BitBang): route the answer to the session it
++             * belongs to. pAppWebRTCSession was already resolved from
++             * peer_client_id through the hash table above; this used to
++             * overwrite it with webrtcSessionList[0], which is right only
++             * while exactly one session exists. With two, every answer lands
++             * on the oldest: that session gets a stranger's answer and fails
++             * ICE on the 12s timeout, and the session the answer was meant
++             * for waits for one that never arrives. */
++            CHK_ERR(peerConnectionFound && pAppWebRTCSession != NULL, STATUS_INVALID_OPERATION,
++                    "No session for answer from peer %s", pWebRtcMessage->peer_client_id);
+ 
+             pc_interface = gWebRtcAppConfig.peer_connection_if;
+ 
+@@ -2089,6 +2097,29 @@
              CHK(FALSE, STATUS_INTERNAL_ERROR);
          }
  
