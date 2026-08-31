@@ -43,3 +43,13 @@ CONFIG_PARTITION_TABLE_OFFSET=0x8000
 
 # Wi-Fi credentials live in sdkconfig.defaults.local, which is not tracked.
 # Copy sdkconfig.defaults.local.example and fill it in.
+
+# Two concurrent sessions is the SDK default, and a browser tab left open
+# holds one -- a second device then fills the table and a third connection
+# is refused with "Max streaming sessions reached".
+CONFIG_KVS_MAX_CONCURRENT_STREAMS=4
+
+# Raised to match. Each session opens two UDP sockets (host and srflx), and
+# the signaling WebSocket and DNS want their own; the SDK's own note is that
+# 3 streams needed 16. Staying under 61 keeps FD_SETSIZE out of it.
+CONFIG_LWIP_MAX_SOCKETS=24
