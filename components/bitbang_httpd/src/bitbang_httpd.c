@@ -1,0 +1,486 @@
+/*
+ * SWSP <-> loopback HTTP bridge. See bitbang_httpd.h for why.
+ *
+ * One SWSP stream becomes one HTTP request. The data-channel task only ever
+ * enqueues; a worker does the request, because esp_http_client blocks and a
+ * streaming response does not end until the client goes away.
+ */
+
+#include <string.h>
+#include <stdlib.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/queue.h"
+#include "freertos/semphr.h"
+#include "esp_log.h"
+#include "esp_heap_caps.h"
+#include "esp_http_client.h"
+#include "cJSON.h"
+#include "bitbang_httpd.h"
+#include "bitbang_verify.h"
+
+static const char *TAG = "bitbang_httpd";
+
+#define SWSP_HEADER        8
+#define SWSP_FLAG_SYN      0x0001
+#define SWSP_FLAG_MORE     0x0002
+#define SWSP_FLAG_FIN      0x0004
+#define SWSP_FLAG_DAT      0x0000
+
+#define DEFAULT_WORKERS    4
+#define DEFAULT_STACK      (8 * 1024)
+#define MAX_STREAMS        16
+#define BODY_CHUNK_MAX     2048   /* bytes read from the local server at a time */
+#define PEER_ID_MAX        64
+
+/* A request the data-channel task has parked for a worker. Request bodies
+ * arrive as later frames, so the worker waits on body_q rather than getting
+ * everything up front. */
+typedef struct {
+    bool        in_use;
+    uint32_t    stream;
+    char        peer_id[PEER_ID_MAX];
+    void       *dc;
+    char       *method;      /* heap, owned here */
+    char       *path;        /* heap, owned here */
+    cJSON      *headers;     /* heap, owned here */
+    int         content_length;   /* -1 when unknown */
+    QueueHandle_t body_q;    /* struct body_chunk *, NULL when there is no body */
+    volatile bool cancelled;
+} stream_t;
+
+struct body_chunk {
+    uint8_t *data;   /* NULL marks end of body */
+    size_t   len;
+};
+
+static struct {
+    bitbang_httpd_config_t cfg;
+    QueueHandle_t   work_q;          /* stream_t * */
+    SemaphoreHandle_t lock;
+    stream_t        streams[MAX_STREAMS];
+    bool            started;
+} g;
+
+/* -- stream table -- */
+
+static stream_t *stream_find(const char *peer_id, uint32_t stream)
+{
+    for (int i = 0; i < MAX_STREAMS; i++) {
+        stream_t *s = &g.streams[i];
+        if (s->in_use && s->stream == stream &&
+            strncmp(s->peer_id, peer_id, PEER_ID_MAX) == 0) {
+            return s;
+        }
+    }
+    return NULL;
+}
+
+static stream_t *stream_alloc(void)
+{
+    for (int i = 0; i < MAX_STREAMS; i++) {
+        if (!g.streams[i].in_use) {
+            memset(&g.streams[i], 0, sizeof(g.streams[i]));
+            g.streams[i].in_use = true;
+            g.streams[i].content_length = -1;
+            return &g.streams[i];
+        }
+    }
+    return NULL;
+}
+
+static void stream_free(stream_t *s)
+{
+    if (s->body_q) {
+        struct body_chunk c;
+        while (xQueueReceive(s->body_q, &c, 0) == pdTRUE) {
+            free(c.data);
+        }
+        vQueueDelete(s->body_q);
+    }
+    free(s->method);
+    free(s->path);
+    cJSON_Delete(s->headers);
+    memset(s, 0, sizeof(*s));
+}
+
+/* -- response side -- */
+
+/* Collected by the event handler while esp_http_client reads the response
+ * head, then sent as the SWSP response SYN. */
+struct resp_ctx {
+    cJSON *headers;
+};
+
+static esp_err_t on_client_event(esp_http_client_event_t *evt)
+{
+    struct resp_ctx *r = (struct resp_ctx *) evt->user_data;
+    if (evt->event_id == HTTP_EVENT_ON_HEADER && r != NULL && r->headers != NULL) {
+        /* Hop-by-hop headers describe the loopback connection, not the
+         * response, and SWSP does its own framing. Passing them through
+         * would tell the browser to expect a transfer encoding that is no
+         * longer there. */
+        if (strcasecmp(evt->header_key, "Transfer-Encoding") != 0 &&
+            strcasecmp(evt->header_key, "Connection") != 0 &&
+            strcasecmp(evt->header_key, "Keep-Alive") != 0) {
+            cJSON_AddStringToObject(r->headers, evt->header_key, evt->header_value);
+        }
+    }
+    return ESP_OK;
+}
+
+static int send_response_syn(stream_t *s, int status, cJSON *headers)
+{
+    cJSON *meta = cJSON_CreateObject();
+    if (meta == NULL) {
+        return -1;
+    }
+    cJSON_AddNumberToObject(meta, "status", status);
+    cJSON_AddItemToObject(meta, "headers", headers);   /* meta takes ownership */
+
+    char *s_meta = cJSON_PrintUnformatted(meta);
+    cJSON_Delete(meta);
+    if (s_meta == NULL) {
+        return -1;
+    }
+    int rc = bitbang_swsp_send_frame(s->peer_id, s->dc, s->stream,
+                                     SWSP_FLAG_SYN, s_meta, strlen(s_meta));
+    cJSON_free(s_meta);
+    return rc;
+}
+
+static void send_error(stream_t *s, int status, const char *msg)
+{
+    cJSON *h = cJSON_CreateObject();
+    if (h != NULL) {
+        cJSON_AddStringToObject(h, "Content-Type", "text/plain; charset=utf-8");
+    }
+    if (send_response_syn(s, status, h) == 0) {
+        bitbang_swsp_send_frame(s->peer_id, s->dc, s->stream,
+                                SWSP_FLAG_DAT, msg, strlen(msg));
+        bitbang_swsp_send_frame(s->peer_id, s->dc, s->stream,
+                                SWSP_FLAG_FIN, "", 0);
+    }
+}
+
+/* -- the worker -- */
+
+static void copy_request_headers(esp_http_client_handle_t c, stream_t *s)
+{
+    if (s->headers == NULL) {
+        return;
+    }
+    const cJSON *h = NULL;
+    cJSON_ArrayForEach(h, s->headers) {
+        if (h->string == NULL || !cJSON_IsString(h)) {
+            continue;
+        }
+        /* Host is set from the URL; letting the browser's Host through would
+         * name a machine this request is not going to. */
+        if (strcasecmp(h->string, "Host") == 0) {
+            continue;
+        }
+        esp_http_client_set_header(c, h->string, cJSON_GetStringValue(h));
+    }
+}
+
+/* Pull the request body off body_q and write it to the local server. */
+static int write_request_body(esp_http_client_handle_t c, stream_t *s)
+{
+    if (s->body_q == NULL) {
+        return 0;
+    }
+    for (;;) {
+        struct body_chunk chunk;
+        if (xQueueReceive(s->body_q, &chunk, pdMS_TO_TICKS(30000)) != pdTRUE) {
+            ESP_LOGW(TAG, "stream %u: timed out waiting for request body",
+                     (unsigned) s->stream);
+            return -1;
+        }
+        if (chunk.data == NULL) {
+            return 0;            /* end of body */
+        }
+        int written = 0;
+        while (written < (int) chunk.len) {
+            int n = esp_http_client_write(c, (const char *) chunk.data + written,
+                                          chunk.len - written);
+            if (n < 0) {
+                free(chunk.data);
+                return -1;
+            }
+            written += n;
+        }
+        free(chunk.data);
+    }
+}
+
+static void do_request(stream_t *s)
+{
+    char url[512];
+    snprintf(url, sizeof(url), "http://%s:%u%s",
+             g.cfg.host, (unsigned) g.cfg.port, s->path ? s->path : "/");
+
+    struct resp_ctx rctx = { .headers = cJSON_CreateObject() };
+    esp_http_client_config_t cc = {
+        .url = url,
+        .event_handler = on_client_event,
+        .user_data = &rctx,
+        .timeout_ms = 30000,
+        .disable_auto_redirect = true,   /* the browser follows its own */
+    };
+
+    esp_http_client_handle_t c = esp_http_client_init(&cc);
+    if (c == NULL) {
+        send_error(s, 500, "bridge: client init failed\n");
+        goto done;
+    }
+
+    esp_http_client_method_t m = HTTP_METHOD_GET;
+    if (s->method != NULL) {
+        if      (!strcasecmp(s->method, "POST"))   m = HTTP_METHOD_POST;
+        else if (!strcasecmp(s->method, "PUT"))    m = HTTP_METHOD_PUT;
+        else if (!strcasecmp(s->method, "DELETE")) m = HTTP_METHOD_DELETE;
+        else if (!strcasecmp(s->method, "HEAD"))   m = HTTP_METHOD_HEAD;
+        else if (!strcasecmp(s->method, "PATCH"))  m = HTTP_METHOD_PATCH;
+    }
+    esp_http_client_set_method(c, m);
+    copy_request_headers(c, s);
+
+    /* -1 for an unknown length makes esp_http_client use chunked upload,
+     * which is right when the browser did not say how long the body is. */
+    int write_len = (s->body_q != NULL) ? s->content_length : 0;
+    esp_err_t err = esp_http_client_open(c, write_len);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "stream %u: open %s: %s", (unsigned) s->stream, url,
+                 esp_err_to_name(err));
+        send_error(s, 502, "bridge: local server did not answer\n");
+        goto done;
+    }
+
+    if (write_request_body(c, s) != 0) {
+        send_error(s, 400, "bridge: request body failed\n");
+        goto done;
+    }
+
+    if (esp_http_client_fetch_headers(c) < 0) {
+        send_error(s, 502, "bridge: no response head\n");
+        goto done;
+    }
+
+    int status = esp_http_client_get_status_code(c);
+    cJSON *headers = rctx.headers;
+    rctx.headers = NULL;                       /* ownership moves */
+    if (send_response_syn(s, status, headers) != 0) {
+        goto done;
+    }
+
+    /* Body. esp_http_client has already undone any chunked encoding, so
+     * what comes back here is the payload itself. */
+    char *buf = malloc(BODY_CHUNK_MAX);
+    if (buf == NULL) {
+        goto done;
+    }
+    for (;;) {
+        int n = esp_http_client_read(c, buf, BODY_CHUNK_MAX);
+        if (n < 0) {
+            ESP_LOGW(TAG, "stream %u: read failed", (unsigned) s->stream);
+            break;
+        }
+        if (n == 0) {
+            break;
+        }
+        if (s->cancelled) {
+            break;
+        }
+        if (bitbang_swsp_send_frame(s->peer_id, s->dc, s->stream,
+                                    SWSP_FLAG_DAT, buf, (size_t) n) != 0) {
+            break;
+        }
+    }
+    free(buf);
+    bitbang_swsp_send_frame(s->peer_id, s->dc, s->stream, SWSP_FLAG_FIN, "", 0);
+    ESP_LOGI(TAG, "stream %u: %s %s -> %d", (unsigned) s->stream,
+             s->method ? s->method : "GET", s->path ? s->path : "/", status);
+
+done:
+    cJSON_Delete(rctx.headers);
+    if (c != NULL) {
+        esp_http_client_close(c);
+        esp_http_client_cleanup(c);
+    }
+    xSemaphoreTake(g.lock, portMAX_DELAY);
+    stream_free(s);
+    xSemaphoreGive(g.lock);
+}
+
+static void worker_task(void *arg)
+{
+    (void) arg;
+    for (;;) {
+        stream_t *s = NULL;
+        if (xQueueReceive(g.work_q, &s, portMAX_DELAY) == pdTRUE && s != NULL) {
+            do_request(s);
+        }
+    }
+}
+
+/* -- the data-channel side -- */
+
+static int on_syn(const char *peer_id, void *dc, uint32_t stream,
+                  uint16_t flags, const uint8_t *payload, size_t len)
+{
+    cJSON *req = cJSON_ParseWithLength((const char *) payload, len);
+    if (req == NULL) {
+        ESP_LOGW(TAG, "stream %u: request metadata is not json",
+                 (unsigned) stream);
+        return -1;
+    }
+
+    xSemaphoreTake(g.lock, portMAX_DELAY);
+    stream_t *s = stream_alloc();
+    xSemaphoreGive(g.lock);
+    if (s == NULL) {
+        ESP_LOGW(TAG, "stream %u: no free slot", (unsigned) stream);
+        cJSON_Delete(req);
+        return -1;
+    }
+
+    s->stream = stream;
+    s->dc = dc;
+    strncpy(s->peer_id, peer_id ? peer_id : "", PEER_ID_MAX - 1);
+
+    const cJSON *m  = cJSON_GetObjectItem(req, "method");
+    const cJSON *pa = cJSON_GetObjectItem(req, "pathname");
+    const cJSON *cl = cJSON_GetObjectItem(req, "contentLength");
+    const cJSON *ct = cJSON_GetObjectItem(req, "contentType");
+    s->method = strdup(cJSON_IsString(m) ? cJSON_GetStringValue(m) : "GET");
+    s->path   = strdup(cJSON_IsString(pa) ? cJSON_GetStringValue(pa) : "/");
+    if (cJSON_IsNumber(cl)) {
+        s->content_length = cl->valueint;
+    }
+
+    cJSON *hdrs = cJSON_GetObjectItem(req, "headers");
+    if (cJSON_IsObject(hdrs)) {
+        s->headers = cJSON_Duplicate(hdrs, true);
+    } else {
+        s->headers = cJSON_CreateObject();
+    }
+    if (cJSON_IsString(ct) && s->headers != NULL) {
+        cJSON_AddStringToObject(s->headers, "Content-Type",
+                                cJSON_GetStringValue(ct));
+    }
+    cJSON_Delete(req);
+
+    /* SYN|FIN means the whole request arrived in one frame and there is no
+     * body to wait for. Anything else, and DAT frames are still coming. */
+    if (!(flags & SWSP_FLAG_FIN)) {
+        s->body_q = xQueueCreate(8, sizeof(struct body_chunk));
+        if (s->body_q == NULL) {
+            xSemaphoreTake(g.lock, portMAX_DELAY);
+            stream_free(s);
+            xSemaphoreGive(g.lock);
+            return -1;
+        }
+    }
+
+    if (xQueueSend(g.work_q, &s, 0) != pdTRUE) {
+        ESP_LOGW(TAG, "stream %u: work queue full", (unsigned) stream);
+        send_error(s, 503, "bridge: too many requests in flight\n");
+        xSemaphoreTake(g.lock, portMAX_DELAY);
+        stream_free(s);
+        xSemaphoreGive(g.lock);
+        return -1;
+    }
+    return 0;
+}
+
+int bitbang_httpd_on_frame(const char *peer_id, void *dc, uint32_t stream,
+                           uint16_t flags, const uint8_t *payload, size_t len)
+{
+    if (!g.started) {
+        return -1;
+    }
+    if (flags & SWSP_FLAG_SYN) {
+        return on_syn(peer_id, dc, stream, flags, payload, len);
+    }
+
+    xSemaphoreTake(g.lock, portMAX_DELAY);
+    stream_t *s = stream_find(peer_id ? peer_id : "", stream);
+    QueueHandle_t q = (s != NULL) ? s->body_q : NULL;
+    xSemaphoreGive(g.lock);
+    if (q == NULL) {
+        return -1;
+    }
+
+    struct body_chunk chunk = { .data = NULL, .len = 0 };
+    if (len > 0) {
+        chunk.data = malloc(len);
+        if (chunk.data == NULL) {
+            return -1;
+        }
+        memcpy(chunk.data, payload, len);
+        chunk.len = len;
+        if (xQueueSend(q, &chunk, pdMS_TO_TICKS(5000)) != pdTRUE) {
+            free(chunk.data);
+            return -1;
+        }
+    }
+    if (flags & SWSP_FLAG_FIN) {
+        struct body_chunk end = { .data = NULL, .len = 0 };
+        xQueueSend(q, &end, pdMS_TO_TICKS(5000));
+    }
+    return 0;
+}
+
+void bitbang_httpd_forget_peer(const char *peer_id)
+{
+    if (!g.started || peer_id == NULL) {
+        return;
+    }
+    xSemaphoreTake(g.lock, portMAX_DELAY);
+    for (int i = 0; i < MAX_STREAMS; i++) {
+        stream_t *s = &g.streams[i];
+        if (s->in_use && strncmp(s->peer_id, peer_id, PEER_ID_MAX) == 0) {
+            /* The worker owns the slot; ask it to stop rather than freeing
+             * underneath it. */
+            s->cancelled = true;
+            if (s->body_q != NULL) {
+                struct body_chunk end = { .data = NULL, .len = 0 };
+                xQueueSend(s->body_q, &end, 0);
+            }
+        }
+    }
+    xSemaphoreGive(g.lock);
+}
+
+esp_err_t bitbang_httpd_bridge_start(const bitbang_httpd_config_t *cfg)
+{
+    if (g.started) {
+        return ESP_OK;
+    }
+    g.cfg = cfg ? *cfg : (bitbang_httpd_config_t){ 0 };
+    if (g.cfg.host == NULL)    g.cfg.host = "127.0.0.1";
+    if (g.cfg.port == 0)       g.cfg.port = 80;
+    if (g.cfg.workers == 0)    g.cfg.workers = DEFAULT_WORKERS;
+    if (g.cfg.worker_stack == 0) g.cfg.worker_stack = DEFAULT_STACK;
+
+    g.lock = xSemaphoreCreateMutex();
+    g.work_q = xQueueCreate(MAX_STREAMS, sizeof(stream_t *));
+    if (g.lock == NULL || g.work_q == NULL) {
+        return ESP_ERR_NO_MEM;
+    }
+
+    for (int i = 0; i < g.cfg.workers; i++) {
+        char name[16];
+        snprintf(name, sizeof(name), "bb_http%d", i);
+        if (xTaskCreate(worker_task, name, g.cfg.worker_stack, NULL, 5, NULL)
+                != pdPASS) {
+            return ESP_ERR_NO_MEM;
+        }
+    }
+    g.started = true;
+    bitbang_swsp_set_stream_handler(bitbang_httpd_on_frame);
+    ESP_LOGI(TAG, "bridging to http://%s:%u with %u workers",
+             g.cfg.host, (unsigned) g.cfg.port, (unsigned) g.cfg.workers);
+    return ESP_OK;
+}

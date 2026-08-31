@@ -156,8 +156,20 @@ static void on_dc_message(uint64_t custom, void *dc, const char *peer_id,
                  (unsigned) sid, flags, plen, (unsigned) len);
         if (sid == 0) {
             bitbang_swsp_handle_control(peer_id, dc, msg, len);
-        } else if (flags & 0x0001) {
-            bitbang_http_handle_request(peer_id, dc, sid, msg, len);
+        } else {
+            /* The bridge wants every frame on a stream, not just the SYN --
+             * a request body arrives as DAT frames after it. Without a
+             * bridge, only the SYN means anything to the built-in answer. */
+            bitbang_swsp_stream_fn fn = bitbang_swsp_get_stream_handler();
+            if (fn != NULL) {
+                /* plen, not len - 8: the header's length is authoritative
+                 * and a frame can arrive with padding after it. */
+                size_t avail = len - 8;
+                fn(peer_id, dc, sid, flags, msg + 8,
+                   plen < avail ? plen : avail);
+            } else if (flags & 0x0001) {
+                bitbang_http_handle_request(peer_id, dc, sid, msg, len);
+            }
         }
     } else {
         ESP_LOGI(TAG, "swsp in: runt frame, %u bytes", (unsigned) len);

@@ -320,6 +320,18 @@ static const char BB_HELLO[] =
 
 static const char BB_MISSING[] = "not found\n";
 
+static bitbang_swsp_stream_fn s_stream_fn;
+
+void bitbang_swsp_set_stream_handler(bitbang_swsp_stream_fn fn)
+{
+    s_stream_fn = fn;
+}
+
+bitbang_swsp_stream_fn bitbang_swsp_get_stream_handler(void)
+{
+    return s_stream_fn;
+}
+
 int bitbang_http_handle_request(const char *peer_id, void *dc,
                                 uint32_t stream,
                                 const uint8_t *frame, size_t len)

@@ -1,0 +1,45 @@
+/*
+ * Bridge between BitBang's SWSP streams and an ordinary esp_http_server
+ * running on loopback.
+ *
+ * The point is that the user's HTTP program is not modified at all. It calls
+ * httpd_start() and registers handlers exactly as it would for Wi-Fi; this
+ * bridge turns each inbound SWSP stream into a real HTTP request against
+ * 127.0.0.1 and turns the response back into SWSP frames.
+ *
+ * Reusing esp_http_server rather than reimplementing its API means request
+ * parsing, URI matching, wildcards, chunked encoding, and the WebSocket
+ * upgrade all keep working, because they are the same code that works today.
+ * It also means the program's concurrency behaves exactly as it does over
+ * Wi-Fi -- a handler that blocks still blocks its own server and nothing
+ * else, and a program that starts two servers still gets two.
+ *
+ * The cost is a copy of every byte through lwIP loopback. Measure before
+ * trading it for something cleverer.
+ */
+#pragma once
+
+#include <stddef.h>
+#include <stdint.h>
+#include "esp_err.h"
+
+typedef struct {
+    const char *host;        /* where the user's server listens; "127.0.0.1" */
+    uint16_t    port;        /* and on what port; 80 */
+    uint8_t     workers;     /* concurrent bridged requests, 0 for the default */
+    uint32_t    worker_stack;/* bytes, 0 for the default */
+} bitbang_httpd_config_t;
+
+/* Start the worker pool. Call once, after the local server is listening. */
+esp_err_t bitbang_httpd_bridge_start(const bitbang_httpd_config_t *cfg);
+
+/* Hand one SWSP frame to the bridge. Returns 0 if the bridge took it.
+ *
+ * Runs on the data-channel task, so it only ever parks work on a queue --
+ * the HTTP request itself happens on a worker, because esp_http_client
+ * blocks and a streaming response never finishes on its own. */
+int bitbang_httpd_on_frame(const char *peer_id, void *dc, uint32_t stream,
+                           uint16_t flags, const uint8_t *payload, size_t len);
+
+/* Drop any streams belonging to a peer that has gone away. */
+void bitbang_httpd_forget_peer(const char *peer_id);

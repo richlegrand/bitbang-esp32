@@ -21,6 +21,18 @@ void bitbang_verify_reset(void);
 int bitbang_swsp_handle_control(const char *peer_id, void *dc,
                                 const uint8_t *frame, size_t len);
 
+/* Take over non-zero streams. The bridge in bitbang_httpd registers itself
+ * here; the built-in hello-world answer below is what runs when nothing
+ * does. Registration rather than a direct call because bitbang_httpd
+ * depends on this component, and the dependency cannot run both ways.
+ *
+ * Called on the data-channel task: park work, do not do it here. */
+typedef int (*bitbang_swsp_stream_fn)(const char *peer_id, void *dc,
+                                      uint32_t stream, uint16_t flags,
+                                      const uint8_t *payload, size_t len);
+void bitbang_swsp_set_stream_handler(bitbang_swsp_stream_fn fn);
+bitbang_swsp_stream_fn bitbang_swsp_get_stream_handler(void);
+
 /* Answer a request that arrived as a SYN on its own stream. */
 int bitbang_http_handle_request(const char *peer_id, void *dc,
                                 uint32_t stream,

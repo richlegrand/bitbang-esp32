@@ -1,0 +1,15 @@
+<!doctype html><meta charset=utf-8>
+<title>file server over bitbang</title>
+<style>
+ body{font:16px/1.5 system-ui;margin:3rem;max-width:40rem}
+ img{max-width:100%;border:1px solid #ccc}
+ code{background:#eee;padding:.1em .3em}
+ figure{margin:1.5rem 0}
+</style>
+<h1>Served from an ESP32-S3</h1>
+<p>This page and the images below came off SPIFFS through ESP-IDF's
+   <code>file_serving</code> example, unmodified. It thinks it is talking to
+   a browser over Wi-Fi; every byte actually crossed a WebRTC data channel.</p>
+<figure><img src="gradient.png" alt="gradient"><figcaption>gradient.png, 40 KB</figcaption></figure>
+<figure><img src="checker.png" alt="checker"><figcaption>checker.png, 336 bytes</figcaption></figure>
+<p><a href="/">Directory listing</a> -- upload and delete work too.</p>
