@@ -1,0 +1,4 @@
+description: BitBang signaling for the KVS WebRTC ESP port
+version: 0.1.0
+dependencies:
+  espressif/esp_websocket_client: "~1.4.0"

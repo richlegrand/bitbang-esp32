@@ -1,0 +1,6 @@
+# Name,   Type, SubType, Offset,  Size
+# 4MB app on an 8MB flash: the WebRTC stack lands around 1.5MB and there is
+# no reason to be tight. No spiffs -- nothing here stores anything yet.
+nvs,      data, nvs,     0x9000,  0x6000,
+phy_init, data, phy,     0xf000,  0x1000,
+factory,  app,  factory, 0x10000, 0x400000,
