@@ -8,21 +8,37 @@ device, brings up a data channel, and serves a page over it.
 
     components/bitbang_signaling/   the reusable component
     examples/bitbang_register/      registers, connects, serves hello world
-    patches-bitbang/                local changes to the vendored SDK
 
 ## Building
 
-Needs ESP-IDF v5.5.x and a checkout of the KVS WebRTC SDK's
-`beta-reference-esp-port` branch. The example looks for the SDK at
-`../../../kvs-webrtc-esp/esp_port`; point `KVS_ESP_PORT` elsewhere if it
-lives somewhere else.
+Needs ESP-IDF v5.5.x and our fork of the KVS WebRTC SDK:
+
+    git clone -b bitbang git@github.com:richlegrand/amazon-kinesis-video-streams-webrtc-sdk-c.git kvs-webrtc-esp
+    cd kvs-webrtc-esp && git submodule update --init --recursive
+
+The example looks for it at `../../../kvs-webrtc-esp/esp_port`; set
+`KVS_ESP_PORT` if it lives elsewhere.
 
     . ~/ringtail/esp-idf-v5.5.5/export.sh
     cd examples/bitbang_register
+    cp sdkconfig.defaults.local.example sdkconfig.defaults.local   # then fill in wifi
     idf.py build flash monitor
 
-The SDK needs the patch in `patches-bitbang/` applied -- without it the
-device offers with no data channel and the browser has nothing to open.
+### The fork
+
+`beta-reference-esp-port` needs three changes to serve a data channel to a
+browser; they live on the `bitbang` branch of the fork rather than as a patch
+file here, so they can be rebased and offered upstream as ordinary commits.
+
+To pull upstream in:
+
+    cd kvs-webrtc-esp
+    git fetch upstream
+    git rebase upstream/beta-reference-esp-port
+    git push --force-with-lease origin bitbang
+
+Rebase rather than merge: the series is short and is meant to stay readable
+as a set of proposals. `upstream` has its push URL disabled on purpose.
 
 ## Knowing what is on the chip
 
