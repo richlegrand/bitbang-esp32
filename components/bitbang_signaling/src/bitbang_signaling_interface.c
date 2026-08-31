@@ -55,8 +55,13 @@ static void on_dc_message(uint64_t custom, void *dc, const char *peer_id,
 /* Creating a peer connection is the deepest thing this component does:
  * DTLS setup, the ICE agent, and SDP generation. 8 KB corrupted the
  * scheduler's lists silently; 16 KB tripped the canary by name. The stack
- * lives in PSRAM, so headroom is nearly free -- and the high-water mark is
- * logged after each offer so this is a measurement rather than a guess. */
+ * lives in PSRAM, so headroom is nearly free.
+ *
+ * Measured peak is 19,088 bytes, identical across 462 samples, so 48K is
+ * about 2.6x what the offer path needs. Kept anyway: the high-water mark
+ * only covers paths actually exercised, and reclaiming 16K of an 8MB pool
+ * buys nothing. The mark is logged after each offer, so a deeper path
+ * would show up rather than corrupt something. */
 #define BB_OFFER_STACK     (48 * 1024)
 #define BB_OFFER_PRIO      5
 
