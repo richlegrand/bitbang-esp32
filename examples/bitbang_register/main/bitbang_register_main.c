@@ -97,8 +97,7 @@ static void on_state(bitbang_protocol_state_t state, void *user)
         if (code && code[0]) {
             ESP_LOGI(TAG, "  code: %s", code);
         }
-        ESP_LOGI(TAG, "  open that URL: the data channel should come up, then"
-                      " verify will fail until the nonce reply exists");
+        ESP_LOGI(TAG, "  open that URL to reach the device");
         break;
     }
     case BITBANG_PROTO_DISCONNECTED:
@@ -143,6 +142,11 @@ void app_main(void)
         snprintf(build_id + i * 2, 3, "%02x", desc->app_elf_sha256[i]);
     }
     ESP_LOGI(TAG, "BitBang signaling registration test, build %s", build_id);
+
+    /* Before anything reads the uid. On a blank device this generates an
+     * RSA-2048 key, which is slow enough to be worth the log line it
+     * prints. */
+    ESP_ERROR_CHECK(bitbang_identity_init());
     ESP_LOGI(TAG, "uid %s -> %s", BB_UID, BB_SERVER);
 
     wifi_start();

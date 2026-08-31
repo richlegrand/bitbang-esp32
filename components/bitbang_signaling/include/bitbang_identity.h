@@ -1,26 +1,44 @@
 /*
- * The device's identity: an RSA-2048 keypair, with
- * UID = base64url(sha256(publicKeyDER)[:16]).
+ * The device's identity: an RSA-2048 keypair and an access code, generated
+ * once on first boot and kept in NVS.
  *
- * A real device generates this once and keeps it in NVS. This build carries
- * a fixed test key instead, because the private half is needed before a
- * browser will talk to the device at all -- it RSA-OAEP-decrypts a nonce
- * during bidirectional verify -- and on-device keygen is a separable
- * problem that should not gate the transport coming up.
+ *   UID         = base64url(sha256(publicKeyDER)[:16])   -- 22 chars
+ *   public_key  = base64(publicKeyDER)                   -- standard, padded
+ *   access code = base64url(8 random bytes)              -- 11 chars
  *
- * The key here is disposable and public. Do not ship it.
+ * publicKeyDER is SubjectPublicKeyInfo, matching x509.MarshalPKIXPublicKey
+ * on the Go side. The two encodings differ on purpose and are not
+ * interchangeable: the UID is base64url without padding because it goes in
+ * a URL path, the public key is standard base64 because it goes in JSON.
+ *
+ * The private half is needed before a browser will talk to the device at
+ * all -- it RSA-OAEP-decrypts a nonce during bidirectional verify -- so the
+ * identity has to exist before signaling starts.
  */
 #pragma once
 
 #include <stddef.h>
 #include <stdint.h>
+#include "esp_err.h"
 
+/* Load the identity from NVS, generating and storing one if this is the
+ * first boot. Call once, before anything else here.
+ *
+ * Generation is RSA-2048 keygen on an Xtensa core: it takes seconds to
+ * tens of seconds and the time varies with luck in the prime search. It
+ * runs on its own task with a stack sized for mbedtls rather than on the
+ * caller's, so app_main's 8K is not a constraint.
+ */
+esp_err_t bitbang_identity_init(void);
+
+/* All three are stable for the lifetime of the device and safe to hold a
+ * pointer to. NULL before a successful bitbang_identity_init(). */
 const char *bitbang_identity_uid(void);
 const char *bitbang_identity_public_b64(void);
 
-/* The access code that appears after '#' in the device URL: 8 random bytes
- * as 11 base64url chars, no padding -- the same shape the Go identity uses.
- * Generated once on first call and stable for the run. */
+/* The access code that appears after '#' in the device URL. Survives
+ * reboots, so a link handed to someone keeps working -- including across
+ * the reset that attaching a serial monitor causes. */
 const char *bitbang_identity_access_code(void);
 
 /* Decrypt a bidirectional-verify payload with the device private key.
