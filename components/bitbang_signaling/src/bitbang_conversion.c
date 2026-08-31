@@ -136,10 +136,24 @@ char *bitbang_webrtc_message_to_json(const webrtc_message_t *msg)
             if (cJSON_IsString(sdp)) {
                 cJSON_AddStringToObject(root, "sdp", cJSON_GetStringValue(sdp));
             }
-            const cJSON *cand = cJSON_GetObjectItem(inner, "candidate");
-            if (cand != NULL) {
-                cJSON_AddItemToObject(root, "candidate",
-                                      cJSON_Duplicate(cand, true));
+            if (msg->message_type == WEBRTC_MESSAGE_TYPE_ICE_CANDIDATE) {
+                /* The whole object, not the string inside it. The SDK hands
+                 * us {"candidate":"candidate:...","sdpMid":...,"sdpMLineIndex":...}
+                 * and BitBang carries that object verbatim under "candidate",
+                 * the same shape icehelper.CandidateMap produces on the Go
+                 * side. Sending the bare string instead is accepted by the
+                 * server and dropped by the browser, so the device's address
+                 * never reaches it: no TURN permission gets installed, every
+                 * relay check is discarded without a reply, and only a lucky
+                 * direct hole-punch ever connects. */
+                cJSON_AddItemToObject(root, "candidate", inner);
+                inner = NULL;
+            } else {
+                const cJSON *cand = cJSON_GetObjectItem(inner, "candidate");
+                if (cand != NULL) {
+                    cJSON_AddItemToObject(root, "candidate",
+                                          cJSON_Duplicate(cand, true));
+                }
             }
             cJSON_Delete(inner);
         } else {
