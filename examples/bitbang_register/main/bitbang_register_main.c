@@ -128,14 +128,6 @@ void app_main(void)
     ESP_LOGI(TAG, "BitBang signaling registration test, build %s", build_id);
     ESP_LOGI(TAG, "uid %s -> %s", BB_UID, BB_SERVER);
 
-#if CONFIG_BITBANG_KVS_DEBUG_LOG
-    /* The SDK's DLOG macros go through a function pointer, so DEBUG is a
-     * runtime switch rather than a rebuild of the SDK. This is the only way
-     * to see the ICE agent form candidate pairs and run checks. */
-    SET_LOGGER_LOG_LEVEL(LOG_LEVEL_DEBUG);
-    ESP_LOGW(TAG, "KVS debug logging on -- noisy, and it logs from the ICE task");
-#endif
-
     wifi_start();
     ESP_LOGI(TAG, "waiting for wifi");
     xEventGroupWaitBits(s_wifi_events, WIFI_UP, pdFALSE, pdTRUE, portMAX_DELAY);
@@ -158,6 +150,14 @@ void app_main(void)
         ESP_LOGE(TAG, "app_webrtc_init failed");
         return;
     }
+
+#if CONFIG_BITBANG_KVS_DEBUG_LOG
+    /* After app_webrtc_init, never before: init calls SET_LOGGER_LOG_LEVEL
+     * itself and silently discards anything set earlier. The DLOG macros
+     * dispatch through a function pointer, so this needs no SDK rebuild. */
+    app_webrtc_set_log_level(LOG_LEVEL_DEBUG);
+    ESP_LOGW(TAG, "KVS debug logging on -- noisy, and it logs from the ICE task");
+#endif
     ESP_LOGI(TAG, "webrtc initialized, data-channel only");
 
     /* After app_webrtc_init, not before: init runs bitbang_protocol_init,
