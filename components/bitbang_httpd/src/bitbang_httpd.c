@@ -309,6 +309,12 @@ static void do_request(stream_t *s)
 
     uint8_t *body = NULL;
     size_t body_len = 0;
+    /* Distinct from body != NULL: an empty body collects successfully and
+     * returns NULL, and the queue is drained either way. Without this the
+     * streaming path runs again and waits for a terminator already taken --
+     * which is why a delete, whose body is empty, hung for the full timeout
+     * while an upload went through. */
+    bool collected = false;
     struct resp_ctx rctx = { .headers = cJSON_CreateObject() };
     esp_http_client_config_t cc = {
         .url = url,
@@ -340,6 +346,7 @@ static void do_request(stream_t *s)
      * empty body. */
     if (s->body_q != NULL && s->content_length <= 0) {
         body = collect_body(s, &body_len);
+        collected = true;
         if (body == NULL && body_len != 0) {
             send_error(s, 400, "bridge: could not read the request body\n");
             goto done;
@@ -357,7 +364,7 @@ static void do_request(stream_t *s)
         goto done;
     }
 
-    if (body != NULL) {
+    if (collected) {
         int written = 0;
         while (written < (int) body_len) {
             int n = esp_http_client_write(c, (const char *) body + written,
@@ -368,8 +375,10 @@ static void do_request(stream_t *s)
             }
             written += n;
         }
-        ESP_LOGI(TAG, "stream %u: wrote %u buffered body bytes",
-                 (unsigned) s->stream, (unsigned) body_len);
+        if (body_len > 0) {
+            ESP_LOGI(TAG, "stream %u: wrote %u buffered body bytes",
+                     (unsigned) s->stream, (unsigned) body_len);
+        }
     } else if (write_request_body(c, s) != 0) {
         send_error(s, 400, "bridge: request body failed\n");
         goto done;
