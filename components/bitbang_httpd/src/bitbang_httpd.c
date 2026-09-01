@@ -45,6 +45,11 @@ static const char *TAG = "bitbang_httpd";
 #define BODY_CHUNK_MAX     8192
 #define PEER_ID_MAX        64
 
+/* Cap on a body we have to buffer because its length was not declared.
+ * Large enough for the uploads an embedded app is likely to accept, small
+ * enough that a runaway request cannot take the heap with it. */
+#define BODY_BUFFER_MAX    (512 * 1024)
+
 /* A request the data-channel task has parked for a worker. Request bodies
  * arrive as later frames, so the worker waits on body_q rather than getting
  * everything up front. */
@@ -196,10 +201,77 @@ static void copy_request_headers(esp_http_client_handle_t c, stream_t *s)
     }
 }
 
+/* Read the whole body before contacting the local server.
+ *
+ * Needed because the browser reports contentLength 0 for an XHR upload, and
+ * esp_http_server takes its body length from Content-Length: httpd_parse.c
+ * turns the parser's -1 -- what chunked encoding produces -- into 0, so a
+ * chunked request body reads as empty. There is nothing to stream into
+ * unless the length is known up front, so when it is not, find it out.
+ *
+ * Returns the buffer and sets *out_len; NULL with *out_len 0 means an empty
+ * body, NULL with *out_len non-zero means it failed. */
+static uint8_t *collect_body(stream_t *s, size_t *out_len)
+{
+    uint8_t *buf = NULL;
+    size_t len = 0, cap = 0;
+    *out_len = 0;
+
+    for (;;) {
+        struct body_chunk chunk;
+        if (xQueueReceive(s->body_q, &chunk, pdMS_TO_TICKS(30000)) != pdTRUE) {
+            ESP_LOGW(TAG, "stream %u: timed out collecting the request body",
+                     (unsigned) s->stream);
+            free(buf);
+            *out_len = 1;
+            return NULL;
+        }
+        if (chunk.data == NULL) {
+            break;                      /* end of body */
+        }
+        if (len + chunk.len > BODY_BUFFER_MAX) {
+            ESP_LOGW(TAG, "stream %u: body over %u bytes, refusing",
+                     (unsigned) s->stream, (unsigned) BODY_BUFFER_MAX);
+            free(chunk.data);
+            free(buf);
+            *out_len = 1;
+            return NULL;
+        }
+        if (len + chunk.len > cap) {
+            size_t want = (cap == 0) ? 4096 : cap * 2;
+            while (want < len + chunk.len) {
+                want *= 2;
+            }
+            uint8_t *grown = heap_caps_realloc(buf, want,
+                                               MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (grown == NULL) {
+                grown = realloc(buf, want);
+            }
+            if (grown == NULL) {
+                free(chunk.data);
+                free(buf);
+                *out_len = 1;
+                return NULL;
+            }
+            buf = grown;
+            cap = want;
+        }
+        memcpy(buf + len, chunk.data, chunk.len);
+        len += chunk.len;
+        free(chunk.data);
+    }
+
+    *out_len = len;
+    return buf;
+}
+
 /* Pull the request body off body_q and write it to the local server. */
 static int write_request_body(esp_http_client_handle_t c, stream_t *s)
 {
+    size_t total = 0;
     if (s->body_q == NULL) {
+        ESP_LOGW(TAG, "stream %u: no body queue, sending an empty body",
+                 (unsigned) s->stream);
         return 0;
     }
     for (;;) {
@@ -210,6 +282,8 @@ static int write_request_body(esp_http_client_handle_t c, stream_t *s)
             return -1;
         }
         if (chunk.data == NULL) {
+            ESP_LOGI(TAG, "stream %u: wrote %u body bytes",
+                     (unsigned) s->stream, (unsigned) total);
             return 0;            /* end of body */
         }
         int written = 0;
@@ -222,6 +296,7 @@ static int write_request_body(esp_http_client_handle_t c, stream_t *s)
             }
             written += n;
         }
+        total += chunk.len;
         free(chunk.data);
     }
 }
@@ -232,6 +307,8 @@ static void do_request(stream_t *s)
     snprintf(url, sizeof(url), "http://%s:%u%s",
              g.cfg.host, (unsigned) g.cfg.port, s->path ? s->path : "/");
 
+    uint8_t *body = NULL;
+    size_t body_len = 0;
     struct resp_ctx rctx = { .headers = cJSON_CreateObject() };
     esp_http_client_config_t cc = {
         .url = url,
@@ -258,9 +335,20 @@ static void do_request(stream_t *s)
     esp_http_client_set_method(c, m);
     copy_request_headers(c, s);
 
-    /* -1 for an unknown length makes esp_http_client use chunked upload,
-     * which is right when the browser did not say how long the body is. */
-    int write_len = (s->body_q != NULL) ? s->content_length : 0;
+    /* When the length was not declared, read the body first so it can be.
+     * Chunked upload is not an option: esp_http_server would see it as an
+     * empty body. */
+    if (s->body_q != NULL && s->content_length <= 0) {
+        body = collect_body(s, &body_len);
+        if (body == NULL && body_len != 0) {
+            send_error(s, 400, "bridge: could not read the request body\n");
+            goto done;
+        }
+    }
+
+    int write_len = (s->body_q == NULL) ? 0
+                    : (s->content_length > 0 ? s->content_length : (int) body_len);
+    ESP_LOGI(TAG, "stream %u: open %s write_len=%d", (unsigned) s->stream, url, write_len);
     esp_err_t err = esp_http_client_open(c, write_len);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "stream %u: open %s: %s", (unsigned) s->stream, url,
@@ -269,7 +357,20 @@ static void do_request(stream_t *s)
         goto done;
     }
 
-    if (write_request_body(c, s) != 0) {
+    if (body != NULL) {
+        int written = 0;
+        while (written < (int) body_len) {
+            int n = esp_http_client_write(c, (const char *) body + written,
+                                          body_len - written);
+            if (n < 0) {
+                send_error(s, 400, "bridge: request body failed\n");
+                goto done;
+            }
+            written += n;
+        }
+        ESP_LOGI(TAG, "stream %u: wrote %u buffered body bytes",
+                 (unsigned) s->stream, (unsigned) body_len);
+    } else if (write_request_body(c, s) != 0) {
         send_error(s, 400, "bridge: request body failed\n");
         goto done;
     }
@@ -315,6 +416,7 @@ static void do_request(stream_t *s)
              s->method ? s->method : "GET", s->path ? s->path : "/", status);
 
 done:
+    free(body);
     cJSON_Delete(rctx.headers);
     if (c != NULL) {
         esp_http_client_close(c);
@@ -382,6 +484,10 @@ static int on_syn(const char *peer_id, void *dc, uint32_t stream,
                                 cJSON_GetStringValue(ct));
     }
     cJSON_Delete(req);
+
+    ESP_LOGI(TAG, "stream %u: %s %s contentLength=%d body=%s",
+             (unsigned) stream, s->method, s->path, s->content_length,
+             (flags & SWSP_FLAG_FIN) ? "none" : "expected");
 
     /* SYN|FIN means the whole request arrived in one frame and there is no
      * body to wait for. Anything else, and DAT frames are still coming. */
