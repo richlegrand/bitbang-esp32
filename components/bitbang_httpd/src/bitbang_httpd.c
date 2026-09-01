@@ -30,7 +30,20 @@ static const char *TAG = "bitbang_httpd";
 #define DEFAULT_WORKERS    1
 #define DEFAULT_STACK      (8 * 1024)
 #define MAX_STREAMS        16
-#define BODY_CHUNK_MAX     1024   /* bytes read from the local server at a time */
+/* Bytes read from the local server, and so the SWSP payload size.
+ *
+ * 1KB, which is the only value proven end to end. 8KB is silently
+ * undelivered: the device sends five frames with no error and the browser
+ * receives nothing, exactly the failure four concurrent workers produce.
+ * Both push bytes faster than something downstream drains them, and both
+ * report success the whole way, because the SCTP socket is non-blocking
+ * and usrsctp_sendv returns as soon as it has taken the data.
+ *
+ * Smaller frames pace the sender by accident rather than design. The real
+ * answer is send-side backpressure -- what the Go implementation gets from
+ * BufferedAmount and there is no equivalent for here yet. Until then this
+ * is deliberately conservative. */
+#define BODY_CHUNK_MAX     1024
 #define PEER_ID_MAX        64
 
 /* A request the data-channel task has parked for a worker. Request bodies

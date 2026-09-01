@@ -201,6 +201,15 @@ void app_main(void)
     ESP_ERROR_CHECK(example_start_file_server("/data"));
     ESP_LOGI(TAG, "file server listening on 127.0.0.1:80");
 
+    /* kvs_webrtc logs two INFO lines per data-channel message. At 115200
+     * that is ~15ms of blocking UART per frame -- measured as a 14.2ms
+     * average gap between frames, which is most of the time a 40KB image
+     * took to send. The bytes were never the bottleneck; describing them
+     * was. Raise it back with CONFIG_BITBANG_KVS_DEBUG_LOG when tracing. */
+#if !CONFIG_BITBANG_KVS_DEBUG_LOG
+    esp_log_level_set("kvs_webrtc", ESP_LOG_WARN);
+#endif
+
     ESP_ERROR_CHECK(bitbang_httpd_bridge_start(&(bitbang_httpd_config_t){
         .host = "127.0.0.1",
         .port = 80,
