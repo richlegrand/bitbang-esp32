@@ -14,6 +14,10 @@
 
 #include <string.h>
 #include <stdlib.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/queue.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_heap_caps.h"
 #include "mbedtls/base64.h"
@@ -204,10 +208,106 @@ void bitbang_verify_reset(void)
  * produce.
  */
 
+/* Every outgoing frame goes through one sender task.
+ *
+ * Two reasons it cannot just be a mutex around the send.
+ *
+ * sctpSessionWriteMessage builds its parameters in pSctpSession->spa, a
+ * struct shared across the session, with a MEMSET followed by field writes
+ * and no lock of its own. Two senders overlapping there corrupt each
+ * other's parameters -- snd_ppid included, so a binary frame can go out
+ * marked as a string and be dropped with the send still reporting success.
+ * So sends must be serialised.
+ *
+ * But serialising with a lock puts the data-channel receive task behind
+ * whatever a worker is doing, and that task is the one processing the
+ * browser's SACKs and keepalives. Stall it long enough streaming a large
+ * response and the association times out: the browser sees the channel
+ * close while the device, which never blocked on anything, sees a healthy
+ * session and keeps logging heap stats.
+ *
+ * A queue gives serialisation without coupling. Producers hand over a copy
+ * and move on; the depth bounds how far ahead they can run. */
+#define BB_SEND_Q_DEPTH   32
+
+/* app_webrtc_send_data_channel_message descends through SCTP and DTLS, and
+ * 4K overflowed on the second frame -- the same lesson the offer task
+ * taught. PSRAM, as there, so headroom costs nothing; the high-water mark
+ * is logged so this stays a measurement. */
+#define BB_SEND_STACK     (24 * 1024)
+
+typedef struct {
+    char     peer[64];
+    void    *dc;
+    uint8_t *frame;    /* PSRAM, owned by the sender once queued */
+    size_t   len;
+} bb_send_item_t;
+
+static QueueHandle_t s_send_q;
+static StaticTask_t  s_send_tcb;
+static StackType_t  *s_send_stack;
+
+static void bb_sender_task(void *arg)
+{
+    (void) arg;
+    for (;;) {
+        bb_send_item_t it;
+        if (xQueueReceive(s_send_q, &it, portMAX_DELAY) != pdTRUE) {
+            continue;
+        }
+        WEBRTC_STATUS st = app_webrtc_send_data_channel_message(
+            it.peer[0] ? it.peer : v.peer, it.dc, true, it.frame, it.len);
+        if (st != WEBRTC_STATUS_SUCCESS) {
+            ESP_LOGW(TAG, "send failed: 0x%08x", (unsigned) st);
+        }
+        free(it.frame);
+
+        static uint32_t n;
+        if ((++n % 64) == 0) {
+            ESP_LOGI(TAG, "sender stack: %u of %u bytes unused",
+                     (unsigned) uxTaskGetStackHighWaterMark(NULL),
+                     (unsigned) BB_SEND_STACK);
+        }
+    }
+}
+
+static int bb_sender_start(void)
+{
+    if (s_send_q != NULL) {
+        return 0;
+    }
+    s_send_q = xQueueCreate(BB_SEND_Q_DEPTH, sizeof(bb_send_item_t));
+    if (s_send_q == NULL) {
+        return -1;
+    }
+    s_send_stack = heap_caps_calloc_prefer(1, BB_SEND_STACK, 2,
+                                           MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT,
+                                           MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (s_send_stack == NULL) {
+        vQueueDelete(s_send_q);
+        s_send_q = NULL;
+        return -1;
+    }
+    if (xTaskCreateStatic(bb_sender_task, "bb_send", BB_SEND_STACK, NULL, 6,
+                          s_send_stack, &s_send_tcb) == NULL) {
+        heap_caps_free(s_send_stack);
+        vQueueDelete(s_send_q);
+        s_send_q = NULL;
+        return -1;
+    }
+    return 0;
+}
+
 int bitbang_swsp_send_frame(const char *peer_id, void *dc,
                             uint32_t stream, uint16_t flags,
                             const char *payload, size_t plen)
 {
+    if (bb_sender_start() != 0) {
+        return -1;
+    }
+
+    /* Internal RAM: what usrsctp does with the buffer before it drains is
+     * not something to find out the hard way. */
     uint8_t *frame = malloc(SWSP_HEADER + plen);
     if (frame == NULL) {
         return -1;
@@ -222,10 +322,21 @@ int bitbang_swsp_send_frame(const char *peer_id, void *dc,
     frame[7] = (plen >> 8) & 0xff;
     memcpy(frame + SWSP_HEADER, payload, plen);
 
-    WEBRTC_STATUS st = app_webrtc_send_data_channel_message(
-        peer_id ? peer_id : v.peer, dc, true, frame, SWSP_HEADER + plen);
-    free(frame);
-    return st == WEBRTC_STATUS_SUCCESS ? 0 : -1;
+    bb_send_item_t it = { .dc = dc, .frame = frame, .len = SWSP_HEADER + plen };
+    if (peer_id != NULL) {
+        strncpy(it.peer, peer_id, sizeof(it.peer) - 1);
+    }
+
+    /* A full queue means the sender is behind. Waiting here is the
+     * backpressure -- but bounded, so a wedged channel cannot park a
+     * worker forever. */
+    if (xQueueSend(s_send_q, &it, pdMS_TO_TICKS(10000)) != pdTRUE) {
+        ESP_LOGW(TAG, "send queue full, dropping stream %u frame",
+                 (unsigned) stream);
+        free(frame);
+        return -1;
+    }
+    return 0;
 }
 
 int bitbang_swsp_handle_control(const char *peer_id, void *dc,
@@ -279,7 +390,16 @@ int bitbang_swsp_handle_control(const char *peer_id, void *dc,
     cJSON *caps = cJSON_CreateArray();
     cJSON_AddItemToArray(caps, cJSON_CreateString("http"));
     cJSON_AddItemToObject(r, "caps", caps);
-    cJSON_AddStringToObject(r, "routing", "target-prefix");
+    /* "direct", not "target-prefix": the whole path belongs to this device.
+     * target-prefix means the first path segment names a LAN host being
+     * proxied, which is what bitbangproxy does and this is not -- we serve
+     * our own files, like bitbang-python's WSGI adapter. Declaring it
+     * anyway makes the browser take the first segment as a target and strip
+     * it, so /index.html becomes target "index.html" with path "/", and
+     * subresources resolve into a namespace their responses never arrive
+     * in. Invisible at the device: the requests still look right and are
+     * still answered 200. */
+    cJSON_AddStringToObject(r, "routing", "direct");
     char *out = cJSON_PrintUnformatted(r);
     cJSON_Delete(r);
     if (out == NULL) {

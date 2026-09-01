@@ -27,10 +27,10 @@ static const char *TAG = "bitbang_httpd";
 #define SWSP_FLAG_FIN      0x0004
 #define SWSP_FLAG_DAT      0x0000
 
-#define DEFAULT_WORKERS    4
+#define DEFAULT_WORKERS    1
 #define DEFAULT_STACK      (8 * 1024)
 #define MAX_STREAMS        16
-#define BODY_CHUNK_MAX     2048   /* bytes read from the local server at a time */
+#define BODY_CHUNK_MAX     1024   /* bytes read from the local server at a time */
 #define PEER_ID_MAX        64
 
 /* A request the data-channel task has parked for a worker. Request bodies
