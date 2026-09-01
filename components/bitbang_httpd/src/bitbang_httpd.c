@@ -27,7 +27,12 @@ static const char *TAG = "bitbang_httpd";
 #define SWSP_FLAG_FIN      0x0004
 #define SWSP_FLAG_DAT      0x0000
 
-#define DEFAULT_WORKERS    1
+/* Concurrent bridged requests. Dropped to 1 while chasing what turned out
+ * to be the SCTP MTU: four workers produced 2KB frames that fragmented and
+ * were discarded, which looked like a concurrency bug and was not. Sends
+ * are serialised through the sender task regardless, which is what the
+ * shared spa struct in sctpSessionWriteMessage actually requires. */
+#define DEFAULT_WORKERS    4
 #define DEFAULT_STACK      (8 * 1024)
 #define MAX_STREAMS        16
 /* Bytes read from the local server, and so the SWSP payload size. Each
