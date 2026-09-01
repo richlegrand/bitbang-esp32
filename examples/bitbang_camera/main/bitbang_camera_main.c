@@ -1,0 +1,228 @@
+/*
+ * ESP-IDF's file_serving example, reached over BitBang instead of Wi-Fi.
+ *
+ * file_server.c and mount.c are copied from
+ * examples/protocols/http_server/file_serving verbatim -- no edits, not even
+ * to the port it listens on. That is the point: an existing esp_http_server
+ * program should work over a data channel without being touched. All this
+ * file adds is signaling and the bridge.
+ *
+ * Brings up Wi-Fi, opens the signaling WebSocket, registers, and prints the
+ * device URL. No peer connection and no media -- the point is to prove the
+ * protocol layer talks to a real server before anything harder is built on
+ * top of it.
+ *
+ * The identity is baked in. A device is meant to generate its own RSA-2048
+ * key and keep it in NVS, deriving UID = base64url(sha256(pubDER)[:16]);
+ * that component does not exist yet, and this is a throwaway key so that
+ * its absence does not block testing the protocol.
+ */
+
+#include <string.h>
+#include <stdio.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "nvs_flash.h"
+#include "esp_app_desc.h"
+#include "com/amazonaws/kinesis/video/utils/Include.h"
+#include "esp_log.h"
+#include "esp_heap_caps.h"
+#include "esp_wifi.h"
+#include "esp_event.h"
+#include "esp_netif.h"
+#include "bitbang_signaling.h"
+#include "bitbang_protocol.h"
+#include "bitbang_identity.h"
+#include "bitbang_httpd.h"
+#include "camera_server.h"
+#include "app_webrtc.h"
+#include "kvs_peer_connection.h"
+
+static const char *TAG = "bitbang_register";
+
+#define BB_SERVER   CONFIG_BITBANG_SERVER
+#define BB_UID      bitbang_identity_uid()
+#define BB_PUBKEY   bitbang_identity_public_b64()
+
+static EventGroupHandle_t s_wifi_events;
+#define WIFI_UP BIT0
+
+static void wifi_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
+        esp_wifi_connect();
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        ESP_LOGW(TAG, "wifi dropped, retrying");
+        esp_wifi_connect();
+    } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+        ip_event_got_ip_t *e = data;
+        ESP_LOGI(TAG, "got ip " IPSTR, IP2STR(&e->ip_info.ip));
+        xEventGroupSetBits(s_wifi_events, WIFI_UP);
+    }
+}
+
+static void wifi_start(void)
+{
+    s_wifi_events = xEventGroupCreate();
+    ESP_ERROR_CHECK(esp_netif_init());
+    ESP_ERROR_CHECK(esp_event_loop_create_default());
+    esp_netif_create_default_wifi_sta();
+
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    ESP_ERROR_CHECK(esp_wifi_init(&cfg));
+    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_handler, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_handler, NULL));
+
+    wifi_config_t wc = { 0 };
+    strncpy((char *) wc.sta.ssid, CONFIG_BITBANG_WIFI_SSID, sizeof(wc.sta.ssid) - 1);
+    strncpy((char *) wc.sta.password, CONFIG_BITBANG_WIFI_PASSWORD, sizeof(wc.sta.password) - 1);
+
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wc));
+    ESP_ERROR_CHECK(esp_wifi_start());
+}
+
+static void on_message(const char *json, size_t len, void *user)
+{
+    (void) user;
+    /* Nothing is wired to a peer connection yet, so just show what arrives.
+     * A connector opening the URL should produce a "request" here. */
+    ESP_LOGI(TAG, "<- %.*s", (int) (len > 400 ? 400 : len), json);
+}
+
+static void on_state(bitbang_protocol_state_t state, void *user)
+{
+    (void) user;
+    switch (state) {
+    case BITBANG_PROTO_CONNECTING:
+        ESP_LOGI(TAG, "signaling: connecting");
+        break;
+    case BITBANG_PROTO_CONNECTED: {
+        const char *code = bitbang_protocol_pairing_code();
+        ESP_LOGI(TAG, "signaling: registered");
+        ESP_LOGI(TAG, "  URL:  https://%s/%s#%s", BB_SERVER, BB_UID,
+                 bitbang_identity_access_code());
+        if (code && code[0]) {
+            ESP_LOGI(TAG, "  code: %s", code);
+        }
+        ESP_LOGI(TAG, "  open that URL to reach the device");
+        break;
+    }
+    case BITBANG_PROTO_DISCONNECTED:
+        ESP_LOGW(TAG, "signaling: disconnected");
+        break;
+    }
+}
+
+/* Internal DRAM and PSRAM, current free and lowest ever seen. */
+static void heap_report(const char *tag)
+{
+    size_t i_free = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    size_t i_min  = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
+    size_t i_tot  = heap_caps_get_total_size(MALLOC_CAP_INTERNAL);
+    size_t p_free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+    size_t p_min  = heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM);
+    size_t p_tot  = heap_caps_get_total_size(MALLOC_CAP_SPIRAM);
+
+    ESP_LOGI(TAG, "%s: internal %u/%u free (low %u) | psram %u/%u free (low %u)",
+             tag,
+             (unsigned) i_free, (unsigned) i_tot, (unsigned) i_min,
+             (unsigned) p_free, (unsigned) p_tot, (unsigned) p_min);
+}
+
+void app_main(void)
+{
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        err = nvs_flash_init();
+    }
+    ESP_ERROR_CHECK(err);
+
+    /* The build's ELF hash, not its compile time. IDF only recompiles the
+     * app descriptor when its own source changes, so the "Compile time" in
+     * the boot banner can name an older build than the one running; the
+     * hash is regenerated on every link. Compare it against what the build
+     * printed to know the flash actually took. */
+    const esp_app_desc_t *desc = esp_app_get_description();
+    char build_id[17];
+    for (int i = 0; i < 8; i++) {
+        snprintf(build_id + i * 2, 3, "%02x", desc->app_elf_sha256[i]);
+    }
+    ESP_LOGI(TAG, "BitBang camera, build %s", build_id);
+
+    /* Before anything reads the uid. On a blank device this generates an
+     * RSA-2048 key, which is slow enough to be worth the log line it
+     * prints. */
+    ESP_ERROR_CHECK(bitbang_identity_init());
+    ESP_LOGI(TAG, "uid %s -> %s", BB_UID, BB_SERVER);
+
+    wifi_start();
+    ESP_LOGI(TAG, "waiting for wifi");
+    xEventGroupWaitBits(s_wifi_events, WIFI_UP, pdFALSE, pdTRUE, portMAX_DELAY);
+
+    static bitbang_signaling_config_t cfg;
+    cfg.server             = BB_SERVER;
+    cfg.uid                = BB_UID;
+    cfg.public_key_b64     = BB_PUBKEY;
+    cfg.protocol_version   = CONFIG_BITBANG_PROTOCOL_VERSION;
+    cfg.want_code          = true;
+    cfg.connect_timeout_ms = 10000;
+
+    app_webrtc_config_t wcfg = APP_WEBRTC_CONFIG_DEFAULT();
+    wcfg.signaling_client_if = bitbang_signaling_client_if_get();
+    wcfg.signaling_cfg       = &cfg;
+    wcfg.peer_connection_if  = kvs_peer_connection_if_get();
+    /* No video_capture and no audio_capture: data channel only. */
+
+    if (app_webrtc_init(&wcfg) != WEBRTC_STATUS_SUCCESS) {
+        ESP_LOGE(TAG, "app_webrtc_init failed");
+        return;
+    }
+
+#if CONFIG_BITBANG_KVS_DEBUG_LOG
+    /* After app_webrtc_init, never before: init calls SET_LOGGER_LOG_LEVEL
+     * itself and silently discards anything set earlier. The DLOG macros
+     * dispatch through a function pointer, so this needs no SDK rebuild. */
+    app_webrtc_set_log_level(LOG_LEVEL_DEBUG);
+    ESP_LOGW(TAG, "KVS debug logging on -- noisy, and it logs from the ICE task");
+#endif
+    ESP_LOGI(TAG, "webrtc initialized, data-channel only");
+    heap_report("after init");
+
+    /* After app_webrtc_init, not before: init runs bitbang_protocol_init,
+     * which zeroes the protocol state and would drop an observer set
+     * earlier. app_webrtc owns the callbacks; we only watch. */
+    bitbang_protocol_set_observer(on_state, on_message, NULL);
+
+    /* The local server first: the bridge dials it, so it has to be
+     * listening before a request can arrive. */
+    ESP_ERROR_CHECK(camera_server_start());
+
+    /* kvs_webrtc logs two INFO lines per data-channel message. At 115200
+     * that is ~15ms of blocking UART per frame -- measured as a 14.2ms
+     * average gap between frames, which is most of the time a 40KB image
+     * took to send. The bytes were never the bottleneck; describing them
+     * was. Raise it back with CONFIG_BITBANG_KVS_DEBUG_LOG when tracing. */
+#if !CONFIG_BITBANG_KVS_DEBUG_LOG
+    esp_log_level_set("kvs_webrtc", ESP_LOG_WARN);
+#endif
+
+    ESP_ERROR_CHECK(bitbang_httpd_bridge_start(&(bitbang_httpd_config_t){
+        .host = "127.0.0.1",
+        .port = 80,
+    }));
+
+    if (app_webrtc_run() != WEBRTC_STATUS_SUCCESS) {
+        ESP_LOGE(TAG, "app_webrtc_run failed");
+        return;
+    }
+
+    /* PSRAM holds no static sections, so its use is invisible to the linker
+     * and only a runtime probe can answer for it. Low-water marks matter
+     * more than the instantaneous figure: a session peaks and then frees. */
+    while (1) {
+        heap_report("heap");
+        vTaskDelay(pdMS_TO_TICKS(10000));
+    }
+}
