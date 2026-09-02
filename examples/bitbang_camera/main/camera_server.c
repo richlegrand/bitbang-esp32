@@ -14,13 +14,17 @@
  */
 
 #include <string.h>
+#include <errno.h>
 #include "esp_log.h"
 #include "esp_camera.h"
+#include "lwip/sockets.h"
 #include "esp_http_server.h"
 #include "esp_timer.h"
 #include "camera_server.h"
 
 static const char *TAG = "camera_server";
+
+httpd_handle_t camera_server_handle;
 
 /* ESP32-S3-EYE. Taken from esp-who's app_peripherals.h. */
 #define PIN_PWDN    -1
@@ -121,6 +125,25 @@ static esp_err_t stream_handler(httpd_req_t *req)
     return res;
 }
 
+/* Nagle off on each accepted connection.
+ *
+ * The stream handler writes three chunks per frame -- boundary, part
+ * header, then the JPEG -- and two small writes followed by a large one is
+ * exactly what Nagle holds: the second waits for an ACK the peer is sitting
+ * on for up to its delayed-ACK timer. Over Wi-Fi that cost this example
+ * more than half its frame rate. esp_http_server only sets TCP_NODELAY on
+ * its error path, so a handler that wants it has to ask. */
+static esp_err_t sock_nodelay(httpd_handle_t hd, int sockfd)
+{
+    int one = 1;
+    if (setsockopt(sockfd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one)) < 0) {
+        /* Fails on a non-socket descriptor, which is what direct injection
+         * hands us. Nothing to turn off there. */
+        ESP_LOGD(TAG, "TCP_NODELAY not applicable: %d", errno);
+    }
+    return ESP_OK;
+}
+
 static esp_err_t camera_init(void)
 {
     camera_config_t cfg = {
@@ -172,6 +195,7 @@ esp_err_t camera_server_start(void)
     config.ctrl_port = 32768;
     config.max_uri_handlers = 8;
     config.lru_purge_enable = true;
+    config.open_fn = sock_nodelay;
 
     httpd_handle_t server = NULL;
     err = httpd_start(&server, &config);
@@ -187,6 +211,7 @@ esp_err_t camera_server_start(void)
     httpd_register_uri_handler(server, &jpg_uri);
     httpd_register_uri_handler(server, &stream_uri);
 
+    camera_server_handle = server;
     ESP_LOGI(TAG, "camera server listening on 127.0.0.1:%d", config.server_port);
     return ESP_OK;
 }

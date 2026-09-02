@@ -18,6 +18,7 @@
 #include "freertos/semphr.h"
 #include "freertos/queue.h"
 #include "esp_heap_caps.h"
+#include "esp_timer.h"
 #include "esp_log.h"
 #include "esp_heap_caps.h"
 #include "mbedtls/base64.h"
@@ -255,10 +256,34 @@ static void bb_sender_task(void *arg)
         if (xQueueReceive(s_send_q, &it, portMAX_DELAY) != pdTRUE) {
             continue;
         }
+        /* Time inside the transport itself: SCTP framing, DTLS encryption,
+         * then out through ICE. If this is where a stream's time goes, no
+         * amount of work above it -- the httpd hop, the bridge -- matters. */
+        int64_t t0 = esp_timer_get_time();
         WEBRTC_STATUS st = app_webrtc_send_data_channel_message(
             it.peer[0] ? it.peer : v.peer, it.dc, true, it.frame, it.len);
+        int64_t dt = esp_timer_get_time() - t0;
         if (st != WEBRTC_STATUS_SUCCESS) {
             ESP_LOGW(TAG, "send failed: 0x%08x", (unsigned) st);
+        }
+
+        static int64_t win_us, win_bytes, win_t0;
+        static uint32_t win_n;
+        win_us += dt;
+        win_bytes += it.len;
+        win_n++;
+        if (win_t0 == 0) {
+            win_t0 = t0;
+        }
+        int64_t span = esp_timer_get_time() - win_t0;
+        if (span >= 5000000) {
+            ESP_LOGI(TAG, "transport: %u frames, %.0f KB/s, %.2f ms/frame in send, %.0f%% busy",
+                     (unsigned) win_n,
+                     win_bytes / 1024.0 / (span / 1e6),
+                     win_us / 1000.0 / win_n,
+                     100.0 * win_us / span);
+            win_us = win_bytes = win_n = 0;
+            win_t0 = 0;
         }
         free(it.frame);
 

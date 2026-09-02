@@ -209,8 +209,14 @@ void app_main(void)
 #endif
 
     ESP_ERROR_CHECK(bitbang_httpd_bridge_start(&(bitbang_httpd_config_t){
-        .host = "127.0.0.1",
-        .port = 80,
+#if CONFIG_BITBANG_HTTPD_DIRECT
+        .mode   = BITBANG_HTTPD_DIRECT,
+        .server = camera_server_handle,
+#else
+        .mode   = BITBANG_HTTPD_LOOPBACK,
+        .host   = "127.0.0.1",
+        .port   = 80,
+#endif
     }));
 
     if (app_webrtc_run() != WEBRTC_STATUS_SUCCESS) {
