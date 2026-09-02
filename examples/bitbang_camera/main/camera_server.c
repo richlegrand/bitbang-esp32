@@ -44,6 +44,15 @@ httpd_handle_t camera_server_handle;
 #define PIN_HREF     7
 #define PIN_PCLK    13
 
+/* Frames per reported window.
+ *
+ * 30 was too few: at ~10fps that is a three second sample, short enough to
+ * catch Wi-Fi retries and camera jitter rather than average them out, and
+ * the scatter was wide enough to read trends into that were not there. A
+ * couple of hundred frames is ~20s, which smooths that without hiding a
+ * real change. */
+#define STATS_WINDOW 200
+
 #define PART_BOUNDARY "bitbangframe"
 static const char STREAM_CONTENT_TYPE[] =
     "multipart/x-mixed-replace;boundary=" PART_BOUNDARY;
@@ -94,8 +103,17 @@ static esp_err_t stream_handler(httpd_req_t *req)
     }
     httpd_resp_set_hdr(req, "X-Framerate", "60");
 
+    /* Rate over the last window, not since the stream began.
+     *
+     * A cumulative average decays asymptotically toward the steady rate and
+     * never arrives, so an early fast burst -- the pipeline filling before
+     * the link becomes the constraint -- makes the camera look like it is
+     * slowing down for minutes. Every fps figure measured that way reads
+     * high, by an amount that depends on how long the stream has run. */
     int64_t t0 = esp_timer_get_time();
-    uint32_t frames = 0;
+    int64_t win_t0 = t0, win_bytes = 0, last_frame_us = t0;
+    int64_t gap_min = INT64_MAX, gap_max = 0;
+    uint32_t frames = 0, win_frames = 0;
 
     while (true) {
         camera_fb_t *fb = esp_camera_fb_get();
@@ -104,21 +122,43 @@ static esp_err_t stream_handler(httpd_req_t *req)
             res = ESP_FAIL;
             break;
         }
+        size_t fb_len_for_stats = fb->len;
         int hlen = snprintf(part, sizeof(part), STREAM_PART, (unsigned) fb->len);
 
         if ((res = httpd_resp_send_chunk(req, STREAM_BOUNDARY, strlen(STREAM_BOUNDARY))) == ESP_OK &&
             (res = httpd_resp_send_chunk(req, part, hlen)) == ESP_OK) {
             res = httpd_resp_send_chunk(req, (const char *) fb->buf, fb->len);
         }
+        win_bytes += fb_len_for_stats;
         esp_camera_fb_return(fb);
         if (res != ESP_OK) {
             break;
         }
 
-        if (++frames % 30 == 0) {
-            int64_t dt = esp_timer_get_time() - t0;
-            ESP_LOGI(TAG, "%u frames, %.1f fps", (unsigned) frames,
-                     frames * 1e6 / (double) dt);
+        frames++;
+        win_frames++;
+        {
+            int64_t now = esp_timer_get_time();
+            int64_t gap = now - last_frame_us;
+            last_frame_us = now;
+            if (gap < gap_min) gap_min = gap;
+            if (gap > gap_max) gap_max = gap;
+        }
+        if (win_frames >= STATS_WINDOW) {
+            int64_t now = esp_timer_get_time();
+            double secs = (now - win_t0) / 1e6;
+            ESP_LOGI(TAG,
+                     "%u frames | %.1f fps over %.0fs, %.0f KB/s, %.1f KB/frame"
+                     " | frame gap %.0f-%.0f ms",
+                     (unsigned) frames, win_frames / secs, secs,
+                     win_bytes / 1024.0 / secs,
+                     win_bytes / 1024.0 / win_frames,
+                     gap_min / 1000.0, gap_max / 1000.0);
+            win_t0 = now;
+            win_frames = 0;
+            win_bytes = 0;
+            gap_min = INT64_MAX;
+            gap_max = 0;
         }
     }
     ESP_LOGI(TAG, "stream ended after %u frames", (unsigned) frames);
