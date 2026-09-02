@@ -14,6 +14,7 @@
 #include "freertos/semphr.h"
 #include "esp_log.h"
 #include "esp_heap_caps.h"
+#include "esp_timer.h"
 #include "esp_http_client.h"
 #include "cJSON.h"
 #include "bitbang_httpd.h"
@@ -64,6 +65,7 @@ typedef struct {
     cJSON      *headers;     /* heap, owned here */
     int         content_length;   /* -1 when unknown */
     QueueHandle_t body_q;    /* struct body_chunk *, NULL when there is no body */
+    int64_t     t0;          /* when the SYN arrived, for end-to-end timing */
     volatile bool cancelled;
 } stream_t;
 
@@ -321,7 +323,7 @@ static void do_request(stream_t *s)
         }
         if (bitbang_httpd_direct_submit(s->peer_id, s->dc, s->stream,
                                         s->method, s->path, s->headers,
-                                        body, body_len) != 0) {
+                                        body, body_len, s->t0) != 0) {
             send_error(s, 503, "bridge: could not submit the request\n");
         }
         free(body);
@@ -449,8 +451,10 @@ static void do_request(stream_t *s)
     }
     free(buf);
     bitbang_swsp_send_frame(s->peer_id, s->dc, s->stream, SWSP_FLAG_FIN, "", 0);
-    ESP_LOGI(TAG, "stream %u: %s %s -> %d", (unsigned) s->stream,
-             s->method ? s->method : "GET", s->path ? s->path : "/", status);
+    ESP_LOGI(TAG, "stream %u: %s %s -> %d | loopback %.1f ms end to end",
+             (unsigned) s->stream, s->method ? s->method : "GET",
+             s->path ? s->path : "/", status,
+             (esp_timer_get_time() - s->t0) / 1000.0);
 
 done:
     free(body);
@@ -497,6 +501,7 @@ static int on_syn(const char *peer_id, void *dc, uint32_t stream,
     }
 
     s->stream = stream;
+    s->t0 = esp_timer_get_time();
     s->dc = dc;
     strncpy(s->peer_id, peer_id ? peer_id : "", PEER_ID_MAX - 1);
 

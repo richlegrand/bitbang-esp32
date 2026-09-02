@@ -13,6 +13,7 @@ esp_err_t bitbang_httpd_direct_init(httpd_handle_t server);
 int bitbang_httpd_direct_submit(const char *peer_id, void *dc, uint32_t stream,
                                 const char *method, const char *path,
                                 const cJSON *headers,
-                                const uint8_t *body, size_t body_len);
+                                const uint8_t *body, size_t body_len,
+                                int64_t t0);
 
 void bitbang_httpd_direct_finish(int fd);

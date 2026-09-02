@@ -41,6 +41,7 @@
 #include "freertos/semphr.h"
 #include "esp_log.h"
 #include "esp_heap_caps.h"
+#include "esp_timer.h"
 #include "esp_vfs_eventfd.h"
 #include "esp_http_server.h"
 #include "cJSON.h"
@@ -54,6 +55,16 @@ static const char *TAG = "bb_direct";
 #define SWSP_FLAG_DAT   0x0000
 #define MAX_DIRECT      8
 #define HEAD_MAX        2048
+
+/* Body bytes are coalesced to this before a frame goes out.
+ *
+ * httpd calls send_fn once per httpd_resp_send_chunk, and a handler may
+ * write a few bytes at a time -- the directory listing emits a chunk per
+ * table cell. Forwarding each as its own SWSP frame makes one SCTP message
+ * per call, which is what made a page built from small chunks slower on
+ * this path than through loopback, where esp_http_client's 8KB reads
+ * coalesced them for free. */
+#define OUT_MAX         8192
 
 /* Response parse state. httpd writes a complete HTTP/1.1 response through
  * send_fn; we take it apart and forward it as SWSP frames. */
@@ -86,6 +97,10 @@ typedef struct {
     size_t    lenline_len;
     size_t    crlf_left;
     size_t    body_sent;
+    uint32_t  frames;
+    uint8_t  *out;
+    size_t    out_len;
+    int64_t   t0;
 } direct_t;
 
 static struct {
@@ -217,17 +232,62 @@ static void emit_head(direct_t *d)
     d->state = d->chunked ? R_CHUNK_LEN : R_BODY;
 }
 
+/* Buffer body bytes; send when full. */
+static void out_flush(direct_t *d)
+{
+    if (d->out_len == 0) {
+        return;
+    }
+    bitbang_swsp_send_frame(d->peer, d->dc, d->stream, SWSP_FLAG_DAT,
+                            (const char *) d->out, d->out_len);
+    d->frames++;
+    d->out_len = 0;
+}
+
+static void out_write(direct_t *d, const char *buf, size_t len)
+{
+    d->body_sent += len;
+    if (d->out == NULL) {
+        d->out = heap_caps_malloc(OUT_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (d->out == NULL) {
+            d->out = malloc(OUT_MAX);
+        }
+        if (d->out == NULL) {          /* no buffer: forward as-is */
+            bitbang_swsp_send_frame(d->peer, d->dc, d->stream, SWSP_FLAG_DAT, buf, len);
+            d->frames++;
+            return;
+        }
+    }
+    while (len > 0) {
+        size_t room = OUT_MAX - d->out_len;
+        size_t n = MIN(room, len);
+        memcpy(d->out + d->out_len, buf, n);
+        d->out_len += n;
+        buf += n;
+        len -= n;
+        if (d->out_len == OUT_MAX) {
+            out_flush(d);
+        }
+    }
+}
+
 /* The response is complete: close the SWSP stream and release the slot.
  * The descriptor stays with httpd, which closes it when it tears the
  * session down -- closing it here would pull it out from under httpd. */
 static void finish(direct_t *d)
 {
-    ESP_LOGI(TAG, "stream %u: %u body bytes", (unsigned) d->stream,
-             (unsigned) d->body_sent);
+    out_flush(d);
+    ESP_LOGI(TAG, "stream %u: %u body bytes in %u frames | direct %.1f ms end to end",
+             (unsigned) d->stream, (unsigned) d->body_sent, (unsigned) d->frames,
+             (esp_timer_get_time() - d->t0) / 1000.0);
     bitbang_swsp_send_frame(d->peer, d->dc, d->stream, SWSP_FLAG_FIN, "", 0);
     if (d->req) {
         heap_caps_free(d->req);
         d->req = NULL;
+    }
+    if (d->out) {
+        heap_caps_free(d->out);
+        d->out = NULL;
     }
     d->in_use = false;
 }
@@ -262,9 +322,7 @@ static void feed(direct_t *d, const char *buf, size_t len)
                 n = (size_t) d->body_left;
             }
             if (n > 0) {
-                bitbang_swsp_send_frame(d->peer, d->dc, d->stream,
-                                        SWSP_FLAG_DAT, buf + off, n);
-                d->body_sent += n;
+                out_write(d, buf + off, n);
                 if (d->body_left >= 0) {
                     d->body_left -= (long) n;
                 }
@@ -299,11 +357,9 @@ static void feed(direct_t *d, const char *buf, size_t len)
         case R_CHUNK_DATA: {
             size_t n = MIN((size_t) d->chunk_left, len - off);
             if (n > 0) {
-                bitbang_swsp_send_frame(d->peer, d->dc, d->stream,
-                                        SWSP_FLAG_DAT, buf + off, n);
+                out_write(d, buf + off, n);
             }
             d->chunk_left -= (long) n;
-            d->body_sent += n;
             off += n;
             if (d->chunk_left == 0) {
                 /* A chunk's data is followed by CRLF. Consuming it here
@@ -398,7 +454,8 @@ esp_err_t bitbang_httpd_direct_init(httpd_handle_t server)
 int bitbang_httpd_direct_submit(const char *peer_id, void *dc, uint32_t stream,
                                 const char *method, const char *path,
                                 const cJSON *headers,
-                                const uint8_t *body, size_t body_len)
+                                const uint8_t *body, size_t body_len,
+                                int64_t t0)
 {
     if (!g.ready) {
         return -1;
@@ -421,6 +478,7 @@ int bitbang_httpd_direct_submit(const char *peer_id, void *dc, uint32_t stream,
     d->dc = dc;
     strncpy(d->peer, peer_id ? peer_id : "", sizeof(d->peer) - 1);
     d->state = R_HEAD;
+    d->t0 = t0;
     xSemaphoreGive(g.lock);
 
     /* Serialise the whole request up front so recv_fn never has to wait. */

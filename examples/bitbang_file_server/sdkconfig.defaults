@@ -61,3 +61,6 @@ CONFIG_LWIP_MAX_SOCKETS=24
 # SPIFFS holds index.html and the images.
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 CONFIG_PARTITION_TABLE_FILENAME="partitions.csv"
+
+# Flip to n to route through 127.0.0.1 instead of injecting directly.
+CONFIG_BITBANG_HTTPD_DIRECT=y
