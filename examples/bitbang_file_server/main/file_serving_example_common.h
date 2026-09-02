@@ -14,6 +14,8 @@
 
 #pragma once
 
+#include "esp_http_server.h"
+
 #include "sdkconfig.h"
 #include "esp_err.h"
 
@@ -24,6 +26,9 @@ extern "C" {
 esp_err_t example_mount_storage(const char *base_path);
 
 esp_err_t example_start_file_server(const char *base_path);
+
+/* The running instance, for direct injection. Valid after start. */
+extern httpd_handle_t example_file_server_handle;
 
 #ifdef __cplusplus
 }

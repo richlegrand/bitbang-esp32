@@ -34,6 +34,7 @@
 #include "bitbang_protocol.h"
 #include "bitbang_identity.h"
 #include "bitbang_httpd.h"
+#include "loopback_bench.h"
 #include "file_serving_example_common.h"
 #include "app_webrtc.h"
 #include "kvs_peer_connection.h"
@@ -210,9 +211,17 @@ void app_main(void)
     esp_log_level_set("kvs_webrtc", ESP_LOG_WARN);
 #endif
 
+    loopback_bench_run();
+
     ESP_ERROR_CHECK(bitbang_httpd_bridge_start(&(bitbang_httpd_config_t){
-        .host = "127.0.0.1",
-        .port = 80,
+#if CONFIG_BITBANG_HTTPD_DIRECT
+        .mode   = BITBANG_HTTPD_DIRECT,
+        .server = example_file_server_handle,
+#else
+        .mode   = BITBANG_HTTPD_LOOPBACK,
+        .host   = "127.0.0.1",
+        .port   = 80,
+#endif
     }));
 
     if (app_webrtc_run() != WEBRTC_STATUS_SUCCESS) {

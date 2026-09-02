@@ -23,7 +23,23 @@
 #include <stdint.h>
 #include "esp_err.h"
 
+/* How a request reaches the local server.
+ *
+ * DIRECT injects it straight into esp_http_server with no socket: no
+ * ~250ms Nagle stall per request and no ~350KB/s loopback ceiling.
+ *
+ * LOOPBACK connects to host:port over TCP. Slower, but the descriptor the
+ * app sees is a real socket, so code that calls send() or recv() on
+ * httpd_req_to_sockfd() still works. Use it for an app that needs that;
+ * the symptom otherwise is ENOTSOCK on its first write. */
+typedef enum {
+    BITBANG_HTTPD_DIRECT = 0,
+    BITBANG_HTTPD_LOOPBACK,
+} bitbang_httpd_mode_t;
+
 typedef struct {
+    bitbang_httpd_mode_t mode;
+    void       *server;      /* httpd_handle_t; required for DIRECT */
     const char *host;        /* where the user's server listens; "127.0.0.1" */
     uint16_t    port;        /* and on what port; 80 */
     uint8_t     workers;     /* concurrent bridged requests, 0 for the default */

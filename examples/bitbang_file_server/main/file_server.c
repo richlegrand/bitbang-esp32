@@ -24,7 +24,11 @@
 
 #include "esp_vfs.h"
 #include "esp_spiffs.h"
+#include <errno.h>
+#include "lwip/sockets.h"
+#include "lwip/tcp.h"
 #include "esp_http_server.h"
+#include "loopback_bench.h"
 
 /* Max length a file path can have on storage */
 #define FILE_PATH_MAX (ESP_VFS_PATH_MAX + CONFIG_SPIFFS_OBJ_NAME_LEN)
@@ -462,6 +466,20 @@ static esp_err_t delete_post_handler(httpd_req_t *req)
 }
 
 /* Function to start the file server */
+/* Turn off Nagle on each accepted connection. See the note at open_fn. */
+static esp_err_t example_sock_nodelay(httpd_handle_t hd, int sockfd)
+{
+    int one = 1;
+    if (setsockopt(sockfd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one)) < 0) {
+        ESP_LOGW(TAG, "TCP_NODELAY failed: %d", errno);
+    }
+    return ESP_OK;
+}
+
+/* Added to the upstream example so the bridge can inject requests straight
+ * into this instance, with no socket. */
+httpd_handle_t example_file_server_handle;
+
 esp_err_t example_start_file_server(const char *base_path)
 {
     static struct file_server_data *server_data = NULL;
@@ -482,6 +500,13 @@ esp_err_t example_start_file_server(const char *base_path)
 
     httpd_handle_t server = NULL;
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
+    /* Added to the upstream example. esp_http_server enables TCP_NODELAY
+     * only in httpd_resp_send_err, so every normal response is subject to
+     * Nagle: it writes headers, then a small body chunk, and the second
+     * write waits for an ACK the peer is holding back on its delayed-ACK
+     * timer. Measured at ~240ms of fixed overhead per request over
+     * loopback. */
+    config.open_fn = example_sock_nodelay;
 
     /* Use the URI wildcard matching function in order to
      * allow the same handler to respond to multiple different
@@ -495,6 +520,16 @@ esp_err_t example_start_file_server(const char *base_path)
     }
 
     /* URI handler for getting uploaded files */
+    /* Added to the upstream example: lets the loopback benchmark be taken
+     * from the browser during a live session, so its numbers can be
+     * compared against the idle ones printed at boot.
+     *
+     * Registered before file_download, whose uri is a bare wildcard --
+     * httpd takes the first handler that matches in registration order, so
+     * anything added after it is unreachable. */
+    loopback_bench_register(server);
+    example_file_server_handle = server;
+
     httpd_uri_t file_download = {
         .uri       = "/*",  // Match all URIs of type /path/to/file
         .method    = HTTP_GET,

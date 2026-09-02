@@ -18,6 +18,7 @@
 #include "cJSON.h"
 #include "bitbang_httpd.h"
 #include "bitbang_verify.h"
+#include "bitbang_httpd_direct.h"
 
 static const char *TAG = "bitbang_httpd";
 
@@ -304,6 +305,33 @@ static int write_request_body(esp_http_client_handle_t c, stream_t *s)
 static void do_request(stream_t *s)
 {
     char url[512];
+
+    /* DIRECT hands the request to httpd with no socket in between. The body
+     * is always collected first there, since the request has to be complete
+     * before the session is injected. */
+    if (g.cfg.mode == BITBANG_HTTPD_DIRECT) {
+        uint8_t *body = NULL;
+        size_t body_len = 0;
+        if (s->body_q != NULL) {
+            body = collect_body(s, &body_len);
+            if (body == NULL && body_len != 0) {
+                send_error(s, 400, "bridge: could not read the request body\n");
+                goto direct_done;
+            }
+        }
+        if (bitbang_httpd_direct_submit(s->peer_id, s->dc, s->stream,
+                                        s->method, s->path, s->headers,
+                                        body, body_len) != 0) {
+            send_error(s, 503, "bridge: could not submit the request\n");
+        }
+        free(body);
+    direct_done:
+        xSemaphoreTake(g.lock, portMAX_DELAY);
+        stream_free(s);
+        xSemaphoreGive(g.lock);
+        return;
+    }
+
     snprintf(url, sizeof(url), "http://%s:%u%s",
              g.cfg.host, (unsigned) g.cfg.port, s->path ? s->path : "/");
 
@@ -589,6 +617,16 @@ esp_err_t bitbang_httpd_bridge_start(const bitbang_httpd_config_t *cfg)
     if (g.cfg.host == NULL)    g.cfg.host = "127.0.0.1";
     if (g.cfg.port == 0)       g.cfg.port = 80;
     if (g.cfg.workers == 0)    g.cfg.workers = DEFAULT_WORKERS;
+    if (g.cfg.mode == BITBANG_HTTPD_DIRECT) {
+        if (g.cfg.server == NULL) {
+            ESP_LOGE(TAG, "DIRECT mode needs the httpd handle");
+            return ESP_ERR_INVALID_ARG;
+        }
+        esp_err_t derr = bitbang_httpd_direct_init((httpd_handle_t) g.cfg.server);
+        if (derr != ESP_OK) {
+            return derr;
+        }
+    }
     if (g.cfg.worker_stack == 0) g.cfg.worker_stack = DEFAULT_STACK;
 
     g.lock = xSemaphoreCreateMutex();
@@ -607,7 +645,12 @@ esp_err_t bitbang_httpd_bridge_start(const bitbang_httpd_config_t *cfg)
     }
     g.started = true;
     bitbang_swsp_set_stream_handler(bitbang_httpd_on_frame);
-    ESP_LOGI(TAG, "bridging to http://%s:%u with %u workers",
-             g.cfg.host, (unsigned) g.cfg.port, (unsigned) g.cfg.workers);
+    if (g.cfg.mode == BITBANG_HTTPD_DIRECT) {
+        ESP_LOGI(TAG, "bridging by direct injection, %u workers",
+                 (unsigned) g.cfg.workers);
+    } else {
+        ESP_LOGI(TAG, "bridging to http://%s:%u with %u workers",
+                 g.cfg.host, (unsigned) g.cfg.port, (unsigned) g.cfg.workers);
+    }
     return ESP_OK;
 }
