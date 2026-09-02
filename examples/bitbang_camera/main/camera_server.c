@@ -15,6 +15,8 @@
 
 #include <string.h>
 #include <errno.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "esp_log.h"
 #include "esp_camera.h"
 #include "lwip/sockets.h"
@@ -52,6 +54,18 @@ httpd_handle_t camera_server_handle;
  * couple of hundred frames is ~20s, which smooths that without hiding a
  * real change. */
 #define STATS_WINDOW 200
+
+/* Frames per second the stream will not exceed.
+ *
+ * Unthrottled the camera produces ~230 KB/s into a transport that carries
+ * ~165, and the surplus has to go somewhere: queues fill, the send buffer
+ * occasionally stalls for the full timeout, and the sender task sits at
+ * 100% busy, which starves the tasks that answer ICE checks. Capping the
+ * producer below the transport's rate is what leaves headroom for all of
+ * it. Deliberately conservative while we find out how much headroom is
+ * actually needed. */
+#define TARGET_FPS      5
+#define FRAME_PERIOD_US (1000000 / TARGET_FPS)
 
 #define PART_BOUNDARY "bitbangframe"
 static const char STREAM_CONTENT_TYPE[] =
@@ -115,7 +129,17 @@ static esp_err_t stream_handler(httpd_req_t *req)
     int64_t gap_min = INT64_MAX, gap_max = 0;
     uint32_t frames = 0, win_frames = 0;
 
+    int64_t next_capture = esp_timer_get_time();
+
     while (true) {
+        /* Pace before capturing, not after sending: a frame captured and
+         * then held is already stale by the time it goes out. */
+        int64_t now = esp_timer_get_time();
+        if (now < next_capture) {
+            vTaskDelay(pdMS_TO_TICKS((next_capture - now) / 1000));
+        }
+        next_capture = esp_timer_get_time() + FRAME_PERIOD_US;
+
         camera_fb_t *fb = esp_camera_fb_get();
         if (fb == NULL) {
             ESP_LOGE(TAG, "capture failed");
