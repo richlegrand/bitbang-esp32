@@ -19,6 +19,7 @@
 #include "freertos/task.h"
 #include "freertos/semphr.h"
 #include "esp_log.h"
+#include "esp_heap_caps.h"
 #include "esp_camera.h"
 #include "bitbang_verify.h"
 #include "app_webrtc.h"
@@ -525,9 +526,42 @@ esp_err_t camera_server_start(void)
      * before the sender goes looking for it, and below the driver's own
      * cam_task. */
     xTaskCreate(camera_task, "camera", 4096, NULL, 6, NULL);
-    /* Below the camera thread, so a finished capture is published before the
+
+    /* PSRAM stack.
+     *
+     * This task descends into SCTP and DTLS, so it needs real room -- the
+     * equivalent path in bitbang_verify measured 6.2 KB used. Taking that from
+     * internal RAM broke the offer: KVS creates pthreads with 32 to 48 KB
+     * stacks, internal heap was already down to about 97 KB and fragmented,
+     * and a few more kilobytes was enough that one of them could no longer
+     * find a contiguous block. The symptom was "pthread: Failed to create
+     * task!" straight after both channels were created, and no session at all.
+     *
+     * CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY is already on. The constraint
+     * that comes with it is that such a task must not run while the flash
+     * cache is disabled; this one only captures and sends, and nothing here
+     * writes flash after startup.
+     *
+     * Below the camera thread, so a finished capture is published before the
      * sender goes looking for it. */
-    xTaskCreate(video_task, "video", 6144, NULL, 5, &s_video_task);
+    #define VIDEO_TASK_STACK (16 * 1024)
+    static StaticTask_t video_tcb;
+    StackType_t *video_stack = heap_caps_malloc(VIDEO_TASK_STACK,
+                                                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (video_stack == NULL) {
+        ESP_LOGE(TAG, "no PSRAM for the video task stack");
+        return ESP_ERR_NO_MEM;
+    }
+    s_video_task = xTaskCreateStatic(video_task, "video", VIDEO_TASK_STACK, NULL, 5,
+                                     video_stack, &video_tcb);
+
+    /* The largest contiguous internal block, not just the total. KVS creates
+     * pthreads with 32 to 48 KB stacks, so what matters is whether one of
+     * those still fits -- a comfortable-looking total can be too fragmented
+     * and the failure appears somewhere unrelated. */
+    ESP_LOGI(TAG, "internal heap: %u free, largest block %u",
+             (unsigned) heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+             (unsigned) heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
     bitbang_set_channel_open_handler(on_channel_open);
 
     err = httpd_start(&server, &config);
