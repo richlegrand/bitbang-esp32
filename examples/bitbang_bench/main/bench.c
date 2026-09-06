@@ -96,7 +96,23 @@ static void on_channel_open(void *dc, const char *label, const char *peer_id)
  * 125 of every 126 frames were dropped -- while the connection itself stayed
  * healthy. */
 static const size_t k_message_size = 19000;
+
+/* Set to a byte count to hold one buffer for the whole run instead of
+ * sweeping. The first sweep died partway through the second phase: the
+ * device kept transmitting at full rate with every connectivity check
+ * answered, while the browser received a clean prefix and then nothing.
+ * Holding the buffer flat keeps every other part of the run identical --
+ * same phases, same drain gaps, same setsockopt calls -- so if it survives,
+ * raising the buffer under load is what breaks it, and if it dies at the
+ * same point, the sweep was never involved. */
+#define BENCH_FIXED_SNDBUF 49152
+
+#if BENCH_FIXED_SNDBUF
+static const uint32_t k_sndbufs[] = {BENCH_FIXED_SNDBUF, BENCH_FIXED_SNDBUF, BENCH_FIXED_SNDBUF,
+                                     BENCH_FIXED_SNDBUF, BENCH_FIXED_SNDBUF, BENCH_FIXED_SNDBUF};
+#else
 static const uint32_t k_sndbufs[] = {32768, 49152, 65536, 98304, 131072, 196608};
+#endif
 #define N_SNDBUFS (sizeof(k_sndbufs) / sizeof(k_sndbufs[0]))
 
 #define SEQ_BYTES 4
