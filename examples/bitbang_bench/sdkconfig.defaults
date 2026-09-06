@@ -102,3 +102,7 @@ CONFIG_LWIP_UDP_RECVMBOX_SIZE=32
 CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=24
 CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=64
 CONFIG_ESP_WIFI_RX_BA_WIN=16
+
+# So the bench can print the real task table -- names, priorities, core
+# affinity -- instead of us inferring them from where threads are created.
+CONFIG_FREERTOS_USE_TRACE_FACILITY=y

@@ -152,6 +152,31 @@ static void spin_report_task(void *arg)
     }
 }
 
+/* Print every task once the session is up. Which tasks share a priority with
+ * the one that reads inbound packets is not something to infer from where
+ * threads happen to be created. */
+static void task_table_task(void *arg)
+{
+    (void) arg;
+    vTaskDelay(pdMS_TO_TICKS(20000));
+    UBaseType_t n = uxTaskGetNumberOfTasks();
+    TaskStatus_t *st = calloc(n, sizeof(TaskStatus_t));
+    if (st == NULL) {
+        vTaskDelete(NULL);
+        return;
+    }
+    n = uxTaskGetSystemState(st, n, NULL);
+    ESP_LOGW(TAG, "-- task table: %u tasks --", (unsigned) n);
+    for (UBaseType_t i = 0; i < n; i++) {
+        /* xCoreID is only present when configTASKLIST_INCLUDE_COREID is set;
+         * the priority is the part that matters here anyway. */
+        ESP_LOGW(TAG, "  prio %2u  %s",
+                 (unsigned) st[i].uxCurrentPriority, st[i].pcTaskName);
+    }
+    free(st);
+    vTaskDelete(NULL);
+}
+
 static void bench_task(void *arg)
 {
     (void) arg;
@@ -286,4 +311,5 @@ void bitbang_bench_start(void)
     bitbang_swsp_set_stream_handler(on_stream);
 
     ESP_LOGI(TAG, "ready -- open a stream from the browser to start a run");
+    xTaskCreate(task_table_task, "tasktbl", 4096, NULL, 1, NULL);
 }
