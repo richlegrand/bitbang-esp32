@@ -67,7 +67,7 @@ static const char *TAG = "camera_server";
  * usrsctp fragments at smallest_mtu minus the SCTP common header (12) and the
  * DATA chunk header (16). SCTP_MTU is 1360 in the fork, and I-DATA is not
  * negotiated -- usrsctp sets idata_supported = 0 at endpoint creation and
- * nothing here turns it on -- so the payload per packet is 1332.
+ * nothing here turns it on -- so the payload per packet is 1172.
  *
  * At 4096 that is three full fragments and a fourth carrying 100 bytes, and a
  * 17 KB frame went out as 17 packets holding 1024 payload bytes each against a
@@ -78,8 +78,8 @@ static const char *TAG = "camera_server";
  * At 3996 all three fragments are full and the same frame is 13 packets. The
  * size class is unchanged, so the cellular case keeps the property that made
  * chunking work there in the first place. */
-#define SCTP_FRAG_POINT     1332
-#define VIDEO_CHUNK_BYTES   (3 * SCTP_FRAG_POINT)   /* 3996 */
+#define SCTP_FRAG_POINT     1172
+#define VIDEO_CHUNK_BYTES   (3 * SCTP_FRAG_POINT)   /* 3516 */
 #define VIDEO_CHUNK_PAYLOAD (VIDEO_CHUNK_BYTES - VIDEO_CHUNK_HEADER)
 
 static void *s_video_dc;
@@ -324,7 +324,8 @@ static void video_task(void *arg)
             continue;
         }
 
-        if (s_video_dc != NULL) {
+        void *dc = s_video_dc;
+        if (dc != NULL) {
             /* Header and payload have to reach the send call as one buffer,
              * so the chunk is staged. It lives on this task's stack, which is
              * in PSRAM: internal RAM is the scarce pool here, and a static
@@ -354,7 +355,7 @@ static void video_task(void *arg)
                 memcpy(chunk + VIDEO_CHUNK_HEADER, fb->buf + off, n);
 
                 st = app_webrtc_send_data_channel_message(
-                    s_video_peer, s_video_dc, true, chunk, VIDEO_CHUNK_HEADER + n);
+                    s_video_peer, dc, true, chunk, VIDEO_CHUNK_HEADER + n);
                 if (st != WEBRTC_STATUS_SUCCESS) {
                     /* The receiver discards a frame that is missing any chunk,
                      * so the rest of this one is bandwidth spent on something
@@ -369,6 +370,28 @@ static void video_task(void *arg)
                 win_bytes += fb->len;
                 frames++;
                 win_frames++;
+                failures = 0;
+            } else if (st == WEBRTC_STATUS_INVALID_ARG || st == WEBRTC_STATUS_NULL_ARG) {
+                /* The peer no longer resolves to a session -- the browser
+                 * navigated away, refreshed, or closed the tab. The handle is
+                 * dead and every later frame would fail the same way, so drop
+                 * it and go quiet until on_channel_open hands over a new one.
+                 *
+                 * Without this the camera keeps pushing 25 frames a second at
+                 * a peer that is gone, and each one costs two error lines from
+                 * the layer below. A refresh produced 96 of them in 4 seconds
+                 * and buried everything else in the log. */
+                ESP_LOGI(TAG, "video channel went away (peer %s); waiting for the next one",
+                         s_video_peer);
+                /* Only if it is still the handle this frame was sent on. A new
+                 * session can open while this frame was failing, and clearing
+                 * unconditionally would throw away the channel that just
+                 * arrived -- video would then stop until the next reconnect,
+                 * silently. */
+                if (s_video_dc == dc) {
+                    s_video_dc = NULL;
+                    s_video_peer[0] = '\0';
+                }
                 failures = 0;
             } else if (failures++ == 0) {
                 /* Once, not twenty-five times a second. A send that fails on
