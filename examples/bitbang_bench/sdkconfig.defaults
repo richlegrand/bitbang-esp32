@@ -112,7 +112,19 @@ CONFIG_BITBANG_BENCH_SECONDS_PER_SIZE=15
 # this SDK has existed. Everything about abandoning stale frames is untested
 # until this run.
 CONFIG_BITBANG_BENCH_UNORDERED=y
-CONFIG_BITBANG_BENCH_LIFETIME_MS=200
+# 50 ms, not 200.
+#
+# A lifetime longer than the send buffer's depth in time can never fire. At
+# 48 KB and 285 KB/s the buffer holds about 168 ms of data, so with a 200 ms
+# lifetime nothing could ever grow stale enough to be abandoned -- backpressure
+# blocks the producer first. Zero messages were dropped, which looked like
+# partial reliability not working and was actually the two parameters being
+# chosen without reference to each other.
+#
+# 50 ms is well inside 168, so a message that queues behind a full buffer
+# should expire. This is the number that proves the mechanism, not a
+# recommended setting.
+CONFIG_BITBANG_BENCH_LIFETIME_MS=50
 
 # Rate pinned below where loss began in both unpaced runs, so this sweep varies
 # message size and nothing else.
