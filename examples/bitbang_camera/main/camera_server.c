@@ -38,6 +38,31 @@ static const char *TAG = "camera_server";
  * message boundary is the frame boundary. It also renders on iOS, where
  * multipart/x-mixed-replace does not. */
 #define CAMERA_VIDEO_CHANNEL "video"
+
+/* Frames go out in chunks rather than one message each.
+ *
+ * A whole frame is 15 to 20 KB, and the congestion window on this link settles
+ * at 33 to 41 KB -- so on a LAN a frame fits and one message per frame works.
+ * On cellular the window is a fraction of that, and a single message then needs
+ * several round trips before any of it can be acknowledged. That is what
+ * stalled the stream: every send hit the 5 s timeout and 125 of 126 frames were
+ * displaced, while the connection itself stayed healthy the whole time. The
+ * message was too big for the window, not the buffer too small.
+ *
+ * A chunk that fits inside even a small window clears in one round trip, so the
+ * transport keeps making progress instead of blocking on a message it cannot
+ * move. It also gives the lifetime policy something it can act on: under load
+ * it abandons chunks, and a frame missing any chunk is discarded by the
+ * receiver rather than held.
+ *
+ * 8 byte header, little-endian, matching the rest of the wire format:
+ *   u32 frame id   monotonic, never reused, so no wraparound comparison
+ *   u16 chunk index
+ *   u16 chunk count */
+#define VIDEO_CHUNK_HEADER  8
+#define VIDEO_CHUNK_BYTES   4096
+#define VIDEO_CHUNK_PAYLOAD (VIDEO_CHUNK_BYTES - VIDEO_CHUNK_HEADER)
+
 static void *s_video_dc;
 /* The send API looks the session up by peer id and rejects a NULL one, so the
  * handle alone is not enough to send on a channel. */
@@ -270,6 +295,8 @@ static void video_task(void *arg)
     (void) arg;
     int64_t win_t0 = esp_timer_get_time(), win_bytes = 0;
     uint32_t frames = 0, win_frames = 0, failures = 0;
+    uint32_t frame_id = 0, win_chunks = 0, win_chunks_dropped = 0;
+    uint8_t stage[VIDEO_CHUNK_BYTES];   /* PSRAM: see VIDEO_TASK_STACK */
 
     for (;;) {
         camera_fb_t *fb = slot_take();
@@ -279,9 +306,46 @@ static void video_task(void *arg)
         }
 
         if (s_video_dc != NULL) {
-            /* One frame, one message. Binary. */
-            WEBRTC_STATUS st = app_webrtc_send_data_channel_message(
-                s_video_peer, s_video_dc, true, fb->buf, fb->len);
+            /* Header and payload have to reach the send call as one buffer,
+             * so the chunk is staged. It lives on this task's stack, which is
+             * in PSRAM: internal RAM is the scarce pool here, and a static
+             * buffer would spend 4 KB of it permanently. The frame buffer it
+             * copies from is in PSRAM already. */
+            uint8_t *chunk = stage;
+            size_t count = (fb->len + VIDEO_CHUNK_PAYLOAD - 1) / VIDEO_CHUNK_PAYLOAD;
+            WEBRTC_STATUS st = WEBRTC_STATUS_SUCCESS;
+
+            if (count == 0) {
+                count = 1;   /* an empty frame still gets one chunk */
+            }
+            for (size_t i = 0; i < count; i++) {
+                size_t off = i * VIDEO_CHUNK_PAYLOAD;
+                size_t n = fb->len - off;
+                if (n > VIDEO_CHUNK_PAYLOAD) {
+                    n = VIDEO_CHUNK_PAYLOAD;
+                }
+                chunk[0] = (uint8_t) (frame_id);
+                chunk[1] = (uint8_t) (frame_id >> 8);
+                chunk[2] = (uint8_t) (frame_id >> 16);
+                chunk[3] = (uint8_t) (frame_id >> 24);
+                chunk[4] = (uint8_t) (i);
+                chunk[5] = (uint8_t) (i >> 8);
+                chunk[6] = (uint8_t) (count);
+                chunk[7] = (uint8_t) (count >> 8);
+                memcpy(chunk + VIDEO_CHUNK_HEADER, fb->buf + off, n);
+
+                st = app_webrtc_send_data_channel_message(
+                    s_video_peer, s_video_dc, true, chunk, VIDEO_CHUNK_HEADER + n);
+                if (st != WEBRTC_STATUS_SUCCESS) {
+                    /* The receiver discards a frame that is missing any chunk,
+                     * so the rest of this one is bandwidth spent on something
+                     * that can no longer be drawn. Give it to the next frame. */
+                    win_chunks_dropped += count - i;
+                    break;
+                }
+                win_chunks++;
+            }
+
             if (st == WEBRTC_STATUS_SUCCESS) {
                 win_bytes += fb->len;
                 frames++;
@@ -294,18 +358,23 @@ static void video_task(void *arg)
                 ESP_LOGE(TAG, "video send failed: 0x%08x (silencing until it recovers)",
                          (unsigned) st);
             }
+            frame_id++;
         }
         esp_camera_fb_return(fb);
 
         if (win_frames >= STATS_WINDOW) {
             int64_t now = esp_timer_get_time();
             double secs = (now - win_t0) / 1e6;
-            ESP_LOGI(TAG, "%u frames | %.1f fps over %.0fs, %.0f KB/s, %.1f KB/frame",
+            ESP_LOGI(TAG, "%u frames | %.1f fps over %.0fs, %.0f KB/s, %.1f KB/frame, "
+                          "%u chunks sent, %u abandoned",
                      (unsigned) frames, win_frames / secs, secs,
-                     win_bytes / 1024.0 / secs, win_bytes / 1024.0 / win_frames);
+                     win_bytes / 1024.0 / secs, win_bytes / 1024.0 / win_frames,
+                     (unsigned) win_chunks, (unsigned) win_chunks_dropped);
             win_t0 = now;
             win_frames = 0;
             win_bytes = 0;
+            win_chunks = 0;
+            win_chunks_dropped = 0;
         }
     }
 }
@@ -560,7 +629,9 @@ esp_err_t camera_server_start(void)
      *
      * Below the camera thread, so a finished capture is published before the
      * sender goes looking for it. */
-    #define VIDEO_TASK_STACK (16 * 1024)
+    /* Roomy because the 4 KB chunk staging buffer is a local in video_task,
+     * and this stack is in PSRAM where the space is not contended. */
+    #define VIDEO_TASK_STACK (24 * 1024)
     static StaticTask_t video_tcb;
     StackType_t *video_stack = heap_caps_malloc(VIDEO_TASK_STACK,
                                                 MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
