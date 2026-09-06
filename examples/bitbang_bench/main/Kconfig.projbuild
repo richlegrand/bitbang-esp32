@@ -82,3 +82,12 @@ config BITBANG_BENCH_WIFI_PS_OFF
         nothing ever set it.
 
 endmenu
+
+config BITBANG_BENCH_RATE_KBPS
+    int "Cap the offered rate in KB/s (0 = flat out)"
+    default 0
+    range 0 2000
+    help
+        Holds the data rate fixed while message size varies, so a sweep can
+        say which of the two costs the peer's connectivity checks. They move
+        together otherwise.

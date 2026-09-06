@@ -115,3 +115,7 @@ CONFIG_BITBANG_BENCH_SECONDS_PER_SIZE=15
 # Kept here rather than set by hand in sdkconfig, which is gitignored and has
 # silently reset this twice.
 CONFIG_BITBANG_BENCH_UNORDERED=y
+
+# Rate pinned below where loss began in both unpaced runs, so this sweep varies
+# message size and nothing else.
+CONFIG_BITBANG_BENCH_RATE_KBPS=250

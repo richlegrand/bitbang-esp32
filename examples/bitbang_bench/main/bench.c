@@ -35,6 +35,18 @@
 #define CONFIG_BITBANG_BENCH_UNORDERED 0
 #endif
 
+/* Hold the data rate fixed while message size varies.
+ *
+ * Without this the two move together -- bigger messages simply go faster -- so
+ * a sweep cannot say which one costs the peer's connectivity checks. Measured
+ * across two runs, everything under about 290 KB/s kept its checks and
+ * everything over about 300 KB/s lost a third to a half, at every size
+ * including 4 KB. That points at rate, but only a run where rate is pinned can
+ * separate them. */
+#ifndef CONFIG_BITBANG_BENCH_RATE_KBPS
+#define CONFIG_BITBANG_BENCH_RATE_KBPS 0
+#endif
+
 static const char *TAG = "bench";
 
 #define SWSP_FLAG_SYN 0x0001
@@ -89,6 +101,17 @@ static uint64_t blast(size_t size, uint32_t seconds, uint32_t *pSeq)
         buf[1] = (seq >> 8) & 0xff;
         buf[2] = (seq >> 16) & 0xff;
         buf[3] = (seq >> 24) & 0xff;
+
+        /* Pace to the configured rate, if one is set. Sleeping before the
+         * send rather than after keeps the interval measured from the same
+         * point regardless of how long the send takes. */
+        if (CONFIG_BITBANG_BENCH_RATE_KBPS > 0) {
+            int64_t due = t0 + (int64_t) bytes * 1000 / CONFIG_BITBANG_BENCH_RATE_KBPS;
+            int64_t now = esp_timer_get_time();
+            if (due > now + 1000) {
+                vTaskDelay(pdMS_TO_TICKS((due - now) / 1000));
+            }
+        }
 
         int64_t s0 = esp_timer_get_time();
         int rc = bitbang_swsp_send_frame(b.peer, b.dc, b.stream, SWSP_FLAG_DAT,
