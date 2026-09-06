@@ -162,8 +162,10 @@ static void camera_task(void *arg)
             continue;
         }
 
+        int64_t t_get = esp_timer_get_time();
         camera_fb_t *fb = esp_camera_fb_get();
         if (fb == NULL) {
+            ESP_LOGW(TAG, "camera: fb_get returned nothing");
             vTaskDelay(pdMS_TO_TICKS(10));
             continue;
         }
@@ -173,6 +175,26 @@ static void camera_task(void *arg)
         displaced = s_slot;
         s_slot = fb;
         xSemaphoreGive(s_slot_lock);
+
+        {
+            /* How long fb_get waited, and how often a publish displaced
+             * nothing -- which is the case that returns no buffer to the
+             * driver and is the one that can starve it. */
+            static uint32_t n, dropped;
+            static int64_t sum_wait, worst_wait, win;
+            int64_t now = esp_timer_get_time();
+            sum_wait += now - t_get;
+            if (now - t_get > worst_wait) worst_wait = now - t_get;
+            n++;
+            if (displaced != NULL) dropped++;
+            if (win == 0) win = now;
+            else if (now - win > 5000000) {
+                ESP_LOGW(TAG, "camera: %u captured, %u displaced, fb_get wait avg %.0f ms worst %.0f ms",
+                         (unsigned) n, (unsigned) dropped,
+                         sum_wait / 1000.0 / n, worst_wait / 1000.0);
+                n = dropped = 0; sum_wait = worst_wait = 0; win = now;
+            }
+        }
 
         /* Straight back to the driver, so it never waits on us. */
         if (displaced != NULL) {
@@ -233,14 +255,16 @@ static esp_err_t stream_handler(httpd_req_t *req)
          * costs nothing: the network is the bottleneck, so by the time a send
          * finishes there is normally already a newer frame waiting. */
         camera_fb_t *fb = slot_take();
-        if (fb == NULL) {
-            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
+        while (fb == NULL) {
+            /* Waiting is normal -- the camera has a frame period of its own,
+             * and after a long send there may briefly be nothing new. Only
+             * complain if it goes quiet for long enough to mean something is
+             * wrong; ending the stream over it just turns a hiccup into a
+             * disconnection. */
+            if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000)) == 0) {
+                ESP_LOGW(TAG, "no frame for a second, still waiting");
+            }
             fb = slot_take();
-        }
-        if (fb == NULL) {
-            ESP_LOGE(TAG, "no frame for a second");
-            res = ESP_FAIL;
-            break;
         }
         size_t fb_len_for_stats = fb->len;
         int hlen = snprintf(part, sizeof(part), STREAM_PART, (unsigned) fb->len);
@@ -331,11 +355,13 @@ static esp_err_t camera_init(void)
         .pixel_format = PIXFORMAT_JPEG,
         .frame_size = FRAMESIZE_VGA,
         .jpeg_quality = 12,
-        /* Three, because three things hold a buffer at once: one in the
-         * hand-off slot, one being sent over the network, and one the driver
-         * is filling. With two, the driver stalls whenever the network is
-         * holding a frame. */
-        .fb_count = 3,
+        /* Four. Three things hold a buffer at any moment -- one in the
+         * hand-off slot, one being sent, one being filled -- which leaves the
+         * driver with exactly one and no room to start the next capture while
+         * the current one is still queued. Three works only if nothing ever
+         * overlaps; four gives the driver a spare so capture keeps running
+         * while the network holds a frame. 61 KB each in PSRAM. */
+        .fb_count = 4,
         .fb_location = CAMERA_FB_IN_PSRAM,
         /* Shortest queue the driver will give us for this fb_count. It
          * matters less than it would without the camera thread, which drains
