@@ -229,7 +229,18 @@ void bitbang_verify_reset(void)
  *
  * A queue gives serialisation without coupling. Producers hand over a copy
  * and move on; the depth bounds how far ahead they can run. */
-#define BB_SEND_Q_DEPTH   32
+/* Four, not thirty-two.
+ *
+ * This queue is pure latency when it is full. At 8200 bytes a slot, 32 slots
+ * hold 262 KB, which at the rate this link carries is most of a second of
+ * video sitting in RAM going stale. Four slots hold 33 KB, about a tenth of a
+ * second, which is enough to absorb jitter between the producer and the sender
+ * task without storing a backlog.
+ *
+ * It only fills when the producer outruns the transport, which the byte-rate
+ * cap is there to prevent -- so this is what bounds the damage when the link
+ * degrades below what the cap assumed. */
+#define BB_SEND_Q_DEPTH   4
 
 /* app_webrtc_send_data_channel_message descends through SCTP and DTLS, and
  * 4K overflowed on the second frame -- the same lesson the offer task
