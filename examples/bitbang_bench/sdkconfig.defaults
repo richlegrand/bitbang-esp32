@@ -84,13 +84,21 @@ CONFIG_MBEDTLS_HARDWARE_AES=y
 # The queue holds pointers, so the cost is small next to what a lost check does.
 CONFIG_LWIP_UDP_RECVMBOX_SIZE=32
 
-# Station power save off.
+# Power save stays at the IDF default. Turning it off was tried while chasing
+# inbound check loss and made no measurable difference; the cause turned out to
+# be the sender outranking the receive task. Costs power and about 5% of
+# transmit, so it is not kept without a reason.
+
+# WiFi receive buffering, raised for experiment.
 #
-# Measured: while a transfer runs, Chrome sends ~12 connectivity checks and the
-# device sees ~8. Every response the device sends does arrive, so the loss is
-# entirely inbound. CPU has headroom and the socket queue is deep enough, which
-# leaves the radio not listening -- WIFI_PS_MIN_MODEM sleeps between beacons.
+# After the priority fix, about 27% of the peer's checks still fail to reach
+# the device while a transfer runs, and every response the device sends does
+# arrive. Something below lwIP is still discarding inbound frames, and these
+# are the buffers the driver DMAs into.
 #
-# Costs power, and about 5% of transmit throughput by measurement. A device
-# streaming video is not in a low-power mode anyway.
-CONFIG_BITBANG_BENCH_WIFI_PS_OFF=y
+# STATIC_RX buffers are DMA-capable internal RAM at roughly 1.6 KB each, so
+# 10 -> 24 costs about 22 KB. That is a real cost and this is not a shipping
+# value -- it is here to find out whether the driver is where the loss is.
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=24
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=64
+CONFIG_ESP_WIFI_RX_BA_WIN=16
