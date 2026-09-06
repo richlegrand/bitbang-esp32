@@ -95,25 +95,25 @@ static void on_channel_open(void *dc, const char *label, const char *peer_id)
  * completely -- the buffer never drained, every send hit the 5 s timeout, and
  * 125 of every 126 frames were dropped -- while the connection itself stayed
  * healthy. */
-static const size_t k_message_size = 19000;
+static const size_t k_message_size = 3996;
 
-/* Set to a byte count to hold one buffer for the whole run instead of
- * sweeping. The first sweep died partway through the second phase: the
- * device kept transmitting at full rate with every connectivity check
- * answered, while the browser received a clean prefix and then nothing.
- * Holding the buffer flat keeps every other part of the run identical --
- * same phases, same drain gaps, same setsockopt calls -- so if it survives,
- * raising the buffer under load is what breaks it, and if it dies at the
- * same point, the sweep was never involved. */
-#define BENCH_FIXED_SNDBUF 49152
+/* Offered rate, in KB/s of payload, swept from far below capacity up to flat
+ * out. The question is whether srtt is self-inflicted.
+ *
+ * Throughput is cwnd/srtt, and on a LAN srtt measures 110 to 170 ms where the
+ * network's own round trip is a few milliseconds. If that is our own queueing
+ * -- a congestion window is about 30 packets, and each costs ~1.5 ms to
+ * encrypt and send, so pushing one out takes ~45 ms before anything can be
+ * acknowledged -- then srtt should collapse toward the real RTT when the
+ * offered rate is low, and per-packet cost is worth attacking twice over.
+ * If srtt stays high even at 25 KB/s, it is the air or the peer's delayed
+ * SACK, and per-packet cost barely matters.
+ *
+ * Read the assoc line at each rate; CONFIG_KVS_TRANSPORT_INSTRUMENTATION has
+ * to be on or there is nothing to read. */
+static const uint32_t k_rates_kbps[] = {25, 50, 100, 150, 200, 250, 0 /* flat out */};
+#define N_RATES (sizeof(k_rates_kbps) / sizeof(k_rates_kbps[0]))
 
-#if BENCH_FIXED_SNDBUF
-static const uint32_t k_sndbufs[] = {BENCH_FIXED_SNDBUF, BENCH_FIXED_SNDBUF, BENCH_FIXED_SNDBUF,
-                                     BENCH_FIXED_SNDBUF, BENCH_FIXED_SNDBUF, BENCH_FIXED_SNDBUF};
-#else
-static const uint32_t k_sndbufs[] = {32768, 49152, 65536, 98304, 131072, 196608};
-#endif
-#define N_SNDBUFS (sizeof(k_sndbufs) / sizeof(k_sndbufs[0]))
 
 #define SEQ_BYTES 4
 
@@ -212,7 +212,13 @@ static void spin_task(void *arg)
 static void spin_report_task(void *arg)
 {
     (void) arg;
-    static uint32_t baseline[2];
+    /* The highest count each core has ever reached, which is what a fully idle
+     * core does. Taking the first window as the baseline instead was wrong:
+     * that window covers WiFi bring-up, so the reference was measured under
+     * load and every later window came out above it -- core1 read 153% idle,
+     * which is how the error announced itself. A running peak cannot do that,
+     * and it self-corrects upward the first time a core is genuinely quiet. */
+    static uint32_t peak[2];
     for (;;) {
         uint32_t a0 = s_spin[0], a1 = s_spin[1];
         int64_t t0 = esp_timer_get_time();
@@ -220,18 +226,26 @@ static void spin_report_task(void *arg)
         double secs = (esp_timer_get_time() - t0) / 1e6;
         uint32_t d0 = (uint32_t) ((s_spin[0] - a0) / secs);
         uint32_t d1 = (uint32_t) ((s_spin[1] - a1) / secs);
+        bool rebased = false;
 
-        /* The first window is taken while nothing is running, so it stands in
-         * for a fully idle core. */
-        if (baseline[0] == 0 && d0 > 0) {
-            baseline[0] = d0;
-            baseline[1] = d1 ? d1 : 1;
-            ESP_LOGW(TAG, "cpu: idle baseline %u / %u counts per second",
-                     (unsigned) baseline[0], (unsigned) baseline[1]);
+        if (d0 > peak[0]) {
+            peak[0] = d0;
+            rebased = true;
+        }
+        if (d1 > peak[1]) {
+            peak[1] = d1;
+            rebased = true;
+        }
+        if (peak[0] == 0 || peak[1] == 0) {
             continue;
         }
-        ESP_LOGW(TAG, "cpu: core0 %.0f%% idle, core1 %.0f%% idle",
-                 100.0 * d0 / baseline[0], 100.0 * d1 / baseline[1]);
+
+        /* Report the busy side: idle percentage is what the counter measures,
+         * but what the question is about is how much of the core the transport
+         * is using. */
+        ESP_LOGW(TAG, "cpu: core0 %.0f%% busy, core1 %.0f%% busy (idle peak %u/%u%s)",
+                 100.0 - 100.0 * d0 / peak[0], 100.0 - 100.0 * d1 / peak[1],
+                 (unsigned) peak[0], (unsigned) peak[1], rebased ? ", rebased" : "");
     }
 }
 
@@ -295,19 +309,19 @@ static void bench_task(void *arg)
 
         uint32_t seq = 0;
         uint64_t total = 0;
-        for (size_t i = 0; i < N_SNDBUFS; i++) {
-            if (app_webrtc_set_send_buffer(s_video_dc, (int) k_sndbufs[i]) != WEBRTC_STATUS_SUCCESS) {
-                ESP_LOGE(TAG, "could not set the send buffer to %u", (unsigned) k_sndbufs[i]);
-                break;
+        for (size_t i = 0; i < N_RATES; i++) {
+            if (k_rates_kbps[i] == 0) {
+                ESP_LOGW(TAG, "-- flat out, %u B messages --", (unsigned) k_message_size);
+            } else {
+                ESP_LOGW(TAG, "-- offered %u KB/s, %u B messages --",
+                         (unsigned) k_rates_kbps[i], (unsigned) k_message_size);
             }
-            ESP_LOGW(TAG, "-- send buffer %u KB, %u B messages --",
-                     (unsigned) (k_sndbufs[i] / 1024), (unsigned) k_message_size);
-            /* Flat out: the buffer is the throttle, and finding where it
-             * settles is the point. */
-            total += blast(k_message_size, 0, CONFIG_BITBANG_BENCH_SECONDS_PER_SIZE, &seq);
-            /* Let the queues drain so the next size starts from rest rather
-             * than inheriting a backlog from the last one. */
-            vTaskDelay(pdMS_TO_TICKS(2000));
+            total += blast(k_message_size, k_rates_kbps[i], CONFIG_BITBANG_BENCH_SECONDS_PER_SIZE, &seq);
+            /* Let the queues drain so the next rate starts from rest rather
+             * than inheriting a backlog from the last one. Longer than the
+             * sndbuf sweep used, because a low rate after a high one has to
+             * let srtt settle before the next window is meaningful. */
+            vTaskDelay(pdMS_TO_TICKS(4000));
         }
 
         ESP_LOGW(TAG, "run complete: %llu bytes offered in %u sequence numbers",

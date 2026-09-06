@@ -129,3 +129,8 @@ CONFIG_BITBANG_BENCH_LIFETIME_MS=50
 # Rate pinned below where loss began in both unpaced runs, so this sweep varies
 # message size and nothing else.
 CONFIG_BITBANG_BENCH_RATE_KBPS=250
+
+# The srtt question needs the association's own numbers -- cwnd, srtt, rwnd --
+# at each offered rate. Without this the run prints throughput and nothing
+# that explains it.
+CONFIG_KVS_TRANSPORT_INSTRUMENTATION=y
