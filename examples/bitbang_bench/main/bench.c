@@ -44,7 +44,14 @@ static const char *TAG = "bench";
 /* Sizes swept, smallest first. The upper end is past a VGA JPEG on purpose:
  * we want to see where per-message cost stops mattering, not just cover the
  * sizes video happens to use. */
-static const size_t k_sizes[] = {1024, 2048, 4096, 8192, 16384, 32768};
+/* Bracketing the threshold rather than sweeping the whole range.
+ *
+ * The peer's connectivity checks survive intact at 4 KB and about half of them
+ * vanish at 8 KB, so the interesting boundary is between the two -- and that is
+ * exactly where video frames live, at roughly 8 to 20 KB. 32 KB was never
+ * representative of anything this has to carry, so it is gone; 12 and 16 KB
+ * stay to show what the frames we actually send would cost. */
+static const size_t k_sizes[] = {4096, 5120, 6144, 7168, 8192, 12288, 16384};
 #define N_SIZES (sizeof(k_sizes) / sizeof(k_sizes[0]))
 
 #define SEQ_BYTES 4

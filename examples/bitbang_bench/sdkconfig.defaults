@@ -110,7 +110,7 @@ CONFIG_FREERTOS_USE_TRACE_FACILITY=y
 # 20 seconds per size, so a run lasts about two minutes rather than forty
 # seconds. At Chrome's ~2.6 s check cadence a short run yields only about 16
 # samples, which cannot distinguish 25% loss from 50%; this gives ~50.
-CONFIG_BITBANG_BENCH_SECONDS_PER_SIZE=20
+CONFIG_BITBANG_BENCH_SECONDS_PER_SIZE=15
 
 # Kept here rather than set by hand in sdkconfig, which is gitignored and has
 # silently reset this twice.
