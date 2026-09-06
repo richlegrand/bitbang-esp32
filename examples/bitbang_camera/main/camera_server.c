@@ -17,6 +17,7 @@
 #include <errno.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/semphr.h"
 #include "esp_log.h"
 #include "esp_camera.h"
 #include "lwip/sockets.h"
@@ -114,6 +115,75 @@ static esp_err_t jpg_handler(httpd_req_t *req)
 /* Loops until a send fails, which is how it learns the client went away.
  * Occupies its worker for as long as someone is watching -- the same
  * arrangement esp_http_server has over Wi-Fi. */
+/* -- The hand-off between capture and network --
+ *
+ * Two threads, because the driver's frame queue cannot serve both jobs at
+ * once. It is the buffer pool that keeps DMA flowing and it is the hand-off to
+ * the sender, and those want opposite depths: esp_camera_fb_get is FIFO, so a
+ * deep queue hands over a frame that is (depth - 1) frame periods old, while a
+ * shallow one leaves the driver with nothing to DMA into while the network
+ * holds a buffer.
+ *
+ * Splitting them settles it. The camera thread drains the driver queue as fast
+ * as frames appear, so the queue stays near-empty and its depth stops
+ * determining staleness. It publishes into a one-deep slot where a newer frame
+ * displaces an older one, so the sender always gets the freshest frame. And it
+ * returns buffers without waiting for the network, so the driver keeps
+ * circulating.
+ *
+ * Frames captured while the network is busy are discarded here rather than
+ * queued, which is the whole point: a frame that could not be sent when it was
+ * current is worth less than the one behind it. */
+static SemaphoreHandle_t s_slot_lock;
+static camera_fb_t *s_slot;              /* newest frame not yet taken */
+static TaskHandle_t s_video_task;        /* woken when a frame is published */
+static volatile int s_viewers;
+static SemaphoreHandle_t s_wake_camera;
+
+/* Take the pending frame, if there is one. Caller owns it and must return it. */
+static camera_fb_t *slot_take(void)
+{
+    camera_fb_t *fb = NULL;
+    xSemaphoreTake(s_slot_lock, portMAX_DELAY);
+    fb = s_slot;
+    s_slot = NULL;
+    xSemaphoreGive(s_slot_lock);
+    return fb;
+}
+
+static void camera_task(void *arg)
+{
+    (void) arg;
+    for (;;) {
+        if (s_viewers == 0) {
+            /* Nothing to feed. Park rather than burn the sensor and the CPU;
+             * a stream starting gives this back. */
+            xSemaphoreTake(s_wake_camera, portMAX_DELAY);
+            continue;
+        }
+
+        camera_fb_t *fb = esp_camera_fb_get();
+        if (fb == NULL) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+            continue;
+        }
+
+        camera_fb_t *displaced = NULL;
+        xSemaphoreTake(s_slot_lock, portMAX_DELAY);
+        displaced = s_slot;
+        s_slot = fb;
+        xSemaphoreGive(s_slot_lock);
+
+        /* Straight back to the driver, so it never waits on us. */
+        if (displaced != NULL) {
+            esp_camera_fb_return(displaced);
+        }
+        if (s_video_task != NULL) {
+            xTaskNotifyGive(s_video_task);
+        }
+    }
+}
+
 static esp_err_t stream_handler(httpd_req_t *req)
 {
     char part[64];
@@ -135,10 +205,40 @@ static esp_err_t stream_handler(httpd_req_t *req)
     int64_t gap_min = INT64_MAX, gap_max = 0;
     uint32_t frames = 0, win_frames = 0;
 
+    /* One viewer. The hand-off slot holds a single frame, so a second stream
+     * would steal frames from the first rather than get its own; the fix if
+     * that is ever wanted is a slot per viewer, not a deeper slot. */
+    if (s_viewers > 0) {
+        ESP_LOGW(TAG, "a stream is already running; refusing a second");
+        return ESP_FAIL;
+    }
+
+    /* Discard anything left in the slot. The camera thread can publish one
+     * more frame after the previous viewer left -- it may already have been
+     * inside esp_camera_fb_get when the count dropped -- and that frame is now
+     * as old as the gap between viewers. */
+    {
+        camera_fb_t *stale = slot_take();
+        if (stale != NULL) {
+            esp_camera_fb_return(stale);
+        }
+    }
+
+    s_video_task = xTaskGetCurrentTaskHandle();
+    s_viewers++;
+    xSemaphoreGive(s_wake_camera);
+
     while (true) {
-        camera_fb_t *fb = esp_camera_fb_get();
+        /* Whatever the camera thread has most recently published. Waiting here
+         * costs nothing: the network is the bottleneck, so by the time a send
+         * finishes there is normally already a newer frame waiting. */
+        camera_fb_t *fb = slot_take();
         if (fb == NULL) {
-            ESP_LOGE(TAG, "capture failed");
+            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
+            fb = slot_take();
+        }
+        if (fb == NULL) {
+            ESP_LOGE(TAG, "no frame for a second");
             res = ESP_FAIL;
             break;
         }
@@ -179,6 +279,15 @@ static esp_err_t stream_handler(httpd_req_t *req)
             win_bytes = 0;
             gap_min = INT64_MAX;
             gap_max = 0;
+        }
+    }
+    s_viewers--;
+    s_video_task = NULL;
+    {
+        /* Do not leave a frame held after the viewer is gone. */
+        camera_fb_t *stale = slot_take();
+        if (stale != NULL) {
+            esp_camera_fb_return(stale);
         }
     }
     ESP_LOGI(TAG, "stream ended after %u frames", (unsigned) frames);
@@ -222,9 +331,21 @@ static esp_err_t camera_init(void)
         .pixel_format = PIXFORMAT_JPEG,
         .frame_size = FRAMESIZE_VGA,
         .jpeg_quality = 12,
-        .fb_count = 2,
+        /* Three, because three things hold a buffer at once: one in the
+         * hand-off slot, one being sent over the network, and one the driver
+         * is filling. With two, the driver stalls whenever the network is
+         * holding a frame. */
+        .fb_count = 3,
         .fb_location = CAMERA_FB_IN_PSRAM,
-        .grab_mode = CAMERA_GRAB_WHEN_EMPTY,
+        /* Shortest queue the driver will give us for this fb_count. It
+         * matters less than it would without the camera thread, which drains
+         * the queue as fast as frames arrive -- but a shorter queue is still
+         * strictly fresher, and nothing here wants the older end of it.
+         *
+         * Note this is not a different policy: the driver purges the oldest
+         * frame when the queue is full in either mode (cam_hal.c). LATEST just
+         * makes the queue one shorter. */
+        .grab_mode = CAMERA_GRAB_LATEST,
     };
 
     esp_err_t err = esp_camera_init(&cfg);
@@ -258,6 +379,17 @@ esp_err_t camera_server_start(void)
     config.open_fn = sock_nodelay;
 
     httpd_handle_t server = NULL;
+    s_slot_lock = xSemaphoreCreateMutex();
+    s_wake_camera = xSemaphoreCreateBinary();
+    if (s_slot_lock == NULL || s_wake_camera == NULL) {
+        ESP_LOGE(TAG, "could not create the frame hand-off");
+        return ESP_ERR_NO_MEM;
+    }
+    /* Above the httpd task that sends, so a finished capture is published
+     * before the sender goes looking for it, and below the driver's own
+     * cam_task. */
+    xTaskCreate(camera_task, "camera", 4096, NULL, 6, NULL);
+
     err = httpd_start(&server, &config);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "httpd_start: %s", esp_err_to_name(err));
