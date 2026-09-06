@@ -101,11 +101,18 @@ CONFIG_BITBANG_BENCH_SECONDS_PER_SIZE=15
 
 # Kept here rather than set by hand in sdkconfig, which is gitignored and has
 # silently reset this twice.
-# Ordered, matching the camera. The camera never calls
-# app_webrtc_set_data_channel_init, so it gets the default; the bench did call
-# it and ran unordered. Every rate sweep before this measured a channel
-# configured differently to the one being tuned for.
-# CONFIG_BITBANG_BENCH_UNORDERED is not set
+# The video channel's real configuration: unordered, with a message lifetime.
+#
+# These apply only to the "video" channel; "bitbang" stays ordered and reliable
+# because a lost frame there truncates an HTTP response.
+#
+# This is the first time partial reliability has actually been switched on.
+# usrsctp reads sendv_prinfo only when SCTP_SEND_PRINFO_VALID is set and KVS
+# never set it, so maxPacketLifeTime was populated and discarded for as long as
+# this SDK has existed. Everything about abandoning stale frames is untested
+# until this run.
+CONFIG_BITBANG_BENCH_UNORDERED=y
+CONFIG_BITBANG_BENCH_LIFETIME_MS=200
 
 # Rate pinned below where loss began in both unpaced runs, so this sweep varies
 # message size and nothing else.
