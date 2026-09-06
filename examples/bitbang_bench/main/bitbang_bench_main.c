@@ -155,6 +155,13 @@ void app_main(void)
     ESP_LOGI(TAG, "waiting for wifi");
     xEventGroupWaitBits(s_wifi_events, WIFI_UP, pdFALSE, pdTRUE, portMAX_DELAY);
 
+#if CONFIG_BITBANG_BENCH_WIFI_PS_OFF
+    /* IDF leaves a station in WIFI_PS_MIN_MODEM, sleeping between beacons.
+     * That was never a deliberate choice here, and it governs when the radio
+     * is listening -- which is what an inbound connectivity check needs. */
+    bitbang_wifi_power_save_off();
+#endif
+
     /* Before signaling: this wants the radio to itself, and nothing else has
      * started yet. */
     bitbang_udp_bench_run(CONFIG_BITBANG_BENCH_UDP_HOST, CONFIG_BITBANG_BENCH_UDP_PORT);

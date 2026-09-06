@@ -83,3 +83,14 @@ CONFIG_MBEDTLS_HARDWARE_AES=y
 #
 # The queue holds pointers, so the cost is small next to what a lost check does.
 CONFIG_LWIP_UDP_RECVMBOX_SIZE=32
+
+# Station power save off.
+#
+# Measured: while a transfer runs, Chrome sends ~12 connectivity checks and the
+# device sees ~8. Every response the device sends does arrive, so the loss is
+# entirely inbound. CPU has headroom and the socket queue is deep enough, which
+# leaves the radio not listening -- WIFI_PS_MIN_MODEM sleeps between beacons.
+#
+# Costs power, and about 5% of transmit throughput by measurement. A device
+# streaming video is not in a low-power mode anyway.
+CONFIG_BITBANG_BENCH_WIFI_PS_OFF=y
