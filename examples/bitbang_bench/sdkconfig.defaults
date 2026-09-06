@@ -53,3 +53,11 @@ CONFIG_KVS_MAX_CONCURRENT_STREAMS=4
 # the signaling WebSocket and DNS want their own; the SDK's own note is that
 # 3 streams needed 16. Staying under 61 keeps FD_SETSIZE out of it.
 CONFIG_LWIP_MAX_SOCKETS=24
+
+# Match bitbang_camera. A benchmark run at a different clock, optimization
+# level and cache size than the system it is meant to describe measures
+# something else. 160 MHz with -Og was the inherited default.
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+CONFIG_COMPILER_OPTIMIZATION_PERF=y
+CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_DISABLE=y
+CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB=y
