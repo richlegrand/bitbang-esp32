@@ -55,27 +55,23 @@ httpd_handle_t camera_server_handle;
  * real change. */
 #define STATS_WINDOW 200
 
-/* Kilobytes per second the stream will not exceed.
+/* No rate cap.
  *
- * Bytes rather than frames, because frame size tracks the scene: measured
- * between 9.2 KB in a dark room and 18.2 KB in a lit one. A frame rate chosen
- * for one lighting condition is twice the intended byte rate in the other,
- * which is how the original problem started.
+ * The loop clocks itself: httpd_resp_send_chunk blocks when the transport
+ * cannot take more, so the frame rate is whatever the link carries and it
+ * follows the link rather than a number chosen on one particular afternoon.
  *
- * 290 is where the transport measured clean. Above it the peer's connectivity
- * checks start going missing -- not because the device is busy (it sits at 1-5%
- * during this) but because outbound traffic crowds the air they have to arrive
- * through, and a browser that stops hearing responses eventually drops the
- * connection. The knee at this signal level was between 290 and 335; 290 held
- * the gap between checks at the peer's own cadence, meaning none were lost.
+ * That property is what the reference ESP32 camera server gets for free from a
+ * 5760-byte socket buffer, and what 518 KB of queue and send buffer in this
+ * path destroyed -- the producer could run most of a second ahead of the wire,
+ * so it never felt backpressure until the backlog was already stale. With that
+ * down to 97 KB the transport self-limits at about 284 KB/s on this link, the
+ * producer blocks rather than piling up, and the peer's connectivity checks
+ * stop going missing.
  *
- * This number is a property of a link, not a constant of nature -- at weaker
- * signal the PHY rate falls and the same bytes take far more airtime. It is
- * set conservatively rather than modelled, because a model built from one
- * measurement mispredicts as soon as anything it does not account for moves.
- *
- * At 12 KB frames this allows roughly 24 fps. */
-#define TARGET_KBPS     290
+ * A fixed cap was tried here and removed. It can only be wrong in one
+ * direction or the other: too low wastes a good link, too high crowds a poor
+ * one, and it cannot know which it is on. */
 
 #define PART_BOUNDARY "bitbangframe"
 static const char STREAM_CONTENT_TYPE[] =
@@ -139,18 +135,7 @@ static esp_err_t stream_handler(httpd_req_t *req)
     int64_t gap_min = INT64_MAX, gap_max = 0;
     uint32_t frames = 0, win_frames = 0;
 
-    int64_t rate_t0 = esp_timer_get_time();
-    uint64_t rate_bytes = 0;
-
     while (true) {
-        /* Pace on bytes already sent, before capturing rather than after:
-         * a frame captured and then held is stale by the time it goes out. */
-        int64_t due = rate_t0 + (int64_t) (rate_bytes / TARGET_KBPS) * 1000;
-        int64_t now = esp_timer_get_time();
-        if (due > now + 1000) {
-            vTaskDelay(pdMS_TO_TICKS((due - now) / 1000));
-        }
-
         camera_fb_t *fb = esp_camera_fb_get();
         if (fb == NULL) {
             ESP_LOGE(TAG, "capture failed");
@@ -165,7 +150,6 @@ static esp_err_t stream_handler(httpd_req_t *req)
             res = httpd_resp_send_chunk(req, (const char *) fb->buf, fb->len);
         }
         win_bytes += fb_len_for_stats;
-        rate_bytes += fb_len_for_stats;
         esp_camera_fb_return(fb);
         if (res != ESP_OK) {
             break;
