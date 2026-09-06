@@ -86,9 +86,18 @@ static void on_channel_open(void *dc, const char *label, const char *peer_id)
  * httpd, whose direct-injection path coalesces at OUT_MAX 8192, so its SWSP
  * messages are 8200 bytes regardless of frame size. The earlier sweeps used
  * 16 KB and were therefore not measuring the camera's configuration. */
-static const size_t k_message_size = 8192;
-static const uint32_t k_rates[] = {200, 245, 290, 335, 380, 425};
-#define N_RATES (sizeof(k_rates) / sizeof(k_rates[0]))
+/* Sweeping the send buffer, at the message size the camera actually produces.
+ *
+ * Every SO_SNDBUF value tried so far was chosen with one channel and 8 KB
+ * messages. The camera now sends whole frames on their own channel, so
+ * messages are 15 to 20 KB and vary with the scene, and 48 KB holds only two
+ * and a half of them. On a cellular link that was enough to stall the stream
+ * completely -- the buffer never drained, every send hit the 5 s timeout, and
+ * 125 of every 126 frames were dropped -- while the connection itself stayed
+ * healthy. */
+static const size_t k_message_size = 19000;
+static const uint32_t k_sndbufs[] = {32768, 49152, 65536, 98304, 131072, 196608};
+#define N_SNDBUFS (sizeof(k_sndbufs) / sizeof(k_sndbufs[0]))
 
 #define SEQ_BYTES 4
 
@@ -154,8 +163,8 @@ static uint64_t blast(size_t size, uint32_t rate_kbps, uint32_t seconds, uint32_
     }
 
     double secs = (esp_timer_get_time() - t0) / 1e6;
-    ESP_LOGW(TAG, "offered: rate cap %4u -> %5u B x %4llu = %6.0f KB/s, %.2f ms/msg in send, %.0f%% busy",
-             (unsigned) rate_kbps, (unsigned) size, (unsigned long long) frames,
+    ESP_LOGW(TAG, "offered: %5u B x %4llu = %6.0f KB/s, %.2f ms/msg in send, %.0f%% busy",
+             (unsigned) size, (unsigned long long) frames,
              bytes / 1024.0 / secs,
              frames ? (in_send / 1000.0 / frames) : 0.0,
              100.0 * in_send / (secs * 1e6));
@@ -270,8 +279,16 @@ static void bench_task(void *arg)
 
         uint32_t seq = 0;
         uint64_t total = 0;
-        for (size_t i = 0; i < N_RATES; i++) {
-            total += blast(k_message_size, k_rates[i], CONFIG_BITBANG_BENCH_SECONDS_PER_SIZE, &seq);
+        for (size_t i = 0; i < N_SNDBUFS; i++) {
+            if (app_webrtc_set_send_buffer(s_video_dc, (int) k_sndbufs[i]) != WEBRTC_STATUS_SUCCESS) {
+                ESP_LOGE(TAG, "could not set the send buffer to %u", (unsigned) k_sndbufs[i]);
+                break;
+            }
+            ESP_LOGW(TAG, "-- send buffer %u KB, %u B messages --",
+                     (unsigned) (k_sndbufs[i] / 1024), (unsigned) k_message_size);
+            /* Flat out: the buffer is the throttle, and finding where it
+             * settles is the point. */
+            total += blast(k_message_size, 0, CONFIG_BITBANG_BENCH_SECONDS_PER_SIZE, &seq);
             /* Let the queues drain so the next size starts from rest rather
              * than inheriting a backlog from the last one. */
             vTaskDelay(pdMS_TO_TICKS(2000));
