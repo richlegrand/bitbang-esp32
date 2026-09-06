@@ -155,14 +155,11 @@ static void spin_report_task(void *arg)
 /* Print every task once the session is up. Which tasks share a priority with
  * the one that reads inbound packets is not something to infer from where
  * threads happen to be created. */
-static void task_table_task(void *arg)
+static void dump_task_table(void)
 {
-    (void) arg;
-    vTaskDelay(pdMS_TO_TICKS(20000));
     UBaseType_t n = uxTaskGetNumberOfTasks();
     TaskStatus_t *st = calloc(n, sizeof(TaskStatus_t));
     if (st == NULL) {
-        vTaskDelete(NULL);
         return;
     }
     n = uxTaskGetSystemState(st, n, NULL);
@@ -174,7 +171,6 @@ static void task_table_task(void *arg)
                  (unsigned) st[i].uxCurrentPriority, st[i].pcTaskName);
     }
     free(st);
-    vTaskDelete(NULL);
 }
 
 static void bench_task(void *arg)
@@ -182,6 +178,11 @@ static void bench_task(void *arg)
     (void) arg;
     for (;;) {
         xSemaphoreTake(b.go, portMAX_DELAY);
+
+        /* Now, not at startup: connListener and bb_send are created when a
+         * peer connection is established, so a table printed before that
+         * cannot show the two priorities this is about. */
+        dump_task_table();
 
         ESP_LOGW(TAG, "run starting: %s%s, %u s per size",
                  CONFIG_BITBANG_BENCH_UNORDERED ? "unordered" : "ordered",
@@ -311,5 +312,4 @@ void bitbang_bench_start(void)
     bitbang_swsp_set_stream_handler(on_stream);
 
     ESP_LOGI(TAG, "ready -- open a stream from the browser to start a run");
-    xTaskCreate(task_table_task, "tasktbl", 4096, NULL, 1, NULL);
 }
