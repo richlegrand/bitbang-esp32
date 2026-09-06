@@ -55,11 +55,19 @@ CONFIG_PARTITION_TABLE_OFFSET=0x8000
 # to create task!" -- internal heap was down to 70 KB with a 40 KB low-water
 # mark, too fragmented for another large stack.
 #
-# The camera serves one viewer by design and refuses a second stream, so four
-# concurrent sessions were never usable here. Two leaves room for a
-# reconnection overlapping the session it replaces, which is what the phone was
-# actually doing.
-CONFIG_KVS_MAX_CONCURRENT_STREAMS=2
+# The camera serves one viewer by design, so four concurrent sessions were
+# never usable here.
+#
+# The cap is one more than the number of clients it supports, not the number
+# itself: a reconnection needs a slot before the session it replaces is
+# reclaimed. Two was one client that could reload; it refused a phone whose
+# page connected on its own and was then refreshed, because the laptop held
+# the other slot. Three is two clients, either of which may reload.
+#
+# Affordable now only because connListener's 32 KB stack comes from PSRAM.
+# On internal RAM a single session left the largest free block at 31744, one
+# kilobyte short of the next stack, so a third was never fundable.
+CONFIG_KVS_MAX_CONCURRENT_STREAMS=3
 
 # Raised to match. Each session opens two UDP sockets (host and srflx), and
 # the signaling WebSocket and DNS want their own; the SDK's own note is that
