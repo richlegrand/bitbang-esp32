@@ -53,3 +53,23 @@ CONFIG_KVS_MAX_CONCURRENT_STREAMS=4
 # the signaling WebSocket and DNS want their own; the SDK's own note is that
 # 3 streams needed 16. Staying under 61 keeps FD_SETSIZE out of it.
 CONFIG_LWIP_MAX_SOCKETS=24
+
+# -- Measured tuning; see ~/bitbang-docs/esp32-video-transport.md --
+
+# The chip we actually ship. 160 MHz with -Og was the inherited default and
+# describes a machine we do not run.
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+CONFIG_COMPILER_OPTIMIZATION_PERF=y
+CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_DISABLE=y
+CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB=y
+
+# The ESP32-S3 has no hardware GCM, so mbedTLS drives the AES accelerator one
+# 16-byte block at a time. Coordinating each of those through an interrupt
+# costs more than the block is worth. Worth about 15%.
+CONFIG_MBEDTLS_HARDWARE_AES=y
+# CONFIG_MBEDTLS_AES_USE_INTERRUPT is not set
+
+# One task drains every socket and processes each packet inline, so a burst of
+# inbound SACKs can outrun it. At the default depth of 6 lwIP then drops
+# whatever arrives next. Worth 3-5%, and 33% at small message sizes.
+CONFIG_LWIP_UDP_RECVMBOX_SIZE=32

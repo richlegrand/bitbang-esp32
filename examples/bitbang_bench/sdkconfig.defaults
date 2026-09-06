@@ -89,19 +89,6 @@ CONFIG_LWIP_UDP_RECVMBOX_SIZE=32
 # be the sender outranking the receive task. Costs power and about 5% of
 # transmit, so it is not kept without a reason.
 
-# WiFi receive buffering, raised for experiment.
-#
-# After the priority fix, about 27% of the peer's checks still fail to reach
-# the device while a transfer runs, and every response the device sends does
-# arrive. Something below lwIP is still discarding inbound frames, and these
-# are the buffers the driver DMAs into.
-#
-# STATIC_RX buffers are DMA-capable internal RAM at roughly 1.6 KB each, so
-# 10 -> 24 costs about 22 KB. That is a real cost and this is not a shipping
-# value -- it is here to find out whether the driver is where the loss is.
-CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=24
-CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=64
-CONFIG_ESP_WIFI_RX_BA_WIN=16
 
 # So the bench can print the real task table -- names, priorities, core
 # affinity -- instead of us inferring them from where threads are created.

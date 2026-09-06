@@ -83,24 +83,23 @@ CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB=y
 # Flip to y for direct injection, n to go through 127.0.0.1.
 CONFIG_BITBANG_HTTPD_DIRECT=y
 
-# Crypto settings, measured on the data channel (see esp32-video-transport.md).
-#
+
+# -- Measured tuning; see ~/bitbang-docs/esp32-video-transport.md --
+
+# The chip we actually ship. 160 MHz with -Og was the inherited default and
+# describes a machine we do not run.
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+CONFIG_COMPILER_OPTIMIZATION_PERF=y
+CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_DISABLE=y
+CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB=y
+
 # The ESP32-S3 has no hardware GCM, so mbedTLS drives the AES accelerator one
 # 16-byte block at a time. Coordinating each of those through an interrupt
-# costs more than the block is worth; polling is faster here. Worth about 15%.
+# costs more than the block is worth. Worth about 15%.
 CONFIG_MBEDTLS_HARDWARE_AES=y
 # CONFIG_MBEDTLS_AES_USE_INTERRUPT is not set
 
-# mbedTLS stays on PSRAM (the IDF default). Moving it to internal RAM measured
-# about 6% faster and cost roughly 70 KB of internal heap for a single session,
-# against a limit of 4 concurrent ones. Not a trade worth making: internal RAM
-# is the scarce resource on this chip and 6% is not.
-
-# One task drains every socket, and it processes each packet inline, so a burst
-# of inbound SACKs can outrun it. At the default depth of 6, lwIP then drops
-# whatever arrives next -- which is sometimes one of the peer's connectivity
-# checks. Chrome retries on its own schedule, so a dropped check shows up as a
-# multi-second gap and eventually as iceConnectionState -> disconnected.
-#
-# The queue holds pointers, so the cost is small next to what a lost check does.
+# One task drains every socket and processes each packet inline, so a burst of
+# inbound SACKs can outrun it. At the default depth of 6 lwIP then drops
+# whatever arrives next. Worth 3-5%, and 33% at small message sizes.
 CONFIG_LWIP_UDP_RECVMBOX_SIZE=32
