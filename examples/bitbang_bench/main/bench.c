@@ -50,6 +50,24 @@
 
 static const char *TAG = "bench";
 
+/* Label of the channel the benchmark sends on. The SWSP channel keeps its own
+ * name and its own delivery guarantees. */
+#define BENCH_VIDEO_CHANNEL "video"
+
+/* Handle for that channel, learned when it opens -- with more than one channel
+ * the open callback is the only place a handle appears, and the label is how
+ * we tell them apart. */
+static void *s_video_dc;
+
+static void on_channel_open(void *dc, const char *label, const char *peer_id)
+{
+    (void) peer_id;
+    if (label != NULL && strcmp(label, BENCH_VIDEO_CHANNEL) == 0) {
+        s_video_dc = dc;
+        ESP_LOGW(TAG, "video channel open (%p)", dc);
+    }
+}
+
 #define SWSP_FLAG_SYN 0x0001
 #define SWSP_FLAG_DAT 0x0000
 #define SWSP_FLAG_FIN 0x0004
@@ -120,8 +138,12 @@ static uint64_t blast(size_t size, uint32_t rate_kbps, uint32_t seconds, uint32_
         }
 
         int64_t s0 = esp_timer_get_time();
-        int rc = bitbang_swsp_send_frame(b.peer, b.dc, b.stream, SWSP_FLAG_DAT,
-                                         (const char *) buf, size);
+        /* Straight onto the video channel, with no SWSP header: one frame
+         * per SCTP message, so the message boundary is the frame boundary and
+         * a lifetime can abandon whole frames. */
+        int rc = (app_webrtc_send_data_channel_message(b.peer, s_video_dc, true,
+                                                       buf, size) == WEBRTC_STATUS_SUCCESS)
+                     ? 0 : -1;
         in_send += esp_timer_get_time() - s0;
         if (rc != 0) {
             ESP_LOGW(TAG, "send failed at %u bytes", (unsigned) size);
@@ -330,6 +352,15 @@ static int on_stream(const char *peer_id, void *dc, uint32_t stream,
         return 0;
     }
 
+    /* The trigger arrives on the SWSP channel but the data goes out on the
+     * video one, and the two open independently. Refusing here beats blasting
+     * into a null handle. */
+    if (s_video_dc == NULL) {
+        ESP_LOGE(TAG, "video channel is not open; cannot start a run");
+        serve_page(peer_id, dc, stream);
+        return 0;
+    }
+
     if (b.running) {
         ESP_LOGW(TAG, "run already in progress, ignoring stream %u", (unsigned) stream);
         return 0;
@@ -350,11 +381,18 @@ static int on_stream(const char *peer_id, void *dc, uint32_t stream,
 
 void bitbang_bench_start(void)
 {
-    static app_webrtc_data_channel_init_t init;
-    init.ordered = !CONFIG_BITBANG_BENCH_UNORDERED;
-    init.max_packet_lifetime_ms = CONFIG_BITBANG_BENCH_LIFETIME_MS;
-    init.max_retransmits = 0;
-    app_webrtc_set_data_channel_init(&init);
+    /* Two channels. "bitbang" carries SWSP as it always has -- control,
+     * HTTP, the page -- and must stay ordered and reliable because a lost
+     * frame there truncates a response. "video" is what the benchmark writes
+     * to, and is where unordered delivery and a message lifetime become
+     * possible without touching the other. */
+    app_webrtc_declare_data_channel("bitbang", NULL);
+
+    static app_webrtc_data_channel_init_t video_init;
+    video_init.ordered = !CONFIG_BITBANG_BENCH_UNORDERED;
+    video_init.max_packet_lifetime_ms = CONFIG_BITBANG_BENCH_LIFETIME_MS;
+    video_init.max_retransmits = 0;
+    app_webrtc_declare_data_channel(BENCH_VIDEO_CHANNEL, &video_init);
 
     b.go = xSemaphoreCreateBinary();
     if (b.go == NULL) {
@@ -367,6 +405,7 @@ void bitbang_bench_start(void)
     xTaskCreatePinnedToCore(spin_task, "spin1", 1536, (void *) 1, 0, NULL, 1);
     xTaskCreate(spin_report_task, "spinrep", 3072, NULL, 1, NULL);
     bitbang_swsp_set_stream_handler(on_stream);
+    bitbang_set_channel_open_handler(on_channel_open);
 
     ESP_LOGI(TAG, "ready -- open a stream from the browser to start a run");
 }

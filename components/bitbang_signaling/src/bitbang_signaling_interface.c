@@ -140,9 +140,24 @@ static void offer_task_fn(void *arg)
 static void on_dc_open(uint64_t custom, void *dc, const char *peer_id)
 {
     (void) custom;
-    ESP_LOGI(TAG, "data channel open for %s", peer_id ? peer_id : "?");
-    /* The browser is holding its page until this lands. */
-    bitbang_verify_send_reply(peer_id, dc);
+    const char *label = app_webrtc_data_channel_label(dc);
+    ESP_LOGI(TAG, "data channel '%s' open for %s",
+             label ? label : "?", peer_id ? peer_id : "?");
+
+    /* Only the SWSP channel gets the verify handshake. With more than one
+     * channel this fires once per channel, and sending the reply on the wrong
+     * one leaves the browser holding its page forever. A device that declared
+     * nothing gets one channel named "bitbang", so the unlabelled case is the
+     * same channel by another route. */
+    if (label == NULL || strcmp(label, BITBANG_SWSP_CHANNEL) == 0) {
+        bitbang_verify_send_reply(peer_id, dc);
+        return;
+    }
+
+    bitbang_channel_open_fn fn = bitbang_get_channel_open_handler();
+    if (fn != NULL) {
+        fn(dc, label, peer_id);
+    }
 }
 
 static void on_dc_message(uint64_t custom, void *dc, const char *peer_id,

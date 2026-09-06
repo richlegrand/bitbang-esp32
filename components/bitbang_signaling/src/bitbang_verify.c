@@ -496,6 +496,18 @@ bitbang_swsp_stream_fn bitbang_swsp_get_stream_handler(void)
     return s_stream_fn;
 }
 
+static bitbang_channel_open_fn s_channel_open_fn;
+
+void bitbang_set_channel_open_handler(bitbang_channel_open_fn fn)
+{
+    s_channel_open_fn = fn;
+}
+
+bitbang_channel_open_fn bitbang_get_channel_open_handler(void)
+{
+    return s_channel_open_fn;
+}
+
 int bitbang_http_handle_request(const char *peer_id, void *dc,
                                 uint32_t stream,
                                 const uint8_t *frame, size_t len)

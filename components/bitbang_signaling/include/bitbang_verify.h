@@ -41,3 +41,14 @@ int bitbang_http_handle_request(const char *peer_id, void *dc,
 int bitbang_swsp_send_frame(const char *peer_id, void *dc,
                             uint32_t stream, uint16_t flags,
                             const char *payload, size_t plen);
+
+/* The data channel SWSP runs on. A device that declares no channels gets a
+ * single one with this name, so it is both the default and the label. */
+#define BITBANG_SWSP_CHANNEL "bitbang"
+
+/* Told when a channel other than the SWSP one opens, which is the only place
+ * a handle for it appears. Register before the first session. */
+typedef void (*bitbang_channel_open_fn)(void *dc, const char *label,
+                                        const char *peer_id);
+void bitbang_set_channel_open_handler(bitbang_channel_open_fn fn);
+bitbang_channel_open_fn bitbang_get_channel_open_handler(void);
