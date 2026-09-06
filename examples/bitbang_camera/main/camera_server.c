@@ -39,13 +39,19 @@ static const char *TAG = "camera_server";
  * multipart/x-mixed-replace does not. */
 #define CAMERA_VIDEO_CHANNEL "video"
 static void *s_video_dc;
+/* The send API looks the session up by peer id and rejects a NULL one, so the
+ * handle alone is not enough to send on a channel. */
+static char s_video_peer[64];
 
 static void on_channel_open(void *dc, const char *label, const char *peer_id)
 {
-    (void) peer_id;
     if (label != NULL && strcmp(label, CAMERA_VIDEO_CHANNEL) == 0) {
+        s_video_peer[0] = '\0';
+        if (peer_id != NULL) {
+            strlcpy(s_video_peer, peer_id, sizeof(s_video_peer));
+        }
         s_video_dc = dc;
-        ESP_LOGI(TAG, "video channel open");
+        ESP_LOGI(TAG, "video channel open for %s", s_video_peer);
     }
 }
 
@@ -263,7 +269,7 @@ static void video_task(void *arg)
 {
     (void) arg;
     int64_t win_t0 = esp_timer_get_time(), win_bytes = 0;
-    uint32_t frames = 0, win_frames = 0;
+    uint32_t frames = 0, win_frames = 0, failures = 0;
 
     for (;;) {
         camera_fb_t *fb = slot_take();
@@ -274,10 +280,20 @@ static void video_task(void *arg)
 
         if (s_video_dc != NULL) {
             /* One frame, one message. Binary. */
-            app_webrtc_send_data_channel_message(NULL, s_video_dc, true, fb->buf, fb->len);
-            win_bytes += fb->len;
-            frames++;
-            win_frames++;
+            WEBRTC_STATUS st = app_webrtc_send_data_channel_message(
+                s_video_peer, s_video_dc, true, fb->buf, fb->len);
+            if (st == WEBRTC_STATUS_SUCCESS) {
+                win_bytes += fb->len;
+                frames++;
+                win_frames++;
+                failures = 0;
+            } else if (failures++ == 0) {
+                /* Once, not twenty-five times a second. A send that fails on
+                 * one frame fails on all of them, and the repeat drowns out
+                 * whatever else the log was about to say. */
+                ESP_LOGE(TAG, "video send failed: 0x%08x (silencing until it recovers)",
+                         (unsigned) st);
+            }
         }
         esp_camera_fb_return(fb);
 
