@@ -134,3 +134,9 @@ CONFIG_BITBANG_BENCH_RATE_KBPS=250
 # at each offered rate. Without this the run prints throughput and nothing
 # that explains it.
 CONFIG_KVS_TRANSPORT_INSTRUMENTATION=y
+
+# Per-task run time, so "where does the CPU go" is read rather than guessed.
+# Total is ~5.5 ms of CPU per packet and the DTLS write path accounts for 1.5;
+# the rest has never been measured and bracketing by intuition is how several
+# earlier rounds of this went wrong.
+CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y

@@ -95,7 +95,12 @@ static void on_channel_open(void *dc, const char *label, const char *peer_id)
  * completely -- the buffer never drained, every send hit the 5 s timeout, and
  * 125 of every 126 frames were dropped -- while the connection itself stayed
  * healthy. */
-static const size_t k_message_size = 3996;
+/* Three whole SCTP fragments. 3996 was right when the fragment point was
+ * 1332; the MTU came down to 1200 for the relayed path and this did not follow,
+ * so every message was three full fragments plus a 480 byte runt and the bench
+ * ran at 85% packing while the camera ran at 100. Keep it a multiple of
+ * SCTP_MTU minus 28. */
+static const size_t k_message_size = 3 * 1172;   /* 3516 */
 
 /* Offered rate, in KB/s of payload, swept from far below capacity up to flat
  * out. The question is whether srtt is self-inflicted.
@@ -268,6 +273,68 @@ static void dump_task_table(void)
                  (unsigned) st[i].uxCurrentPriority, st[i].pcTaskName);
     }
     free(st);
+}
+
+/* Where the CPU actually goes, by task.
+ *
+ * Total cost is about 5.5 ms of CPU per packet and the DTLS write path
+ * accounts for 1.5 of it. The other 4 ms is somewhere this project has never
+ * measured -- inbound SACK handling, SCTP timers, lwIP, the WiFi driver -- and
+ * guessing where to put a bracket is how the last several rounds of this went
+ * wrong. FreeRTOS already counts run time per task; this just reads it.
+ *
+ * Deltas over a window, not totals, so the numbers describe the run rather
+ * than everything since boot. Percentages are of one core, so two busy tasks
+ * on two cores can sum above 100. */
+#define CPU_BY_TASK_MAX 40
+
+static void cpu_by_task_report(uint32_t windowMs)
+{
+    TaskStatus_t *a = calloc(CPU_BY_TASK_MAX, sizeof(TaskStatus_t));
+    TaskStatus_t *b2 = calloc(CPU_BY_TASK_MAX, sizeof(TaskStatus_t));
+    if (a == NULL || b2 == NULL) {
+        free(a);
+        free(b2);
+        return;
+    }
+
+    UBaseType_t na = uxTaskGetSystemState(a, CPU_BY_TASK_MAX, NULL);
+    int64_t t0 = esp_timer_get_time();
+    vTaskDelay(pdMS_TO_TICKS(windowMs));
+    UBaseType_t nb = uxTaskGetSystemState(b2, CPU_BY_TASK_MAX, NULL);
+    int64_t elapsed = esp_timer_get_time() - t0;
+
+    ESP_LOGW(TAG, "-- cpu by task over %lld ms (%% of one core) --", (long long) (elapsed / 1000));
+    for (UBaseType_t i = 0; i < nb; i++) {
+        uint32_t before = 0;
+        bool seen = false;
+        for (UBaseType_t j = 0; j < na; j++) {
+            if (a[j].xHandle == b2[i].xHandle) {
+                before = a[j].ulRunTimeCounter;
+                seen = true;
+                break;
+            }
+        }
+        if (!seen) {
+            continue;   /* created inside the window; its share is not meaningful */
+        }
+        uint32_t used = b2[i].ulRunTimeCounter - before;
+        double pct = 100.0 * used / (double) elapsed;
+        if (pct >= 0.5) {
+            ESP_LOGW(TAG, "  %5.1f%%  prio %2u  %s",
+                     pct, (unsigned) b2[i].uxCurrentPriority, b2[i].pcTaskName);
+        }
+    }
+    free(a);
+    free(b2);
+}
+
+static void cpu_by_task_task(void *arg)
+{
+    (void) arg;
+    for (;;) {
+        cpu_by_task_report(5000);
+    }
 }
 
 static void bench_task(void *arg)
@@ -448,6 +515,9 @@ void bitbang_bench_start(void)
     }
     /* PSRAM stack: this task calls into SCTP and DTLS. */
     xTaskCreate(bench_task, "bench", 8192, NULL, 5, NULL);
+    /* Priority 1: above the spinners so its own sampling is not starved, below
+     * anything that does transport work so it cannot distort what it measures. */
+    xTaskCreate(cpu_by_task_task, "cpuByTask", 4096, NULL, 1, NULL);
     xTaskCreatePinnedToCore(spin_task, "spin0", 1536, (void *) 0, 0, NULL, 0);
     xTaskCreatePinnedToCore(spin_task, "spin1", 1536, (void *) 1, 0, NULL, 1);
     xTaskCreate(spin_report_task, "spinrep", 3072, NULL, 1, NULL);
