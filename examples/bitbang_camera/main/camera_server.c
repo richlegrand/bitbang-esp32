@@ -20,12 +20,33 @@
 #include "freertos/semphr.h"
 #include "esp_log.h"
 #include "esp_camera.h"
+#include "bitbang_verify.h"
+#include "app_webrtc.h"
 #include "lwip/sockets.h"
 #include "esp_http_server.h"
 #include "esp_timer.h"
 #include "camera_server.h"
 
 static const char *TAG = "camera_server";
+
+/* Frames go out on their own data channel, not through httpd.
+ *
+ * That removes the whole HTTP pipeline from the video path -- chunked
+ * encoding, multipart framing, the 8 KB coalescing buffer, the SWSP header and
+ * two copies of every byte -- and leaves one frame per SCTP message, so the
+ * message boundary is the frame boundary. It also renders on iOS, where
+ * multipart/x-mixed-replace does not. */
+#define CAMERA_VIDEO_CHANNEL "video"
+static void *s_video_dc;
+
+static void on_channel_open(void *dc, const char *label, const char *peer_id)
+{
+    (void) peer_id;
+    if (label != NULL && strcmp(label, CAMERA_VIDEO_CHANNEL) == 0) {
+        s_video_dc = dc;
+        ESP_LOGI(TAG, "video channel open");
+    }
+}
 
 httpd_handle_t camera_server_handle;
 
@@ -81,15 +102,38 @@ static const char STREAM_BOUNDARY[] = "\r\n--" PART_BOUNDARY "\r\n";
 static const char STREAM_PART[] =
     "Content-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n";
 
+/* A canvas fed from the video data channel, not an <img> on a multipart
+ * stream.
+ *
+ * multipart/x-mixed-replace does not render in WebKit, so every browser on iOS
+ * shows the page and no video -- the bytes arrive and are discarded. Frames now
+ * come over their own data channel as whole JPEGs, one per message, and are
+ * drawn here. Nothing in this path is multipart, so it works everywhere.
+ *
+ * The bytes reach this page from bitbang's bootstrap over a BroadcastChannel;
+ * the page owns the canvas and the drawing. */
 static const char INDEX_HTML[] =
-    "<!doctype html><meta charset=utf-8>"
-    "<meta name=viewport content=\"width=device-width,initial-scale=1\">"
-    "<title>esp32-s3-eye</title>"
-    "<style>body{font:16px system-ui;margin:0;background:#111;color:#eee;"
-    "text-align:center}img{max-width:100%;height:auto;display:block;margin:0 auto}"
-    "p{margin:.6rem}a{color:#6cf}</style>"
-    "<p>ESP32-S3-EYE over BitBang &middot; <a href=\"/jpg\">single frame</a></p>"
-    "<img src=\"/stream\" alt=\"camera\">";
+    "<!doctype html><meta charset=utf-8><title>ESP32-S3-EYE</title>"
+    "<style>body{margin:0;background:#111;display:flex;flex-direction:column;"
+    "align-items:center;justify-content:center;height:100vh;"
+    "font:13px system-ui;color:#888}"
+    "canvas{max-width:100%;max-height:90vh;background:#000}"
+    "#s{margin-top:.6rem}</style>"
+    "<canvas id=v width=640 height=480></canvas><div id=s>waiting for frames</div>"
+    "<script>"
+    "const c=document.getElementById('v'),x=c.getContext('2d'),s=document.getElementById('s');"
+    "let n=0,t=performance.now();"
+    "new BroadcastChannel('bitbang-video').onmessage=async e=>{"
+    "if(e.data.type!=='frame')return;"
+    "try{"
+    "const b=await createImageBitmap(new Blob([e.data.data],{type:'image/jpeg'}));"
+    "if(c.width!==b.width||c.height!==b.height){c.width=b.width;c.height=b.height;}"
+    "x.drawImage(b,0,0);b.close();"
+    "n++;const d=performance.now()-t;"
+    "if(d>1000){s.textContent=(n*1000/d).toFixed(1)+' fps  '+c.width+'x'+c.height;n=0;t=performance.now();}"
+    "}catch(err){/* a truncated frame is a dropped frame, not an error */}"
+    "};"
+    "</script>";
 
 static esp_err_t index_handler(httpd_req_t *req)
 {
@@ -155,18 +199,19 @@ static void camera_task(void *arg)
 {
     (void) arg;
     for (;;) {
-        if (s_viewers == 0) {
-            /* Nothing to feed. Park rather than burn the sensor and the CPU;
-             * a stream starting gives this back. */
-            xSemaphoreTake(s_wake_camera, portMAX_DELAY);
-            continue;
-        }
-
         int64_t t_get = esp_timer_get_time();
         camera_fb_t *fb = esp_camera_fb_get();
         if (fb == NULL) {
             ESP_LOGW(TAG, "camera: fb_get returned nothing");
             vTaskDelay(pdMS_TO_TICKS(10));
+            continue;
+        }
+
+        if (s_video_dc == NULL) {
+            /* Nobody to send to. Return it and wait rather than filling the
+             * slot with frames that will only grow stale. */
+            esp_camera_fb_return(fb);
+            vTaskDelay(pdMS_TO_TICKS(100));
             continue;
         }
 
@@ -202,6 +247,48 @@ static void camera_task(void *arg)
         }
         if (s_video_task != NULL) {
             xTaskNotifyGive(s_video_task);
+        }
+    }
+}
+
+/* The other half of the pair: take the newest frame and send it.
+ *
+ * Blocks in the send when the transport cannot take more, which is what paces
+ * the whole pipeline -- no frame rate is chosen anywhere. While it is blocked
+ * the camera thread keeps capturing and displacing, so the frame it picks up
+ * next is the freshest one rather than the one that was current when the send
+ * began. */
+static void video_task(void *arg)
+{
+    (void) arg;
+    int64_t win_t0 = esp_timer_get_time(), win_bytes = 0;
+    uint32_t frames = 0, win_frames = 0;
+
+    for (;;) {
+        camera_fb_t *fb = slot_take();
+        if (fb == NULL) {
+            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
+            continue;
+        }
+
+        if (s_video_dc != NULL) {
+            /* One frame, one message. Binary. */
+            app_webrtc_send_data_channel_message(NULL, s_video_dc, true, fb->buf, fb->len);
+            win_bytes += fb->len;
+            frames++;
+            win_frames++;
+        }
+        esp_camera_fb_return(fb);
+
+        if (win_frames >= STATS_WINDOW) {
+            int64_t now = esp_timer_get_time();
+            double secs = (now - win_t0) / 1e6;
+            ESP_LOGI(TAG, "%u frames | %.1f fps over %.0fs, %.0f KB/s, %.1f KB/frame",
+                     (unsigned) frames, win_frames / secs, secs,
+                     win_bytes / 1024.0 / secs, win_bytes / 1024.0 / win_frames);
+            win_t0 = now;
+            win_frames = 0;
+            win_bytes = 0;
         }
     }
 }
@@ -390,6 +477,29 @@ static esp_err_t camera_init(void)
     return ESP_OK;
 }
 
+/* Declared before app_webrtc_init, not after.
+ *
+ * The pre-offer window is the only place a channel still reaches the SDP, and
+ * a browser can connect at any point once signaling is up -- so declaring this
+ * from camera_server_start, which runs later, would work until the day the
+ * timing went the other way.
+ *
+ * SWSP keeps ordered and reliable because a lost frame there truncates an HTTP
+ * response. Video is unordered so a retransmit of a stale frame cannot hold up
+ * a fresh one behind it. No lifetime: measured, it abandons nothing, and
+ * backpressure is what bounds staleness here. */
+esp_err_t camera_server_declare_channels(void)
+{
+    app_webrtc_declare_data_channel(BITBANG_SWSP_CHANNEL, NULL);
+
+    static app_webrtc_data_channel_init_t video_init;
+    video_init.ordered = false;
+    video_init.max_packet_lifetime_ms = 0;
+    video_init.max_retransmits = 0;
+    return (app_webrtc_declare_data_channel(CAMERA_VIDEO_CHANNEL, &video_init)
+            == WEBRTC_STATUS_SUCCESS) ? ESP_OK : ESP_FAIL;
+}
+
 esp_err_t camera_server_start(void)
 {
     esp_err_t err = camera_init();
@@ -415,6 +525,10 @@ esp_err_t camera_server_start(void)
      * before the sender goes looking for it, and below the driver's own
      * cam_task. */
     xTaskCreate(camera_task, "camera", 4096, NULL, 6, NULL);
+    /* Below the camera thread, so a finished capture is published before the
+     * sender goes looking for it. */
+    xTaskCreate(video_task, "video", 6144, NULL, 5, &s_video_task);
+    bitbang_set_channel_open_handler(on_channel_open);
 
     err = httpd_start(&server, &config);
     if (err != ESP_OK) {

@@ -175,6 +175,10 @@ void app_main(void)
     wcfg.peer_connection_if  = kvs_peer_connection_if_get();
     /* No video_capture and no audio_capture: data channel only. */
 
+    /* Before init: channels reach the SDP only in the pre-offer window, and a
+     * browser can connect as soon as signaling is up. */
+    ESP_ERROR_CHECK(camera_server_declare_channels());
+
     if (app_webrtc_init(&wcfg) != WEBRTC_STATUS_SUCCESS) {
         ESP_LOGE(TAG, "app_webrtc_init failed");
         return;
