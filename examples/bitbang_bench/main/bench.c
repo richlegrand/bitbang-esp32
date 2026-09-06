@@ -28,6 +28,8 @@
 
 #include "app_webrtc.h"
 #include "bitbang_verify.h"
+#include "mbedtls/gcm.h"
+
 #include "bench.h"
 
 /* A Kconfig bool that is off produces no define at all, not a zero. */
@@ -236,5 +238,14 @@ void bitbang_bench_start(void)
     xTaskCreate(bench_task, "bench", 8192, NULL, 5, NULL);
     bitbang_swsp_set_stream_handler(on_stream);
 
+    /* Proof the mbedtls override actually reached every translation unit:
+     * the large-table build makes this struct 3840 bytes bigger. */
+    ESP_LOGW(TAG, "mbedtls_gcm_context is %u bytes (%s)",
+             (unsigned) sizeof(mbedtls_gcm_context),
+#ifdef MBEDTLS_GCM_LARGE_TABLE
+             "large GHASH table");
+#else
+             "small GHASH table");
+#endif
     ESP_LOGI(TAG, "ready -- open a stream from the browser to start a run");
 }

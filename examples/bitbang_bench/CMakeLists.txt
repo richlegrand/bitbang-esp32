@@ -26,4 +26,11 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sdkconfig.defaults.local")
 endif()
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+
+# Applied to every component, not just mbedtls: MBEDTLS_GCM_LARGE_TABLE
+# changes the size of mbedtls_gcm_context, so a translation unit that does not
+# see it would disagree about the struct.
+idf_build_set_property(COMPILE_OPTIONS
+    "-DMBEDTLS_USER_CONFIG_FILE=\"${CMAKE_CURRENT_LIST_DIR}/mbedtls_user_config.h\"" APPEND)
+
 project(bitbang_bench)
