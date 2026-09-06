@@ -106,6 +106,52 @@ static uint64_t blast(size_t size, uint32_t seconds, uint32_t *pSeq)
     return bytes;
 }
 
+/* Is there any CPU left?
+ *
+ * The "% busy" figures elsewhere measure time inside the send call, which
+ * includes waiting, so they say nothing about whether the chip is actually
+ * saturated -- and every conclusion about what the remaining per-packet cost
+ * means depends on that. A task at the idle priority spinning on a counter
+ * measures it directly: whatever fraction of the unloaded count it still
+ * reaches under load is the fraction of that core going spare.
+ *
+ * One per core, because the sender and the WiFi driver need not share one. */
+static volatile uint32_t s_spin[2];
+
+static void spin_task(void *arg)
+{
+    int core = (int) (intptr_t) arg;
+    for (;;) {
+        s_spin[core]++;
+    }
+}
+
+static void spin_report_task(void *arg)
+{
+    (void) arg;
+    static uint32_t baseline[2];
+    for (;;) {
+        uint32_t a0 = s_spin[0], a1 = s_spin[1];
+        int64_t t0 = esp_timer_get_time();
+        vTaskDelay(pdMS_TO_TICKS(5000));
+        double secs = (esp_timer_get_time() - t0) / 1e6;
+        uint32_t d0 = (uint32_t) ((s_spin[0] - a0) / secs);
+        uint32_t d1 = (uint32_t) ((s_spin[1] - a1) / secs);
+
+        /* The first window is taken while nothing is running, so it stands in
+         * for a fully idle core. */
+        if (baseline[0] == 0 && d0 > 0) {
+            baseline[0] = d0;
+            baseline[1] = d1 ? d1 : 1;
+            ESP_LOGW(TAG, "cpu: idle baseline %u / %u counts per second",
+                     (unsigned) baseline[0], (unsigned) baseline[1]);
+            continue;
+        }
+        ESP_LOGW(TAG, "cpu: core0 %.0f%% idle, core1 %.0f%% idle",
+                 100.0 * d0 / baseline[0], 100.0 * d1 / baseline[1]);
+    }
+}
+
 static void bench_task(void *arg)
 {
     (void) arg;
@@ -234,6 +280,9 @@ void bitbang_bench_start(void)
     }
     /* PSRAM stack: this task calls into SCTP and DTLS. */
     xTaskCreate(bench_task, "bench", 8192, NULL, 5, NULL);
+    xTaskCreatePinnedToCore(spin_task, "spin0", 1536, (void *) 0, 0, NULL, 0);
+    xTaskCreatePinnedToCore(spin_task, "spin1", 1536, (void *) 1, 0, NULL, 1);
+    xTaskCreate(spin_report_task, "spinrep", 3072, NULL, 1, NULL);
     bitbang_swsp_set_stream_handler(on_stream);
 
     ESP_LOGI(TAG, "ready -- open a stream from the browser to start a run");
