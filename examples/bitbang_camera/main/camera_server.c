@@ -60,7 +60,26 @@ static const char *TAG = "camera_server";
  *   u16 chunk index
  *   u16 chunk count */
 #define VIDEO_CHUNK_HEADER  8
-#define VIDEO_CHUNK_BYTES   4096
+
+/* The message size has to be a multiple of the SCTP fragment point or the
+ * tail of every message costs a whole packet for almost nothing.
+ *
+ * usrsctp fragments at smallest_mtu minus the SCTP common header (12) and the
+ * DATA chunk header (16). SCTP_MTU is 1360 in the fork, and I-DATA is not
+ * negotiated -- usrsctp sets idata_supported = 0 at endpoint creation and
+ * nothing here turns it on -- so the payload per packet is 1332.
+ *
+ * At 4096 that is three full fragments and a fourth carrying 100 bytes, and a
+ * 17 KB frame went out as 17 packets holding 1024 payload bytes each against a
+ * possible 1332. Measured: 250 KB/s at 250 packets per second, where whole
+ * frames on the same link ran 1171 bytes per packet at the same packet rate.
+ * The packet rate is what stays fixed, so bytes per packet is throughput.
+ *
+ * At 3996 all three fragments are full and the same frame is 13 packets. The
+ * size class is unchanged, so the cellular case keeps the property that made
+ * chunking work there in the first place. */
+#define SCTP_FRAG_POINT     1332
+#define VIDEO_CHUNK_BYTES   (3 * SCTP_FRAG_POINT)   /* 3996 */
 #define VIDEO_CHUNK_PAYLOAD (VIDEO_CHUNK_BYTES - VIDEO_CHUNK_HEADER)
 
 static void *s_video_dc;
