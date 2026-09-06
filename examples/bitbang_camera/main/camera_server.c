@@ -82,21 +82,148 @@ static const char *TAG = "camera_server";
 #define VIDEO_CHUNK_BYTES   (3 * SCTP_FRAG_POINT)   /* 3516 */
 #define VIDEO_CHUNK_PAYLOAD (VIDEO_CHUNK_BYTES - VIDEO_CHUNK_HEADER)
 
-static void *s_video_dc;
-/* The send API looks the session up by peer id and rejects a NULL one, so the
- * handle alone is not enough to send on a channel. */
-static char s_video_peer[64];
+/* Every viewer that has a video channel open, not just the most recent one.
+ *
+ * This was a single handle, and a second viewer silently replaced the first:
+ * both browsers connected, both got the page, and only the one that arrived
+ * last received frames. Nothing failed, so nothing said so.
+ *
+ * Sized to the session cap, since a viewer cannot have a channel without a
+ * session. The send API looks a session up by peer id and rejects a NULL one,
+ * so the handle alone is not enough to send on a channel -- the peer id has to
+ * be kept alongside it. */
+#define MAX_VIEWERS CONFIG_KVS_MAX_CONCURRENT_STREAMS
 
+typedef struct {
+    void *dc;
+    char peer[64];
+    int64_t last_ok;   /* when this viewer last took a whole frame */
+} viewer_t;
+
+/* How long a viewer may deliver nothing before its slot is freed.
+ *
+ * This was a count of consecutive failed frames, which is the wrong unit: at
+ * a 250 ms send timeout, three of them is 750 ms, and a relayed connection
+ * whose congestion window is still opening needs longer than that to place
+ * its first frame. A phone was dropped 1.39 seconds after its channel opened,
+ * having never received anything, and its browser sat waiting for frames that
+ * would never come.
+ *
+ * The clock starts when the channel opens, so a viewer is judged on whether
+ * it has ever delivered rather than on how it started. Long enough for a slow
+ * start on a relay, short enough that a viewer which has genuinely stopped
+ * reading cannot pace the others for long. */
+#define VIEWER_STALL_US (5 * 1000 * 1000)
+
+static viewer_t s_video_viewers[MAX_VIEWERS];
+static SemaphoreHandle_t s_viewers_lock;
+
+/* Registered by the signaling task while video_task is iterating, so the list
+ * is held under a lock. It is short and taken once per frame, not per chunk. */
 static void on_channel_open(void *dc, const char *label, const char *peer_id)
 {
-    if (label != NULL && strcmp(label, CAMERA_VIDEO_CHANNEL) == 0) {
-        s_video_peer[0] = '\0';
-        if (peer_id != NULL) {
-            strlcpy(s_video_peer, peer_id, sizeof(s_video_peer));
-        }
-        s_video_dc = dc;
-        ESP_LOGI(TAG, "video channel open for %s", s_video_peer);
+    if (label == NULL || strcmp(label, CAMERA_VIDEO_CHANNEL) != 0) {
+        return;
     }
+
+    xSemaphoreTake(s_viewers_lock, portMAX_DELAY);
+    int slot = -1;
+    for (int i = 0; i < MAX_VIEWERS; i++) {
+        if (s_video_viewers[i].dc == dc) {
+            slot = i;   /* re-opened on the same handle */
+            break;
+        }
+        if (s_video_viewers[i].dc == NULL && slot < 0) {
+            slot = i;
+        }
+    }
+    if (slot >= 0) {
+        s_video_viewers[slot].dc = dc;
+        s_video_viewers[slot].last_ok = esp_timer_get_time();
+        s_video_viewers[slot].peer[0] = '\0';
+        if (peer_id != NULL) {
+            strlcpy(s_video_viewers[slot].peer, peer_id, sizeof(s_video_viewers[slot].peer));
+        }
+    }
+    xSemaphoreGive(s_viewers_lock);
+
+    if (slot >= 0) {
+        ESP_LOGI(TAG, "video channel open for %s (viewer %d)", peer_id != NULL ? peer_id : "", slot);
+    } else {
+        ESP_LOGW(TAG, "video channel open for %s but all %d viewer slots are taken",
+                 peer_id != NULL ? peer_id : "", MAX_VIEWERS);
+    }
+}
+
+static bool viewers_present(void)
+{
+    bool any = false;
+    xSemaphoreTake(s_viewers_lock, portMAX_DELAY);
+    for (int i = 0; i < MAX_VIEWERS; i++) {
+        if (s_video_viewers[i].dc != NULL) {
+            any = true;
+            break;
+        }
+    }
+    xSemaphoreGive(s_viewers_lock);
+    return any;
+}
+
+static void viewer_took_frame(void *dc)
+{
+    xSemaphoreTake(s_viewers_lock, portMAX_DELAY);
+    for (int i = 0; i < MAX_VIEWERS; i++) {
+        if (s_video_viewers[i].dc == dc) {
+            s_video_viewers[i].last_ok = esp_timer_get_time();
+            break;
+        }
+    }
+    xSemaphoreGive(s_viewers_lock);
+}
+
+static void viewer_missed_frame(void *dc)
+{
+    char gone[64] = "";
+    int64_t stalled = 0;
+
+    xSemaphoreTake(s_viewers_lock, portMAX_DELAY);
+    for (int i = 0; i < MAX_VIEWERS; i++) {
+        if (s_video_viewers[i].dc == dc) {
+            stalled = esp_timer_get_time() - s_video_viewers[i].last_ok;
+            if (stalled > VIEWER_STALL_US) {
+                strlcpy(gone, s_video_viewers[i].peer, sizeof(gone));
+                s_video_viewers[i].dc = NULL;
+                s_video_viewers[i].peer[0] = '\0';
+            }
+            break;
+        }
+    }
+    xSemaphoreGive(s_viewers_lock);
+
+    if (gone[0] != '\0') {
+        ESP_LOGW(TAG, "viewer %s delivered nothing for %d ms; dropping it", gone, (int) (stalled / 1000));
+        /* Free the session too, not just the viewer slot. Left alone it holds
+         * one of the very few slots until ICE consent fails, which measured 30
+         * to 60 seconds -- long enough that reconnecting was refused with
+         * "Max streaming sessions reached". */
+        app_webrtc_close_peer(gone);
+    }
+}
+
+/* Drop one viewer, by handle so a slot that has already been reused is left
+ * alone. Called when the send says the peer no longer resolves to a session. */
+static void viewer_drop(void *dc)
+{
+    xSemaphoreTake(s_viewers_lock, portMAX_DELAY);
+    for (int i = 0; i < MAX_VIEWERS; i++) {
+        if (s_video_viewers[i].dc == dc) {
+            ESP_LOGI(TAG, "video channel went away (peer %s); viewer %d free", s_video_viewers[i].peer, i);
+            s_video_viewers[i].dc = NULL;
+            s_video_viewers[i].peer[0] = '\0';
+            break;
+        }
+    }
+    xSemaphoreGive(s_viewers_lock);
 }
 
 httpd_handle_t camera_server_handle;
@@ -258,7 +385,7 @@ static void camera_task(void *arg)
             continue;
         }
 
-        if (s_video_dc == NULL) {
+        if (!viewers_present()) {
             /* Nobody to send to. Return it and wait rather than filling the
              * slot with frames that will only grow stale. */
             esp_camera_fb_return(fb);
@@ -324,8 +451,19 @@ static void video_task(void *arg)
             continue;
         }
 
-        void *dc = s_video_dc;
-        if (dc != NULL) {
+        /* Snapshot the viewers, so the send loop is not holding the lock
+         * across calls that can block for seconds on a slow link. */
+        viewer_t sending[MAX_VIEWERS];
+        int nsending = 0;
+        xSemaphoreTake(s_viewers_lock, portMAX_DELAY);
+        for (int i = 0; i < MAX_VIEWERS; i++) {
+            if (s_video_viewers[i].dc != NULL) {
+                sending[nsending++] = s_video_viewers[i];
+            }
+        }
+        xSemaphoreGive(s_viewers_lock);
+
+        if (nsending > 0) {
             /* Header and payload have to reach the send call as one buffer,
              * so the chunk is staged. It lives on this task's stack, which is
              * in PSRAM: internal RAM is the scarce pool here, and a static
@@ -333,7 +471,7 @@ static void video_task(void *arg)
              * copies from is in PSRAM already. */
             uint8_t *chunk = stage;
             size_t count = (fb->len + VIDEO_CHUNK_PAYLOAD - 1) / VIDEO_CHUNK_PAYLOAD;
-            WEBRTC_STATUS st = WEBRTC_STATUS_SUCCESS;
+            bool anyDelivered = false;
 
             if (count == 0) {
                 count = 1;   /* an empty frame still gets one chunk */
@@ -354,51 +492,57 @@ static void video_task(void *arg)
                 chunk[7] = (uint8_t) (count >> 8);
                 memcpy(chunk + VIDEO_CHUNK_HEADER, fb->buf + off, n);
 
-                st = app_webrtc_send_data_channel_message(
-                    s_video_peer, dc, true, chunk, VIDEO_CHUNK_HEADER + n);
-                if (st != WEBRTC_STATUS_SUCCESS) {
-                    /* The receiver discards a frame that is missing any chunk,
-                     * so the rest of this one is bandwidth spent on something
-                     * that can no longer be drawn. Give it to the next frame. */
+                /* One staged chunk, sent to each viewer. Building it once and
+                 * sending it repeatedly is the only reason the copy is worth
+                 * doing at all. */
+                for (int v = 0; v < nsending; v++) {
+                    if (sending[v].dc == NULL) {
+                        continue;   /* dropped earlier in this frame */
+                    }
+                    WEBRTC_STATUS st = app_webrtc_send_data_channel_message(
+                        sending[v].peer, sending[v].dc, true, chunk, VIDEO_CHUNK_HEADER + n);
+                    if (st == WEBRTC_STATUS_SUCCESS) {
+                        win_chunks++;
+                        if (i + 1 == count) {
+                            anyDelivered = true;
+                            viewer_took_frame(sending[v].dc);
+                        }
+                        continue;
+                    }
+
+                    /* A failure belongs to one viewer, not to the frame. The
+                     * others still get the rest of it. */
                     win_chunks_dropped += count - i;
-                    break;
+                    if (st == WEBRTC_STATUS_INVALID_ARG || st == WEBRTC_STATUS_NULL_ARG) {
+                        /* The peer no longer resolves to a session -- the
+                         * browser navigated away, refreshed, or closed the
+                         * tab. Every later frame would fail the same way, so
+                         * free the slot and stop sending to it. */
+                        viewer_drop(sending[v].dc);
+                    } else {
+                        if (failures++ == 0) {
+                            /* Once, not twenty-five times a second. A send
+                             * that fails on one frame fails on all of them,
+                             * and the repeat drowns out whatever else the log
+                             * was about to say. */
+                            ESP_LOGE(TAG, "video send failed: 0x%08x (silencing until it recovers)",
+                                     (unsigned) st);
+                        }
+                        /* Not "the peer is gone" -- the buffer stayed full.
+                         * That is indistinguishable from a viewer that has
+                         * stopped reading, and holding the slot open makes
+                         * every other viewer wait behind it on each frame. */
+                        viewer_missed_frame(sending[v].dc);
+                    }
+                    sending[v].dc = NULL;   /* skip for the rest of this frame */
                 }
-                win_chunks++;
             }
 
-            if (st == WEBRTC_STATUS_SUCCESS) {
+            if (anyDelivered) {
                 win_bytes += fb->len;
                 frames++;
                 win_frames++;
                 failures = 0;
-            } else if (st == WEBRTC_STATUS_INVALID_ARG || st == WEBRTC_STATUS_NULL_ARG) {
-                /* The peer no longer resolves to a session -- the browser
-                 * navigated away, refreshed, or closed the tab. The handle is
-                 * dead and every later frame would fail the same way, so drop
-                 * it and go quiet until on_channel_open hands over a new one.
-                 *
-                 * Without this the camera keeps pushing 25 frames a second at
-                 * a peer that is gone, and each one costs two error lines from
-                 * the layer below. A refresh produced 96 of them in 4 seconds
-                 * and buried everything else in the log. */
-                ESP_LOGI(TAG, "video channel went away (peer %s); waiting for the next one",
-                         s_video_peer);
-                /* Only if it is still the handle this frame was sent on. A new
-                 * session can open while this frame was failing, and clearing
-                 * unconditionally would throw away the channel that just
-                 * arrived -- video would then stop until the next reconnect,
-                 * silently. */
-                if (s_video_dc == dc) {
-                    s_video_dc = NULL;
-                    s_video_peer[0] = '\0';
-                }
-                failures = 0;
-            } else if (failures++ == 0) {
-                /* Once, not twenty-five times a second. A send that fails on
-                 * one frame fails on all of them, and the repeat drowns out
-                 * whatever else the log was about to say. */
-                ESP_LOGE(TAG, "video send failed: 0x%08x (silencing until it recovers)",
-                         (unsigned) st);
             }
             frame_id++;
         }
@@ -643,6 +787,7 @@ esp_err_t camera_server_start(void)
     config.open_fn = sock_nodelay;
 
     httpd_handle_t server = NULL;
+    s_viewers_lock = xSemaphoreCreateMutex();
     s_slot_lock = xSemaphoreCreateMutex();
     s_wake_camera = xSemaphoreCreateBinary();
     if (s_slot_lock == NULL || s_wake_camera == NULL) {
