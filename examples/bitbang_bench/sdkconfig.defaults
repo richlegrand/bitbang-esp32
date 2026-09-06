@@ -74,3 +74,12 @@ CONFIG_MBEDTLS_HARDWARE_AES=y
 # about 6% faster and cost roughly 70 KB of internal heap for a single session,
 # against a limit of 4 concurrent ones. Not a trade worth making: internal RAM
 # is the scarce resource on this chip and 6% is not.
+
+# One task drains every socket, and it processes each packet inline, so a burst
+# of inbound SACKs can outrun it. At the default depth of 6, lwIP then drops
+# whatever arrives next -- which is sometimes one of the peer's connectivity
+# checks. Chrome retries on its own schedule, so a dropped check shows up as a
+# multi-second gap and eventually as iceConnectionState -> disconnected.
+#
+# The queue holds pointers, so the cost is small next to what a lost check does.
+CONFIG_LWIP_UDP_RECVMBOX_SIZE=32
