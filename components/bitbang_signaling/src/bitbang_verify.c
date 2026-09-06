@@ -313,7 +313,15 @@ static int bb_sender_start(void)
         s_send_q = NULL;
         return -1;
     }
-    if (xTaskCreateStatic(bb_sender_task, "bb_send", BB_SEND_STACK, NULL, 6,
+    /* Below connListener, which runs at the pthread default of 5 and receives
+     * every inbound packet -- including the peer's connectivity checks.
+     *
+     * At 6 this task outranked it. Under load it is runnable almost
+     * continuously, so it preempted the receiver, the socket mailbox backed
+     * up, and lwIP dropped what arrived next. Measured: Chrome sent 20 checks
+     * during a transfer and the device saw 10, while every response the device
+     * sent did arrive. Pushing data must yield to keeping the connection. */
+    if (xTaskCreateStatic(bb_sender_task, "bb_send", BB_SEND_STACK, NULL, 4,
                           s_send_stack, &s_send_tcb) == NULL) {
         heap_caps_free(s_send_stack);
         vQueueDelete(s_send_q);
