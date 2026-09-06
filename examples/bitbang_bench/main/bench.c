@@ -64,7 +64,11 @@ static const char *TAG = "bench";
  * free and rate is the whole story, and the question left is where the knee
  * is. 16 KB is what a VGA JPEG actually weighs, so that is the size to find it
  * at. */
-static const size_t k_message_size = 16384;
+/* 8192, matching what the camera actually puts on the wire: it sends through
+ * httpd, whose direct-injection path coalesces at OUT_MAX 8192, so its SWSP
+ * messages are 8200 bytes regardless of frame size. The earlier sweeps used
+ * 16 KB and were therefore not measuring the camera's configuration. */
+static const size_t k_message_size = 8192;
 static const uint32_t k_rates[] = {200, 245, 290, 335, 380, 425};
 #define N_RATES (sizeof(k_rates) / sizeof(k_rates[0]))
 

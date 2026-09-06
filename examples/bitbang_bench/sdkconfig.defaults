@@ -101,7 +101,11 @@ CONFIG_BITBANG_BENCH_SECONDS_PER_SIZE=15
 
 # Kept here rather than set by hand in sdkconfig, which is gitignored and has
 # silently reset this twice.
-CONFIG_BITBANG_BENCH_UNORDERED=y
+# Ordered, matching the camera. The camera never calls
+# app_webrtc_set_data_channel_init, so it gets the default; the bench did call
+# it and ran unordered. Every rate sweep before this measured a channel
+# configured differently to the one being tuned for.
+# CONFIG_BITBANG_BENCH_UNORDERED is not set
 
 # Rate pinned below where loss began in both unpaced runs, so this sweep varies
 # message size and nothing else.
