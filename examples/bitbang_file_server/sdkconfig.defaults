@@ -73,6 +73,7 @@ CONFIG_BITBANG_HTTPD_DIRECT=y
 CONFIG_MBEDTLS_HARDWARE_AES=y
 # CONFIG_MBEDTLS_AES_USE_INTERRUPT is not set
 
-# mbedTLS allocates from internal RAM, not PSRAM. The default put the DTLS
-# record buffers, the SSL context and GCM tables in external SPI RAM.
-CONFIG_MBEDTLS_INTERNAL_MEM_ALLOC=y
+# mbedTLS stays on PSRAM (the IDF default). Moving it to internal RAM measured
+# about 6% faster and cost roughly 70 KB of internal heap for a single session,
+# against a limit of 4 concurrent ones. Not a trade worth making: internal RAM
+# is the scarce resource on this chip and 6% is not.
