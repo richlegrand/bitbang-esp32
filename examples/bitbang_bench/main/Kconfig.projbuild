@@ -1,0 +1,60 @@
+menu "BitBang Registration Test"
+
+config BITBANG_WIFI_SSID
+    string "WiFi SSID"
+    default "myssid"
+
+config BITBANG_WIFI_PASSWORD
+    string "WiFi password"
+    default ""
+
+config BITBANG_SERVER
+    string "Signaling server host"
+    default "test.bitba.ng"
+    help
+        Host only, no scheme. The client connects to
+        wss://<host>/ws/device/<uid>.
+
+config BITBANG_PROTOCOL_VERSION
+    int "Protocol version to advertise"
+    default 3
+    help
+        Sent as "protocol" in the register message. A server whose minimum
+        is higher replies with error protocol_too_old.
+
+config BITBANG_KVS_DEBUG_LOG
+    bool "Turn on the KVS SDK's own debug logging"
+    default n
+    help
+        Raises the KVS logger to DEBUG, which is the only way to see the
+        ICE agent's candidate pairs and connectivity checks. Noisy, and it
+        logs from the ICE timer task, so it can perturb the timing of the
+        thing you are trying to observe. Diagnostic use only.
+
+endmenu
+
+menu "BitBang transport benchmark"
+
+config BITBANG_BENCH_UNORDERED
+    bool "Send unordered"
+    default n
+    help
+        Open the data channel unordered. Combined with a lifetime below this
+        is the delivery mode live video wants; leave both off for the
+        ordered and reliable baseline to compare against.
+
+config BITBANG_BENCH_LIFETIME_MS
+    int "Message lifetime in milliseconds (0 = fully reliable)"
+    default 0
+    range 0 60000
+    help
+        Partial reliability. SCTP abandons a message that cannot be delivered
+        inside this window instead of retransmitting it forever, so a slow
+        link costs delivered messages rather than latency.
+
+config BITBANG_BENCH_SECONDS_PER_SIZE
+    int "Seconds to spend at each message size"
+    default 5
+    range 1 60
+
+endmenu

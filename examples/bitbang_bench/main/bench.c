@@ -1,0 +1,231 @@
+/* Raw transport benchmark: how fast can this device push bytes to a browser
+ * over the data channel, and does partial reliability change the answer.
+ *
+ * No camera and no HTTP. A frame here is a fixed-size buffer with a sequence
+ * number in it, so the numbers describe the transport and nothing else --
+ * scene content and JPEG size cannot move them.
+ *
+ * The browser starts a run by asking for one: __bitbangConnection.startBench()
+ * opens a stream whose SYN carries {"bench":true}. Any other request gets a
+ * page explaining that. The device then sweeps message sizes, sending flat out
+ * at each one, and reports what it managed to offer the transport. The browser
+ * reports what actually arrived, which is the half that matters once delivery
+ * stops being guaranteed.
+ */
+
+#include <string.h>
+#include <stdlib.h>
+
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/semphr.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "esp_heap_caps.h"
+
+#include "cJSON.h"
+
+#include "app_webrtc.h"
+#include "bitbang_verify.h"
+#include "bench.h"
+
+/* A Kconfig bool that is off produces no define at all, not a zero. */
+#ifndef CONFIG_BITBANG_BENCH_UNORDERED
+#define CONFIG_BITBANG_BENCH_UNORDERED 0
+#endif
+
+static const char *TAG = "bench";
+
+#define SWSP_FLAG_SYN 0x0001
+#define SWSP_FLAG_DAT 0x0000
+#define SWSP_FLAG_FIN 0x0004
+
+/* Sizes swept, smallest first. The upper end is past a VGA JPEG on purpose:
+ * we want to see where per-message cost stops mattering, not just cover the
+ * sizes video happens to use. */
+static const size_t k_sizes[] = {1024, 2048, 4096, 8192, 16384, 32768};
+#define N_SIZES (sizeof(k_sizes) / sizeof(k_sizes[0]))
+
+#define SEQ_BYTES 4
+
+static struct {
+    SemaphoreHandle_t go;
+    char peer[64];
+    void *dc;
+    uint32_t stream;
+    bool running;
+} b;
+
+/* One pass at one message size. Returns bytes actually handed to the
+ * transport, which is not the same as bytes delivered. */
+static uint64_t blast(size_t size, uint32_t seconds, uint32_t *pSeq)
+{
+    uint8_t *buf = malloc(size);
+    if (buf == NULL) {
+        ESP_LOGE(TAG, "no memory for a %u byte message", (unsigned) size);
+        return 0;
+    }
+    /* Content is irrelevant to the transport but compressible content would
+     * not be irrelevant to anything downstream, so make it look like noise. */
+    for (size_t i = SEQ_BYTES; i < size; i++) {
+        buf[i] = (uint8_t) (i * 31u);
+    }
+
+    uint64_t bytes = 0, frames = 0, in_send = 0;
+    int64_t t0 = esp_timer_get_time();
+    int64_t deadline = t0 + (int64_t) seconds * 1000000;
+
+    while (esp_timer_get_time() < deadline) {
+        uint32_t seq = (*pSeq)++;
+        buf[0] = seq & 0xff;
+        buf[1] = (seq >> 8) & 0xff;
+        buf[2] = (seq >> 16) & 0xff;
+        buf[3] = (seq >> 24) & 0xff;
+
+        int64_t s0 = esp_timer_get_time();
+        int rc = bitbang_swsp_send_frame(b.peer, b.dc, b.stream, SWSP_FLAG_DAT,
+                                         (const char *) buf, size);
+        in_send += esp_timer_get_time() - s0;
+        if (rc != 0) {
+            ESP_LOGW(TAG, "send failed at %u bytes", (unsigned) size);
+            break;
+        }
+        bytes += size;
+        frames++;
+    }
+
+    double secs = (esp_timer_get_time() - t0) / 1e6;
+    ESP_LOGW(TAG, "offered: %5u B x %4llu = %6.0f KB/s, %.2f ms/msg in send, %.0f%% busy",
+             (unsigned) size, (unsigned long long) frames,
+             bytes / 1024.0 / secs,
+             frames ? (in_send / 1000.0 / frames) : 0.0,
+             100.0 * in_send / (secs * 1e6));
+
+    free(buf);
+    return bytes;
+}
+
+static void bench_task(void *arg)
+{
+    (void) arg;
+    for (;;) {
+        xSemaphoreTake(b.go, portMAX_DELAY);
+
+        ESP_LOGW(TAG, "run starting: %s%s, %u s per size",
+                 CONFIG_BITBANG_BENCH_UNORDERED ? "unordered" : "ordered",
+                 CONFIG_BITBANG_BENCH_LIFETIME_MS ? ", lifetime-limited" : ", reliable",
+                 (unsigned) CONFIG_BITBANG_BENCH_SECONDS_PER_SIZE);
+
+        uint32_t seq = 0;
+        uint64_t total = 0;
+        for (size_t i = 0; i < N_SIZES; i++) {
+            total += blast(k_sizes[i], CONFIG_BITBANG_BENCH_SECONDS_PER_SIZE, &seq);
+            /* Let the queues drain so the next size starts from rest rather
+             * than inheriting a backlog from the last one. */
+            vTaskDelay(pdMS_TO_TICKS(2000));
+        }
+
+        ESP_LOGW(TAG, "run complete: %llu bytes offered in %u sequence numbers",
+                 (unsigned long long) total, (unsigned) seq);
+        bitbang_swsp_send_frame(b.peer, b.dc, b.stream, SWSP_FLAG_FIN, "", 0);
+        b.running = false;
+    }
+}
+
+static const char BENCH_PAGE[] =
+    "<!doctype html><meta charset=utf-8><title>BitBang transport benchmark</title>"
+    "<style>body{font:14px/1.5 system-ui;margin:3rem auto;max-width:34rem}"
+    "code{background:#eee;padding:.15rem .35rem;border-radius:3px}</style>"
+    "<h1>Transport benchmark</h1>"
+    "<p>This device answers one thing: a benchmark run. Open the console and call"
+    " <code>__bitbangConnection.startBench()</code>.</p>"
+    "<p>The device sweeps message sizes and sends flat out at each one. Results"
+    " print here when the run finishes, and on the serial console at the device"
+    " end. Compare the two: the device reports what it offered to the transport,"
+    " the browser what actually arrived.</p>";
+
+/* Answer an ordinary request so a page load completes cleanly rather than
+ * hanging. Same reply shape as the built-in hello-world: a SYN carrying the
+ * metadata, the body, then FIN. */
+static void serve_page(const char *peer_id, void *dc, uint32_t stream)
+{
+    cJSON *hdrs = cJSON_CreateObject();
+    cJSON_AddStringToObject(hdrs, "Content-Type", "text/html; charset=utf-8");
+    char clen[16];
+    snprintf(clen, sizeof(clen), "%u", (unsigned) (sizeof(BENCH_PAGE) - 1));
+    cJSON_AddStringToObject(hdrs, "Content-Length", clen);
+
+    cJSON *meta = cJSON_CreateObject();
+    cJSON_AddNumberToObject(meta, "status", 200);
+    cJSON_AddItemToObject(meta, "headers", hdrs);
+    char *meta_s = cJSON_PrintUnformatted(meta);
+    cJSON_Delete(meta);
+    if (meta_s == NULL) {
+        return;
+    }
+    bitbang_swsp_send_frame(peer_id, dc, stream, SWSP_FLAG_SYN, meta_s, strlen(meta_s));
+    cJSON_free(meta_s);
+    bitbang_swsp_send_frame(peer_id, dc, stream, SWSP_FLAG_DAT, BENCH_PAGE, sizeof(BENCH_PAGE) - 1);
+    bitbang_swsp_send_frame(peer_id, dc, stream, SWSP_FLAG_FIN, "", 0);
+}
+
+/* A run has to be asked for explicitly. The browser fetches a page before
+ * anyone can type anything, and starting a run on that request would flood
+ * the channel the page is still loading over. */
+static int on_stream(const char *peer_id, void *dc, uint32_t stream,
+                     uint16_t flags, const uint8_t *payload, size_t len)
+{
+    if (!(flags & SWSP_FLAG_SYN)) {
+        return 0;
+    }
+
+    bool wants_bench = false;
+    if (payload != NULL && len > 0) {
+        cJSON *req = cJSON_ParseWithLength((const char *) payload, len);
+        if (req != NULL) {
+            wants_bench = cJSON_IsTrue(cJSON_GetObjectItem(req, "bench"));
+            cJSON_Delete(req);
+        }
+    }
+    if (!wants_bench) {
+        serve_page(peer_id, dc, stream);
+        return 0;
+    }
+
+    if (b.running) {
+        ESP_LOGW(TAG, "run already in progress, ignoring stream %u", (unsigned) stream);
+        return 0;
+    }
+
+    b.peer[0] = '\0';
+    if (peer_id != NULL) {
+        strncpy(b.peer, peer_id, sizeof(b.peer) - 1);
+    }
+    b.dc = dc;
+    b.stream = stream;
+    b.running = true;
+
+    /* Called on the data-channel task: hand off rather than blocking it. */
+    xSemaphoreGive(b.go);
+    return 0;
+}
+
+void bitbang_bench_start(void)
+{
+    static app_webrtc_data_channel_init_t init;
+    init.ordered = !CONFIG_BITBANG_BENCH_UNORDERED;
+    init.max_packet_lifetime_ms = CONFIG_BITBANG_BENCH_LIFETIME_MS;
+    init.max_retransmits = 0;
+    app_webrtc_set_data_channel_init(&init);
+
+    b.go = xSemaphoreCreateBinary();
+    if (b.go == NULL) {
+        ESP_LOGE(TAG, "no semaphore");
+        return;
+    }
+    /* PSRAM stack: this task calls into SCTP and DTLS. */
+    xTaskCreate(bench_task, "bench", 8192, NULL, 5, NULL);
+    bitbang_swsp_set_stream_handler(on_stream);
+
+    ESP_LOGI(TAG, "ready -- open a stream from the browser to start a run");
+}
