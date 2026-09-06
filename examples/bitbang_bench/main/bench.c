@@ -56,15 +56,16 @@ static const char *TAG = "bench";
 /* Sizes swept, smallest first. The upper end is past a VGA JPEG on purpose:
  * we want to see where per-message cost stops mattering, not just cover the
  * sizes video happens to use. */
-/* Bracketing the threshold rather than sweeping the whole range.
+/* One size, sweeping rate.
  *
- * The peer's connectivity checks survive intact at 4 KB and about half of them
- * vanish at 8 KB, so the interesting boundary is between the two -- and that is
- * exactly where video frames live, at roughly 8 to 20 KB. 32 KB was never
- * representative of anything this has to carry, so it is gone; 12 and 16 KB
- * stay to show what the frames we actually send would cost. */
-static const size_t k_sizes[] = {4096, 5120, 6144, 7168, 8192, 12288, 16384};
-#define N_SIZES (sizeof(k_sizes) / sizeof(k_sizes[0]))
+ * Holding the rate at 245 KB/s and varying message size from 4 KB to 16 KB
+ * cost nothing at all -- 41 connectivity checks sent, 41 answered. So size is
+ * free and rate is the whole story, and the question left is where the knee
+ * is. 16 KB is what a VGA JPEG actually weighs, so that is the size to find it
+ * at. */
+static const size_t k_message_size = 16384;
+static const uint32_t k_rates[] = {200, 245, 290, 335, 380, 425};
+#define N_RATES (sizeof(k_rates) / sizeof(k_rates[0]))
 
 #define SEQ_BYTES 4
 
@@ -78,7 +79,7 @@ static struct {
 
 /* One pass at one message size. Returns bytes actually handed to the
  * transport, which is not the same as bytes delivered. */
-static uint64_t blast(size_t size, uint32_t seconds, uint32_t *pSeq)
+static uint64_t blast(size_t size, uint32_t rate_kbps, uint32_t seconds, uint32_t *pSeq)
 {
     uint8_t *buf = malloc(size);
     if (buf == NULL) {
@@ -105,8 +106,8 @@ static uint64_t blast(size_t size, uint32_t seconds, uint32_t *pSeq)
         /* Pace to the configured rate, if one is set. Sleeping before the
          * send rather than after keeps the interval measured from the same
          * point regardless of how long the send takes. */
-        if (CONFIG_BITBANG_BENCH_RATE_KBPS > 0) {
-            int64_t due = t0 + (int64_t) bytes * 1000 / CONFIG_BITBANG_BENCH_RATE_KBPS;
+        if (rate_kbps > 0) {
+            int64_t due = t0 + (int64_t) bytes * 1000 / rate_kbps;
             int64_t now = esp_timer_get_time();
             if (due > now + 1000) {
                 vTaskDelay(pdMS_TO_TICKS((due - now) / 1000));
@@ -126,8 +127,8 @@ static uint64_t blast(size_t size, uint32_t seconds, uint32_t *pSeq)
     }
 
     double secs = (esp_timer_get_time() - t0) / 1e6;
-    ESP_LOGW(TAG, "offered: %5u B x %4llu = %6.0f KB/s, %.2f ms/msg in send, %.0f%% busy",
-             (unsigned) size, (unsigned long long) frames,
+    ESP_LOGW(TAG, "offered: rate cap %4u -> %5u B x %4llu = %6.0f KB/s, %.2f ms/msg in send, %.0f%% busy",
+             (unsigned) rate_kbps, (unsigned) size, (unsigned long long) frames,
              bytes / 1024.0 / secs,
              frames ? (in_send / 1000.0 / frames) : 0.0,
              100.0 * in_send / (secs * 1e6));
@@ -221,8 +222,8 @@ static void bench_task(void *arg)
 
         uint32_t seq = 0;
         uint64_t total = 0;
-        for (size_t i = 0; i < N_SIZES; i++) {
-            total += blast(k_sizes[i], CONFIG_BITBANG_BENCH_SECONDS_PER_SIZE, &seq);
+        for (size_t i = 0; i < N_RATES; i++) {
+            total += blast(k_message_size, k_rates[i], CONFIG_BITBANG_BENCH_SECONDS_PER_SIZE, &seq);
             /* Let the queues drain so the next size starts from rest rather
              * than inheriting a backlog from the last one. */
             vTaskDelay(pdMS_TO_TICKS(2000));
