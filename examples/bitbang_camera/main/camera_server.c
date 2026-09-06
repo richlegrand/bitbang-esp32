@@ -55,17 +55,27 @@ httpd_handle_t camera_server_handle;
  * real change. */
 #define STATS_WINDOW 200
 
-/* Frames per second the stream will not exceed.
+/* Kilobytes per second the stream will not exceed.
  *
- * Unthrottled the camera produces ~230 KB/s into a transport that carries
- * ~165, and the surplus has to go somewhere: queues fill, the send buffer
- * occasionally stalls for the full timeout, and the sender task sits at
- * 100% busy, which starves the tasks that answer ICE checks. Capping the
- * producer below the transport's rate is what leaves headroom for all of
- * it. Deliberately conservative while we find out how much headroom is
- * actually needed. */
-#define TARGET_FPS      5
-#define FRAME_PERIOD_US (1000000 / TARGET_FPS)
+ * Bytes rather than frames, because frame size tracks the scene: measured
+ * between 9.2 KB in a dark room and 18.2 KB in a lit one. A frame rate chosen
+ * for one lighting condition is twice the intended byte rate in the other,
+ * which is how the original problem started.
+ *
+ * 290 is where the transport measured clean. Above it the peer's connectivity
+ * checks start going missing -- not because the device is busy (it sits at 1-5%
+ * during this) but because outbound traffic crowds the air they have to arrive
+ * through, and a browser that stops hearing responses eventually drops the
+ * connection. The knee at this signal level was between 290 and 335; 290 held
+ * the gap between checks at the peer's own cadence, meaning none were lost.
+ *
+ * This number is a property of a link, not a constant of nature -- at weaker
+ * signal the PHY rate falls and the same bytes take far more airtime. It is
+ * set conservatively rather than modelled, because a model built from one
+ * measurement mispredicts as soon as anything it does not account for moves.
+ *
+ * At 12 KB frames this allows roughly 24 fps. */
+#define TARGET_KBPS     290
 
 #define PART_BOUNDARY "bitbangframe"
 static const char STREAM_CONTENT_TYPE[] =
@@ -129,16 +139,17 @@ static esp_err_t stream_handler(httpd_req_t *req)
     int64_t gap_min = INT64_MAX, gap_max = 0;
     uint32_t frames = 0, win_frames = 0;
 
-    int64_t next_capture = esp_timer_get_time();
+    int64_t rate_t0 = esp_timer_get_time();
+    uint64_t rate_bytes = 0;
 
     while (true) {
-        /* Pace before capturing, not after sending: a frame captured and
-         * then held is already stale by the time it goes out. */
+        /* Pace on bytes already sent, before capturing rather than after:
+         * a frame captured and then held is stale by the time it goes out. */
+        int64_t due = rate_t0 + (int64_t) (rate_bytes / TARGET_KBPS) * 1000;
         int64_t now = esp_timer_get_time();
-        if (now < next_capture) {
-            vTaskDelay(pdMS_TO_TICKS((next_capture - now) / 1000));
+        if (due > now + 1000) {
+            vTaskDelay(pdMS_TO_TICKS((due - now) / 1000));
         }
-        next_capture = esp_timer_get_time() + FRAME_PERIOD_US;
 
         camera_fb_t *fb = esp_camera_fb_get();
         if (fb == NULL) {
@@ -154,6 +165,7 @@ static esp_err_t stream_handler(httpd_req_t *req)
             res = httpd_resp_send_chunk(req, (const char *) fb->buf, fb->len);
         }
         win_bytes += fb_len_for_stats;
+        rate_bytes += fb_len_for_stats;
         esp_camera_fb_return(fb);
         if (res != ESP_OK) {
             break;
