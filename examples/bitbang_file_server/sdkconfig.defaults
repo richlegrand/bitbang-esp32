@@ -64,3 +64,15 @@ CONFIG_PARTITION_TABLE_FILENAME="partitions.csv"
 
 # Flip to n to route through 127.0.0.1 instead of injecting directly.
 CONFIG_BITBANG_HTTPD_DIRECT=y
+
+# Crypto settings, measured on the data channel (see esp32-video-transport.md).
+#
+# The ESP32-S3 has no hardware GCM, so mbedTLS drives the AES accelerator one
+# 16-byte block at a time. Coordinating each of those through an interrupt
+# costs more than the block is worth; polling is faster here. Worth about 15%.
+CONFIG_MBEDTLS_HARDWARE_AES=y
+# CONFIG_MBEDTLS_AES_USE_INTERRUPT is not set
+
+# mbedTLS allocates from internal RAM, not PSRAM. The default put the DTLS
+# record buffers, the SSL context and GCM tables in external SPI RAM.
+CONFIG_MBEDTLS_INTERNAL_MEM_ALLOC=y

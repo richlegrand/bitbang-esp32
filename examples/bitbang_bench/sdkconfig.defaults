@@ -62,10 +62,14 @@ CONFIG_COMPILER_OPTIMIZATION_PERF=y
 CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_DISABLE=y
 CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB=y
 
-# mbedTLS allocates from internal RAM, not PSRAM.
+# Crypto settings, measured on the data channel (see esp32-video-transport.md).
 #
-# The default put the DTLS record buffers, the SSL context and GCM's GHASH
-# table in external SPI RAM. GHASH is random access into a lookup table, which
-# is close to the worst access pattern external memory has, and encryption
-# walks the record buffer twice on top of that.
+# The ESP32-S3 has no hardware GCM, so mbedTLS drives the AES accelerator one
+# 16-byte block at a time. Coordinating each of those through an interrupt
+# costs more than the block is worth; polling is faster here. Worth about 15%.
+CONFIG_MBEDTLS_HARDWARE_AES=y
+# CONFIG_MBEDTLS_AES_USE_INTERRUPT is not set
+
+# mbedTLS allocates from internal RAM, not PSRAM. The default put the DTLS
+# record buffers, the SSL context and GCM tables in external SPI RAM.
 CONFIG_MBEDTLS_INTERNAL_MEM_ALLOC=y
