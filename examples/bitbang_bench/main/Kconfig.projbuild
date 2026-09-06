@@ -58,3 +58,27 @@ config BITBANG_BENCH_SECONDS_PER_SIZE
     range 1 60
 
 endmenu
+
+menu "Raw UDP baseline"
+
+config BITBANG_BENCH_UDP_HOST
+    string "Blast UDP to this host before signaling starts (empty = skip)"
+    default ""
+    help
+        Runs a UDP size sweep to this address on boot, then continues to the
+        normal WebRTC path. Whatever it reaches is the ceiling the encrypted
+        transport sits underneath. Run udp_sink.py on that host.
+
+config BITBANG_BENCH_UDP_PORT
+    int "UDP port"
+    default 9999
+
+config BITBANG_BENCH_WIFI_PS_OFF
+    bool "Disable WiFi power save"
+    default n
+    help
+        IDF defaults a station to WIFI_PS_MIN_MODEM, which sleeps between
+        beacons. Every measurement so far has included that cost, because
+        nothing ever set it.
+
+endmenu

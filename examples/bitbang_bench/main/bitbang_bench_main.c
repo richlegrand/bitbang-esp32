@@ -26,6 +26,7 @@
 #include "esp_netif.h"
 #include "bitbang_signaling.h"
 #include "bench.h"
+#include "udp_bench.h"
 #include "bitbang_protocol.h"
 #include "bitbang_identity.h"
 #include "app_webrtc.h"
@@ -153,6 +154,10 @@ void app_main(void)
     wifi_start();
     ESP_LOGI(TAG, "waiting for wifi");
     xEventGroupWaitBits(s_wifi_events, WIFI_UP, pdFALSE, pdTRUE, portMAX_DELAY);
+
+    /* Before signaling: this wants the radio to itself, and nothing else has
+     * started yet. */
+    bitbang_udp_bench_run(CONFIG_BITBANG_BENCH_UDP_HOST, CONFIG_BITBANG_BENCH_UDP_PORT);
 
     static bitbang_signaling_config_t cfg;
     cfg.server             = BB_SERVER;
