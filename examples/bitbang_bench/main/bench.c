@@ -23,6 +23,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
+#include "esp_wifi.h"
 
 #include "cJSON.h"
 
@@ -214,6 +215,27 @@ static void bench_task(void *arg)
          * peer connection is established, so a table printed before that
          * cannot show the two priorities this is about. */
         dump_task_table();
+
+        /* Label the run with the link it ran on. A rate that is safe at this
+         * signal level is not safe at a weaker one -- the PHY rate falls, the
+         * same payload occupies far more airtime, and airtime is what starves
+         * the peer's inbound checks. Any table of safe rates has to be indexed
+         * by something, and this is what we can read. */
+        {
+            int rssi = 0;
+            wifi_ap_record_t ap;
+            wifi_phy_mode_t mode = 0;
+            esp_wifi_sta_get_rssi(&rssi);
+            esp_wifi_sta_get_negotiated_phymode(&mode);
+            if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+                ESP_LOGW(TAG, "link: rssi %d dBm, phymode %d, channel %u, ap %02x:%02x:%02x:%02x:%02x:%02x",
+                         rssi, (int) mode, (unsigned) ap.primary,
+                         ap.bssid[0], ap.bssid[1], ap.bssid[2],
+                         ap.bssid[3], ap.bssid[4], ap.bssid[5]);
+            } else {
+                ESP_LOGW(TAG, "link: rssi %d dBm, phymode %d", rssi, (int) mode);
+            }
+        }
 
         ESP_LOGW(TAG, "run starting: %s%s, %u s per size",
                  CONFIG_BITBANG_BENCH_UNORDERED ? "unordered" : "ordered",
