@@ -13,6 +13,7 @@
  * stops being guaranteed.
  */
 
+#include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
 
@@ -127,7 +128,15 @@ static void bench_task(void *arg)
 
         ESP_LOGW(TAG, "run complete: %llu bytes offered in %u sequence numbers",
                  (unsigned long long) total, (unsigned) seq);
-        bitbang_swsp_send_frame(b.peer, b.dc, b.stream, SWSP_FLAG_FIN, "", 0);
+
+        /* Tell the receiver what produced these numbers. Two runs in
+         * different modes otherwise look identical in a console log, and a
+         * config that failed to take is indistinguishable from a result. */
+        char done[96];
+        snprintf(done, sizeof(done), "{\"ordered\":%s,\"lifetime_ms\":%u}",
+                 CONFIG_BITBANG_BENCH_UNORDERED ? "false" : "true",
+                 (unsigned) CONFIG_BITBANG_BENCH_LIFETIME_MS);
+        bitbang_swsp_send_frame(b.peer, b.dc, b.stream, SWSP_FLAG_FIN, done, strlen(done));
         b.running = false;
     }
 }
