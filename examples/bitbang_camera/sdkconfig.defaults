@@ -47,7 +47,19 @@ CONFIG_PARTITION_TABLE_OFFSET=0x8000
 # Two concurrent sessions is the SDK default, and a browser tab left open
 # holds one -- a second device then fills the table and a third connection
 # is refused with "Max streaming sessions reached".
-CONFIG_KVS_MAX_CONCURRENT_STREAMS=4
+# Two, not four.
+#
+# Every session now creates two data channels rather than one, and each needs
+# pthreads with 32 to 48 KB stacks. A phone opening the page produced two
+# connection requests 500 ms apart, and the second failed with "pthread: Failed
+# to create task!" -- internal heap was down to 70 KB with a 40 KB low-water
+# mark, too fragmented for another large stack.
+#
+# The camera serves one viewer by design and refuses a second stream, so four
+# concurrent sessions were never usable here. Two leaves room for a
+# reconnection overlapping the session it replaces, which is what the phone was
+# actually doing.
+CONFIG_KVS_MAX_CONCURRENT_STREAMS=2
 
 # Raised to match. Each session opens two UDP sockets (host and srflx), and
 # the signaling WebSocket and DNS want their own; the SDK's own note is that
