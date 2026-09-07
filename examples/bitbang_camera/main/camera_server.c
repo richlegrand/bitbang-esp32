@@ -55,11 +55,22 @@ static const char *TAG = "camera_server";
  * it abandons chunks, and a frame missing any chunk is discarded by the
  * receiver rather than held.
  *
- * 8 byte header, little-endian, matching the rest of the wire format:
- *   u32 frame id   monotonic, never reused, so no wraparound comparison
- *   u16 chunk index
- *   u16 chunk count */
-#define VIDEO_CHUNK_HEADER  8
+ * 16 byte header, little-endian, matching the rest of the wire format:
+ *
+ *    0  u32  frame id      monotonic, never reused, so no wraparound compare
+ *    4  u16  chunk index
+ *    6  u16  chunk count
+ *    8  u16  flags         bit 0 = keyframe, the rest reserved
+ *   10  u16  reserved      must be zero
+ *   12  u32  pts_ms        capture time, milliseconds since boot
+ *
+ * pts and the keyframe flag are here before anything needs them. Audio has to
+ * share a timebase with video to be synchronized, and H.264 cannot be decoded
+ * without knowing which frames are independent -- adding either later means a
+ * version negotiation across firmware, Python and the browser. See
+ * av-streaming-api.md. */
+#define VIDEO_CHUNK_HEADER  16
+#define VIDEO_FLAG_KEYFRAME 0x0001
 
 /* The message size has to be a multiple of the SCTP fragment point or the
  * tail of every message costs a whole packet for almost nothing.
@@ -80,6 +91,20 @@ static const char *TAG = "camera_server";
  * chunking work there in the first place. */
 #define SCTP_FRAG_POINT     1172
 #define VIDEO_CHUNK_BYTES   (3 * SCTP_FRAG_POINT)   /* 3516 */
+
+static inline void put_le16(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t) v;
+    p[1] = (uint8_t) (v >> 8);
+}
+
+static inline void put_le32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t) v;
+    p[1] = (uint8_t) (v >> 8);
+    p[2] = (uint8_t) (v >> 16);
+    p[3] = (uint8_t) (v >> 24);
+}
 #define VIDEO_CHUNK_PAYLOAD (VIDEO_CHUNK_BYTES - VIDEO_CHUNK_HEADER)
 
 /* Every viewer that has a video channel open, not just the most recent one.
@@ -471,6 +496,11 @@ static void video_task(void *arg)
              * copies from is in PSRAM already. */
             uint8_t *chunk = stage;
             size_t count = (fb->len + VIDEO_CHUNK_PAYLOAD - 1) / VIDEO_CHUNK_PAYLOAD;
+            /* The driver stamps this when the frame's first DMA buffer lands,
+             * so it is capture time rather than send time, and it is monotonic
+             * since boot -- which is the timebase audio would have to share. */
+            uint32_t pts_ms = (uint32_t) ((uint64_t) fb->timestamp.tv_sec * 1000u +
+                                          (uint64_t) fb->timestamp.tv_usec / 1000u);
             bool anyDelivered = false;
 
             if (count == 0) {
@@ -482,14 +512,14 @@ static void video_task(void *arg)
                 if (n > VIDEO_CHUNK_PAYLOAD) {
                     n = VIDEO_CHUNK_PAYLOAD;
                 }
-                chunk[0] = (uint8_t) (frame_id);
-                chunk[1] = (uint8_t) (frame_id >> 8);
-                chunk[2] = (uint8_t) (frame_id >> 16);
-                chunk[3] = (uint8_t) (frame_id >> 24);
-                chunk[4] = (uint8_t) (i);
-                chunk[5] = (uint8_t) (i >> 8);
-                chunk[6] = (uint8_t) (count);
-                chunk[7] = (uint8_t) (count >> 8);
+                put_le32(chunk + 0, frame_id);
+                put_le16(chunk + 4, (uint16_t) i);
+                put_le16(chunk + 6, (uint16_t) count);
+                /* Every MJPEG frame is independently decodable. H.264 will set
+                 * this only on an IDR. */
+                put_le16(chunk + 8, VIDEO_FLAG_KEYFRAME);
+                put_le16(chunk + 10, 0);
+                put_le32(chunk + 12, pts_ms);
                 memcpy(chunk + VIDEO_CHUNK_HEADER, fb->buf + off, n);
 
                 /* One staged chunk, sent to each viewer. Building it once and
