@@ -36,6 +36,7 @@ CONFIG_MBEDTLS_DYNAMIC_FREE_PEER_CERT=y
 
 CONFIG_BITBANG_SERVER="test.bitba.ng"
 
+# SPIFFS holds index.html and the images.
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 CONFIG_PARTITION_TABLE_FILENAME="partitions.csv"
@@ -76,11 +77,6 @@ CONFIG_LWIP_MAX_SOCKETS=24
 
 # The bridge dials the local server over loopback.
 CONFIG_LWIP_NETIF_LOOPBACK=y
-CONFIG_LWIP_MAX_SOCKETS=24
-
-# SPIFFS holds index.html and the images.
-CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
-CONFIG_PARTITION_TABLE_FILENAME="partitions.csv"
 
 # The camera wants PSRAM for frame buffers and the sensor clock on LEDC.
 CONFIG_CAMERA_TASK_STACK_SIZE=4096
@@ -105,13 +101,10 @@ CONFIG_BITBANG_HTTPD_DIRECT=y
 
 
 # -- Measured tuning; see ~/bitbang-docs/esp32-video-transport.md --
-
-# The chip we actually ship. 160 MHz with -Og was the inherited default and
-# describes a machine we do not run.
-CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
-CONFIG_COMPILER_OPTIMIZATION_PERF=y
-CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_DISABLE=y
-CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB=y
+#
+# The 240 MHz clock, -O2, disabled assertions and the 32 KB instruction cache
+# set above belong to this group too. They are left where they are so each
+# keeps the comment explaining it.
 
 # The ESP32-S3 has no hardware GCM, so mbedTLS drives the AES accelerator one
 # 16-byte block at a time. Coordinating each of those through an interrupt
