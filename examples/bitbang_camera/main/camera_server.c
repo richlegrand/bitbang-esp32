@@ -37,7 +37,17 @@ static const char *TAG = "camera_server";
  * two copies of every byte -- and leaves one frame per SCTP message, so the
  * message boundary is the frame boundary. It also renders on iOS, where
  * multipart/x-mixed-replace does not. */
-#define CAMERA_VIDEO_CHANNEL "video"
+/* <presentation>/<component>. The presentation is what a page binds to, so one
+ * element bound to "cam" would receive cam/video and cam/audio together; the
+ * component says which track it is. A video-only device simply has no
+ * cam/audio. */
+#define CAMERA_VIDEO_CHANNEL "cam/video"
+
+/* What the channel carries, reaching the browser as RTCDataChannel.protocol.
+ * The receiver has to choose a decoder before the first frame arrives, and
+ * neither sniffing the payload nor reading the label can tell it -- the label
+ * names the stream, not its type. */
+#define CAMERA_VIDEO_PROTOCOL "bitbang-stream/mjpeg"
 
 /* Frames go out in chunks rather than one message each.
  *
@@ -798,6 +808,7 @@ esp_err_t camera_server_declare_channels(void)
     video_init.ordered = false;
     video_init.max_packet_lifetime_ms = 0;
     video_init.max_retransmits = 0;
+    video_init.protocol = CAMERA_VIDEO_PROTOCOL;
     return (app_webrtc_declare_data_channel(CAMERA_VIDEO_CHANNEL, &video_init)
             == WEBRTC_STATUS_SUCCESS) ? ESP_OK : ESP_FAIL;
 }
