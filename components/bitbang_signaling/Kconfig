@@ -1,0 +1,17 @@
+menu "BitBang signaling"
+
+config BITBANG_SERVER
+    string "Signaling server host"
+    default "test.bitba.ng"
+    help
+        Host only, no scheme. The client connects to
+        wss://<host>/ws/device/<uid>.
+
+config BITBANG_PROTOCOL_VERSION
+    int "Protocol version to advertise"
+    default 3
+    help
+        Sent as "protocol" in the register message. A server whose minimum
+        is higher replies with error protocol_too_old.
+
+endmenu
