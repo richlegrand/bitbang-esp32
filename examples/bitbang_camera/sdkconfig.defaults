@@ -29,10 +29,11 @@ CONFIG_MBEDTLS_SSL_DTLS_SRTP=y
 CONFIG_MBEDTLS_SSL_ALPN=y
 CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
 CONFIG_MBEDTLS_ASYMMETRIC_CONTENT_LEN=y
-CONFIG_MBEDTLS_DYNAMIC_BUFFER=y
-CONFIG_MBEDTLS_DYNAMIC_FREE_CONFIG_DATA=y
-CONFIG_MBEDTLS_DYNAMIC_FREE_CA_CERT=y
-CONFIG_MBEDTLS_DYNAMIC_FREE_PEER_CERT=y
+
+# No dynamic mbedTLS buffers here, and there cannot be: MBEDTLS_DYNAMIC_BUFFER
+# is `depends on !MBEDTLS_SSL_PROTO_DTLS`, and WebRTC needs DTLS. Four settings
+# used to sit here asking for it; Kconfig dropped all four silently and they
+# never reached the generated sdkconfig. Removed rather than left as folklore.
 
 CONFIG_BITBANG_SERVER="test.bitba.ng"
 
