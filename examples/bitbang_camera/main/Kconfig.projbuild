@@ -42,3 +42,79 @@ config BITBANG_HTTPD_DIRECT
         needs if it calls send() or recv() on httpd_req_to_sockfd().
 
 endmenu
+
+menu "BitBang camera"
+
+choice BITBANG_CAMERA_MODEL
+    prompt "Camera board"
+    default BITBANG_CAMERA_MODEL_ESP32S3_EYE
+    help
+      Which board's camera pin map to build with. Only boards that have
+      actually been run are listed; anything else uses Custom.
+
+config BITBANG_CAMERA_MODEL_ESP32S3_EYE
+    bool "ESP32-S3-EYE"
+config BITBANG_CAMERA_MODEL_AI_THINKER
+    bool "AI-Thinker ESP32-CAM"
+config BITBANG_CAMERA_MODEL_XIAO_ESP32S3
+    bool "Seeed XIAO ESP32S3 Sense"
+config BITBANG_CAMERA_MODEL_WROVER_KIT
+    bool "ESP-WROVER-KIT"
+config BITBANG_CAMERA_MODEL_CUSTOM
+    bool "Custom (enter pins below)"
+endchoice
+
+menu "Custom camera pins"
+    visible if BITBANG_CAMERA_MODEL_CUSTOM
+
+config BITBANG_CAMERA_PIN_PWDN
+    int "PWDN"
+    default -1
+config BITBANG_CAMERA_PIN_RESET
+    int "RESET"
+    default -1
+config BITBANG_CAMERA_PIN_XCLK
+    int "XCLK"
+    default 15
+config BITBANG_CAMERA_PIN_SIOD
+    int "SIOD (SCCB data)"
+    default 4
+config BITBANG_CAMERA_PIN_SIOC
+    int "SIOC (SCCB clock)"
+    default 5
+config BITBANG_CAMERA_PIN_D0
+    int "D0"
+    default 11
+config BITBANG_CAMERA_PIN_D1
+    int "D1"
+    default 9
+config BITBANG_CAMERA_PIN_D2
+    int "D2"
+    default 8
+config BITBANG_CAMERA_PIN_D3
+    int "D3"
+    default 10
+config BITBANG_CAMERA_PIN_D4
+    int "D4"
+    default 12
+config BITBANG_CAMERA_PIN_D5
+    int "D5"
+    default 18
+config BITBANG_CAMERA_PIN_D6
+    int "D6"
+    default 17
+config BITBANG_CAMERA_PIN_D7
+    int "D7"
+    default 16
+config BITBANG_CAMERA_PIN_VSYNC
+    int "VSYNC"
+    default 6
+config BITBANG_CAMERA_PIN_HREF
+    int "HREF"
+    default 7
+config BITBANG_CAMERA_PIN_PCLK
+    int "PCLK"
+    default 13
+endmenu
+
+endmenu

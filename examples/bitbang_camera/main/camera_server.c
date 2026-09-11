@@ -30,6 +30,7 @@
 #include "esp_http_server.h"
 #include "esp_timer.h"
 #include "camera_server.h"
+#include "board_config.h"
 
 static const char *TAG = "camera_server";
 
@@ -266,23 +267,6 @@ static void viewer_drop(void *dc)
 
 httpd_handle_t camera_server_handle;
 
-/* ESP32-S3-EYE. Taken from esp-who's app_peripherals.h. */
-#define PIN_PWDN    -1
-#define PIN_RESET   -1
-#define PIN_XCLK    15
-#define PIN_SIOD     4
-#define PIN_SIOC     5
-#define PIN_D7      16
-#define PIN_D6      17
-#define PIN_D5      18
-#define PIN_D4      12
-#define PIN_D3      10
-#define PIN_D2       8
-#define PIN_D1       9
-#define PIN_D0      11
-#define PIN_VSYNC    6
-#define PIN_HREF     7
-#define PIN_PCLK    13
 
 /* Frames per reported window.
  *
@@ -419,16 +403,17 @@ static const char INDEX_HTML[] =
        stream: multipart/x-mixed-replace does not render in WebKit, so every
        browser on iOS would show the page and no video. bootstrap.js forwards
        them here on a BroadcastChannel; this page owns the canvas. */
-    "const c=document.getElementById('v'),x=c.getContext('2d'),s=document.getElementById('s');"
-    "let n=0,t=performance.now();"
+    "const c=document.getElementById('v'),x=c.getContext('2d');"
+    "let s=document.getElementById('s');"
     "new BroadcastChannel('bitbang-video').onmessage=async e=>{"
     "if(e.data.type!=='frame')return;"
     "try{"
     "const b=await createImageBitmap(new Blob([e.data.data],{type:'image/jpeg'}));"
     "if(c.width!==b.width||c.height!==b.height){c.width=b.width;c.height=b.height;}"
     "x.drawImage(b,0,0);b.close();"
-    "n++;const d=performance.now()-t;"
-    "if(d>1000){s.textContent=(n*1000/d).toFixed(1)+' fps  '+c.width+'x'+c.height;n=0;t=performance.now();}"
+    /* The placeholder goes away with the first frame; there is no readout
+       after that, just the picture. */
+    "if(s){s.remove();s=null}"
     "}catch(err){/* a truncated frame is a dropped frame, not an error */}"
     "};"
     "</script>";
@@ -921,11 +906,11 @@ static esp_err_t sock_nodelay(httpd_handle_t hd, int sockfd)
 static esp_err_t camera_init(void)
 {
     camera_config_t cfg = {
-        .pin_pwdn = PIN_PWDN, .pin_reset = PIN_RESET, .pin_xclk = PIN_XCLK,
-        .pin_sccb_sda = PIN_SIOD, .pin_sccb_scl = PIN_SIOC,
-        .pin_d7 = PIN_D7, .pin_d6 = PIN_D6, .pin_d5 = PIN_D5, .pin_d4 = PIN_D4,
-        .pin_d3 = PIN_D3, .pin_d2 = PIN_D2, .pin_d1 = PIN_D1, .pin_d0 = PIN_D0,
-        .pin_vsync = PIN_VSYNC, .pin_href = PIN_HREF, .pin_pclk = PIN_PCLK,
+        .pin_pwdn = PWDN_GPIO_NUM, .pin_reset = RESET_GPIO_NUM, .pin_xclk = XCLK_GPIO_NUM,
+        .pin_sccb_sda = SIOD_GPIO_NUM, .pin_sccb_scl = SIOC_GPIO_NUM,
+        .pin_d7 = Y9_GPIO_NUM, .pin_d6 = Y8_GPIO_NUM, .pin_d5 = Y7_GPIO_NUM, .pin_d4 = Y6_GPIO_NUM,
+        .pin_d3 = Y5_GPIO_NUM, .pin_d2 = Y4_GPIO_NUM, .pin_d1 = Y3_GPIO_NUM, .pin_d0 = Y2_GPIO_NUM,
+        .pin_vsync = VSYNC_GPIO_NUM, .pin_href = HREF_GPIO_NUM, .pin_pclk = PCLK_GPIO_NUM,
 
         .xclk_freq_hz = 20000000,
         .ledc_timer = LEDC_TIMER_0,
