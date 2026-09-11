@@ -90,9 +90,10 @@ static const char *TAG = "camera_server";
  * tail of every message costs a whole packet for almost nothing.
  *
  * usrsctp fragments at smallest_mtu minus the SCTP common header (12) and the
- * DATA chunk header (16). SCTP_MTU is 1360 in the fork, and I-DATA is not
- * negotiated -- usrsctp sets idata_supported = 0 at endpoint creation and
- * nothing here turns it on -- so the payload per packet is 1172.
+ * DATA chunk header (16). SCTP_MTU is 1200 in the fork -- it was 1360 when this
+ * was written and was lowered for relay safety -- and I-DATA is not negotiated,
+ * since usrsctp sets idata_supported = 0 at endpoint creation and nothing here
+ * turns it on. So the payload per packet is 1172.
  *
  * At 4096 that is three full fragments and a fourth carrying 100 bytes, and a
  * 17 KB frame went out as 17 packets holding 1024 payload bytes each against a
@@ -103,6 +104,24 @@ static const char *TAG = "camera_server";
  * At 3996 all three fragments are full and the same frame is 13 packets. The
  * size class is unchanged, so the cellular case keeps the property that made
  * chunking work there in the first place. */
+/* Three, and eight was measured and rejected.
+ *
+ * Every message is one usrsctp_sendv, and usrsctp calls conn_output -- DTLS
+ * encryption plus the socket write -- with the association lock held. Eight
+ * fragments per message cuts the call count from 9.1 per frame to 3.4, which
+ * does raise throughput: 254 to 289 KB/s.
+ *
+ * It buys that with latency, because the lock contention does not go away, it
+ * changes sides. Holding the lock through eight encryptions is about 16 ms per
+ * acquisition, so the sender stops blocking the receiver and starts being
+ * blocked by it -- receive-side waits fell 456 to 88 ms/s while send-side waits
+ * rose 57 to 642, a net 42% more contention. srtt went from 20-45 ms to
+ * 114-120 ms, the worst single wait from 64 ms to 143 ms, and messages began
+ * being abandoned. Inflated srtt grows cwnd, each SACK then acknowledges more
+ * and costs more to process, and inbound per-packet cost nearly doubled.
+ *
+ * For live video that is the wrong trade. Three stays. See the contention
+ * section of esp32-video-transport.md. */
 #define SCTP_FRAG_POINT     1172
 #define VIDEO_CHUNK_BYTES   (3 * SCTP_FRAG_POINT)   /* 3516 */
 
