@@ -16,6 +16,16 @@
  * /status    every sensor field, as JSON
  */
 
+/* This file never includes Arduino.h, so nothing derives LOG_LOCAL_LEVEL from
+ * the Tools > Core Debug Level menu for it, and it falls back to the level the
+ * libraries were built at -- error. The menu only defines CORE_DEBUG_LEVEL;
+ * turning that into something esp_log.h reads is left to each file. Without
+ * this, raising the menu in the IDE silences this file anyway, which reads as
+ * the setting not working. Must precede esp_log.h. */
+#if defined(CORE_DEBUG_LEVEL) && !defined(LOG_LOCAL_LEVEL)
+#define LOG_LOCAL_LEVEL CORE_DEBUG_LEVEL
+#endif
+
 #include <string.h>
 #include <errno.h>
 #include "freertos/FreeRTOS.h"
