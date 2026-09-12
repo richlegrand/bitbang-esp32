@@ -361,6 +361,7 @@ static const char INDEX_HTML[] =
     "</style>"
     "<div id=side></div>"
     "<div id=main><canvas id=v width=640 height=480></canvas>"
+    "<img id=m style=display:none>"
     "<div id=s>waiting for frames</div></div>"
     "<script>"
     /* var|kind|args -- kind r=range, c=checkbox, s=select. Grouped the way the
@@ -434,6 +435,20 @@ static const char INDEX_HTML[] =
        them here on a BroadcastChannel; this page owns the canvas. */
     "const c=document.getElementById('v'),x=c.getContext('2d');"
     "let s=document.getElementById('s');"
+    /* Reached through bitbang the page is inside bootstrap's iframe; reached
+       directly on the LAN it is top-level. That is synchronous and needs no
+       timeout. __bitbang would be the obvious flag, but bootstrap assigns it
+       on iframe load, after this script has already run.
+       Without a data channel there is no canvas to feed, so fall back to
+       /stream. Multipart does not render in WebKit, which is why the canvas
+       exists at all -- but that only matters for the remote case, which is
+       the one that has the data channel. */
+    "if(window.self===window.top){"
+    "const m=document.getElementById('m');"
+    "c.style.display='none';m.style.display='';m.src='/stream';"
+    "m.onload=()=>{if(s){s.remove();s=null}};"
+    "}else{"
+    
     "new BroadcastChannel('bitbang-video').onmessage=async e=>{"
     "if(e.data.type!=='frame')return;"
     "try{"
@@ -445,6 +460,7 @@ static const char INDEX_HTML[] =
     "if(s){s.remove();s=null}"
     "}catch(err){/* a truncated frame is a dropped frame, not an error */}"
     "};"
+    "}"
     "</script>";
 
 static esp_err_t index_handler(httpd_req_t *req)
