@@ -1,0 +1,195 @@
+#!/usr/bin/env bash
+#
+# Build, flash and monitor a BitBang Arduino sketch.
+#
+# The point of this script is that the build path is derived, never typed. An
+# upload against a stale --input-dir succeeds and reports every image
+# "verified", because the bytes on the chip already match the ones on disk --
+# it looks like a good flash of the wrong firmware.
+#
+#   bb build   [sketch]   compile
+#   bb flash   [sketch]   compile, then upload
+#   bb run     [sketch]   compile, upload, monitor        (default)
+#   bb monitor [sketch]   monitor only
+#   bb reset              hard reset the board
+#   bb ide-sync           refresh the Arduino IDE snap's copy of the platform
+#
+# sketch defaults to the CameraStream example, and may be a name, a directory,
+# or a .ino path. Override PORT, FQBN, BB_LOG or BB_BUILD_ROOT in the
+# environment.
+#
+# DEBUG=none|error|warn|info|debug|verbose raises logging for code compiled
+# with the sketch. It cannot reach the precompiled libraries -- see below.
+
+set -euo pipefail
+
+# The workspace holding bitbang-esp32, bitbang-arduino, esp-idf and the rest,
+# derived from where this script lives rather than hardcoded. Resolves through
+# the symlink in the workspace root, so both spellings work.
+WS="${BB_WORKSPACE:-$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)}"
+
+ARDUINO_CLI="${ARDUINO_CLI:-$HOME/.local/bin/arduino-cli}"
+EXAMPLES="$WS/bitbang-arduino/libraries/BitBang/examples"
+PORT="${PORT:-/dev/ttyACM0}"
+BAUD="${BAUD:-115200}"
+BB_LOG="${BB_LOG:-$WS/output.txt}"
+
+# One place. Changing a menu option here rebuilds, rather than silently
+# flashing an image built under the old one.
+FQBN="${FQBN:-bitbang:esp32:esp32s3:FlashSize=8M,PSRAM=opi,PartitionScheme=huge_app,CPUFreq=240,FlashMode=qio,USBMode=hwcdc,CDCOnBoot=cdc}"
+
+# DEBUG raises logging for everything compiled alongside the sketch. It does
+# nothing for app_webrtc, bitbang_signaling, the KVS stack or anything else in
+# tools/esp32-arduino-libs: those shipped with CONFIG_LOG_MAXIMUM_LEVEL=1, so
+# every call above ESP_LOGE was discarded when they were built and the format
+# strings are not in the archives to recover. Raising those means rebuilding
+# the libraries:
+#
+#   cd $BB_WORKSPACE/esp32-arduino-lib-builder && ./build.sh -D info -t esp32s3
+#
+# Setting the Tools menu alone is not enough for a sketch either. The core
+# remaps ESP_LOGx onto its own log_x family, and pins the runtime level to
+# ESP_LOG_ERROR in initArduino() without consulting that menu. So: raise
+# LOG_LOCAL_LEVEL for the .c files that never see Arduino.h, and set the
+# DebugLevel option for the log_x macros the core's own sources use.
+declare -A DEBUG_LEVELS=([none]=0 [error]=1 [warn]=2 [info]=3 [debug]=4 [verbose]=5)
+BUILD_FLAGS=()
+if [[ -n "${DEBUG:-}" ]]; then
+    lvl="${DEBUG_LEVELS[$DEBUG]:-}"
+    [[ -n "$lvl" ]] || { echo "bb: DEBUG must be one of ${!DEBUG_LEVELS[*]}" >&2; exit 1; }
+    FQBN="$FQBN,DebugLevel=$DEBUG"
+    for f in compiler.c.extra_flags compiler.cpp.extra_flags; do
+        BUILD_FLAGS+=(--build-property "$f=-DLOG_LOCAL_LEVEL=$lvl")
+    done
+fi
+
+die() { echo "bb: $*" >&2; exit 1; }
+
+resolve_sketch() {
+    local s="${1:-CameraStream}"
+    [[ "$s" == *.ino ]] && s="$(dirname "$s")"
+    [[ -d "$s" ]] || s="$EXAMPLES/$s"
+    [[ -d "$s" ]] || die "no such sketch: ${1:-CameraStream}"
+    realpath "$s"
+}
+
+# Under ~/.cache, not /tmp, so a reboot does not force a full rebuild.
+# Keyed on the FQBN as well as the sketch, so switching board options does not
+# reuse objects compiled for the other one.
+build_path() {
+    printf '%s/bb-build/%s-%s' "${BB_BUILD_ROOT:-$HOME/.cache}" "$(basename "$1")" \
+        "$(printf '%s' "$FQBN" | cksum | cut -d' ' -f1)"
+}
+
+wait_port() {
+    # The board's USB CDC is the chip itself, so the port disappears on reset
+    # and comes back a moment later under the same name.
+    for _ in $(seq 100); do
+        [[ -e "$PORT" ]] && { sleep 0.3; return 0; }
+        sleep 0.1
+    done
+    die "$PORT never came back -- is the board plugged in?"
+}
+
+do_build() {
+    local sketch bp
+    sketch="$(resolve_sketch "${1:-}")"; bp="$(build_path "$sketch")"
+    mkdir -p "$bp"
+    echo "bb: building $(basename "$sketch") -> $bp"
+    "$ARDUINO_CLI" compile --fqbn "$FQBN" --build-path "$bp" \
+        ${BUILD_FLAGS[@]+"${BUILD_FLAGS[@]}"} "$sketch"
+}
+
+do_flash() {
+    local sketch bp
+    sketch="$(resolve_sketch "${1:-}")"; bp="$(build_path "$sketch")"
+    do_build "${1:-}"
+    wait_port
+    echo "bb: uploading to $PORT"
+    "$ARDUINO_CLI" upload --fqbn "$FQBN" -p "$PORT" --input-dir "$bp" "$sketch"
+}
+
+do_monitor() {
+    wait_port
+    echo "bb: monitoring $PORT at $BAUD, logging to $BB_LOG -- ctrl-c to stop"
+    # Unbuffered through tee, or the log trails the screen by a block and a
+    # ctrl-c loses whatever had not filled it.
+    stdbuf -oL -eL "$ARDUINO_CLI" monitor -p "$PORT" -c "baudrate=$BAUD" --quiet \
+        | stdbuf -oL tee "$BB_LOG"
+}
+
+# The snap IDE cannot execute anything outside its own home, and the platform's
+# tools/ are symlinks into ~/.arduino15 -- which it may not even read. So it
+# gets sources as symlinks (edits stay live) and tools/ as a dereferenced
+# hardlink tree, which costs no disk but is a snapshot: rerun this after
+# rebuilding esp32-arduino-libs.
+do_ide_sync() {
+    local src=$WS/bitbang-arduino
+    local d=$HOME/snap/arduino/current/Arduino/hardware/bitbang/esp32
+    [[ -d "$HOME/snap/arduino/current" ]] || die "the arduino snap is not installed"
+    rm -rf "$d"; mkdir -p "$d"
+    for e in boards.txt platform.txt programmers.txt package.json cores libraries variants package docs; do
+        ln -s "$src/$e" "$d/$e"
+    done
+    cp -rlL --preserve=mode,timestamps "$src/tools" "$d/tools"
+
+    # The snap is core18: python3 is 3.6.9, and flasher.py opens with
+    # "from __future__ import annotations", which is 3.7+. There is no newer
+    # python inside the sandbox, so upload dies before esptool is ever reached.
+    # All flasher.py adds is diff-based fast reflash -- the part that reports
+    # every image "verified" and writes nothing. Dropping it costs upload speed
+    # and nothing else. rm first: that path is a hardlink to the repo's copy.
+    rm -f "$d/tools/flasher.py"
+    cat > "$d/tools/flasher.py" <<'SHIM'
+#!/usr/bin/env python3
+"""Stand-in for flasher.py, for pythons older than 3.7.
+
+Same command line, without the fast-reflash path: strip the two arguments
+esptool does not take and hand it everything else. Written by "bb ide-sync";
+edit that, not this.
+"""
+import subprocess
+import sys
+
+argv = sys.argv[1:]
+esptool = "esptool"
+rest = []
+i = 0
+while i < len(argv):
+    if argv[i] == "--esptool" and i + 1 < len(argv):
+        esptool = argv[i + 1]
+        i += 2
+    elif argv[i] == "--build-dir" and i + 1 < len(argv):
+        i += 2
+    elif argv[i] == "--no-fast-flash":
+        i += 1
+    else:
+        rest.append(argv[i])
+        i += 1
+
+sys.exit(subprocess.call([esptool] + rest))
+SHIM
+    chmod +x "$d/tools/flasher.py"
+    echo "bb: synced $d"
+}
+
+do_reset() {
+    local esptool
+    esptool="$(ls -d "$HOME"/.arduino15/packages/esp32/tools/esptool_py/*/esptool 2>/dev/null | tail -1)" \
+        || die "esptool not found under ~/.arduino15"
+    wait_port
+    "$esptool" --chip esp32s3 -p "$PORT" --after hard-reset chip-id >/dev/null
+    echo "bb: reset"
+}
+
+cmd="${1:-run}"; shift || true
+case "$cmd" in
+    build)   do_build "${1:-}" ;;
+    flash)   do_flash "${1:-}" ;;
+    monitor) do_monitor ;;
+    reset)   do_reset ;;
+    ide-sync) do_ide_sync ;;
+    run)     do_flash "${1:-}"; do_monitor ;;
+    -h|--help|help) sed -n "3,17p" "$0" | sed 's/^# \?//' ;;
+    *)       die "unknown command: $cmd (try: build flash run monitor reset ide-sync)" ;;
+esac

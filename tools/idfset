@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+#
+# Flip sdkconfig options on the bitbang_camera example and rebuild.
+#
+#   idfset CONFIG_LWIP_TCPIP_CORE_LOCKING=n
+#   idfset CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y CONFIG_FREERTOS_HZ=100
+#   idfset --show
+#
+# sdkconfig, not sdkconfig.defaults: these are experiments. Nothing here
+# survives a fullclean, which is the point until a number is worth keeping.
+# Use n for "is not set". Pass -n to edit without building.
+
+set -euo pipefail
+
+# The workspace holding bitbang-esp32, bitbang-arduino, esp-idf and the rest,
+# derived from where this script lives rather than hardcoded. Resolves through
+# the symlink in the workspace root, so both spellings work.
+WS="${BB_WORKSPACE:-$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)}"
+
+EX="${EX:-$(dirname "$(readlink -f "$0")")/../examples/bitbang_camera}"
+IDF="${IDF:-$WS/esp-idf-v5.5.5}"
+WATCH="CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP CONFIG_LWIP_TCPIP_CORE_LOCKING \
+       CONFIG_LWIP_TCPIP_CORE_LOCKING_INPUT CONFIG_FREERTOS_HZ \
+       CONFIG_ESP32S3_DATA_CACHE_SIZE CONFIG_ESP32S3_INSTRUCTION_CACHE_SIZE \
+       CONFIG_LWIP_UDP_RECVMBOX_SIZE CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL"
+
+show() {
+    echo "current:"
+    for k in $WATCH; do
+        printf '  %-44s %s\n' "$k" \
+            "$(grep -E "^($k=|# $k is not set)" "$EX/sdkconfig" | sed "s/^$k=//; s/^# .* is not set/n/" || echo '?')"
+    done
+}
+
+cd "$EX"
+build=1
+args=()
+for a in "$@"; do
+    case "$a" in
+        --show) show; exit 0 ;;
+        -n)     build=0 ;;
+        *=*)    args+=("$a") ;;
+        *)      echo "idfset: expected KEY=value, got '$a'" >&2; exit 1 ;;
+    esac
+done
+[[ ${#args[@]} -gt 0 ]] || { show; exit 0; }
+
+# Keep one backup per run so a good configuration can be recovered by hand.
+# Outside the repo: a stray file in the example directory shows up as untracked
+# in every status, and eventually gets committed by accident.
+bak="$HOME/.cache/bb-sdkconfig"
+mkdir -p "$bak"
+cp sdkconfig "$bak/sdkconfig.bak"
+
+for a in "${args[@]}"; do
+    k="${a%%=*}"; v="${a#*=}"
+    grep -qE "^($k=|# $k is not set)" sdkconfig \
+        || { echo "idfset: $k is not in sdkconfig" >&2; exit 1; }
+    if [[ "$v" == "n" ]]; then
+        sed -i -E "s|^($k=.*\|# $k is not set)$|# $k is not set|" sdkconfig
+    else
+        sed -i -E "s|^($k=.*\|# $k is not set)$|$k=$v|" sdkconfig
+    fi
+    echo "idfset: $k -> $v"
+done
+
+source "$IDF/export.sh" >/dev/null 2>&1
+# reconfigure first: kconfig settles dependent symbols, and prints if one of
+# these is not selectable in the current configuration.
+idf.py reconfigure >/dev/null
+show
+[[ $build -eq 1 ]] || exit 0
+idf.py build 2>&1 | grep -E "binary size|Project build complete|rror" || true
