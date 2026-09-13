@@ -118,6 +118,7 @@ struct httpd_data;
 extern esp_err_t httpd_sess_new(struct httpd_data *hd, int newfd);
 
 static void inject_work(void *arg);
+static void finish(direct_t *d);
 
 static direct_t *by_fd(int fd)
 {
@@ -230,6 +231,21 @@ static void emit_head(direct_t *d)
     ESP_LOGI(TAG, "stream %u: status %d, %s", (unsigned) d->stream, status,
              d->chunked ? "chunked" : (d->body_left >= 0 ? "content-length" : "to-eof"));
     d->state = d->chunked ? R_CHUNK_LEN : R_BODY;
+
+    /* A Content-Length: 0 response is complete right here -- no body write
+     * follows, so the body_left == 0 test in R_BODY never runs and nothing
+     * else would ever finish this stream.
+     *
+     * Leaving it open does not just delay the FIN. httpd goes back to parse
+     * another request on the connection, recv_fn reports a timeout because
+     * the request is spent, and httpd manufactures a 408 for a client that
+     * asked for nothing -- announcing it with a setsockopt on a descriptor
+     * that is an eventfd rather than a socket. Responses with a body avoid
+     * all of that only because writing the body finishes the stream. */
+    if (d->state == R_BODY && d->body_left == 0) {
+        d->state = R_DONE;
+        finish(d);
+    }
 }
 
 /* Buffer body bytes; send when full. */
