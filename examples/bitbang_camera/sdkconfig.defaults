@@ -97,6 +97,22 @@ CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_DISABLE=y
 # and it does not fit in 16.
 CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB=y
 
+# 64KB of data cache instead of 32. Worth about 5% -- 281 KB/s to 295. The
+# frame buffers are in PSRAM (fb_count 4, CAMERA_FB_IN_PSRAM) and so are the
+# mbedTLS buffers (MBEDTLS_EXTERNAL_MEM_ALLOC), so the hot data set is behind
+# this cache. Not the wifi and lwIP buffers: moving those out of PSRAM with
+# SPIRAM_TRY_ALLOCATE_WIFI_LWIP=n changed nothing, which is how we know.
+#
+# It costs 32KB of internal RAM, carved off the top of internal SRAM.
+CONFIG_ESP32S3_DATA_CACHE_64KB=y
+
+# A 1 ms tick rather than 10. Worth about 2% -- 276 KB/s to 281. Every timed
+# wait in the path resolves ten times finer: usrsctp's retransmit and SACK
+# timers, the sender blocking on the transport, fb_get. It is also what
+# arduino-esp32 ships, and chasing why that build was faster is what turned
+# this up.
+CONFIG_FREERTOS_HZ=1000
+
 # Flip to y for direct injection, n to go through 127.0.0.1.
 CONFIG_BITBANG_HTTPD_DIRECT=y
 
