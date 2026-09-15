@@ -34,6 +34,9 @@
 #include "bitbang_protocol.h"
 #include "bitbang_identity.h"
 #include "bitbang_httpd.h"
+#include "bitbang_config.h"
+
+esp_err_t config_demo_register(void);
 #include "camera_server.h"
 #include "app_webrtc.h"
 #include "kvs_peer_connection.h"
@@ -211,6 +214,11 @@ void app_main(void)
 #if !CONFIG_BITBANG_KVS_DEBUG_LOG
     esp_log_level_set("kvs_webrtc", ESP_LOG_WARN);
 #endif
+
+    /* Before the bridge starts, so a request arriving immediately after has
+       something to describe. */
+    ESP_ERROR_CHECK(bitbang_config_register_builtins());
+    ESP_ERROR_CHECK(config_demo_register());   /* config_demo.c */
 
     ESP_ERROR_CHECK(bitbang_httpd_bridge_start(&(bitbang_httpd_config_t){
 #if CONFIG_BITBANG_HTTPD_DIRECT

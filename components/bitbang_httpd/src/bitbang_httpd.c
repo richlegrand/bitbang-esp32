@@ -20,6 +20,7 @@
 #include "bitbang_httpd.h"
 #include "bitbang_verify.h"
 #include "bitbang_httpd_direct.h"
+#include "bitbang_config.h"
 
 static const char *TAG = "bitbang_httpd";
 
@@ -304,9 +305,80 @@ static int write_request_body(esp_http_client_handle_t c, stream_t *s)
     }
 }
 
+/* Everything under /__bitbang/ is ours; every other path belongs to the
+ * application and goes through untouched.
+ *
+ * The check is here rather than in either bridge mode because both converge
+ * on do_request -- loopback dials the sketch's server below, direct injection
+ * hands httpd a session, and neither should ever see a reserved path. A
+ * sketch that registers /__bitbang/config would otherwise shadow this, and
+ * the failure would look like the device not supporting config at all.
+ *
+ * Returns true when it answered. */
+static bool serve_reserved(stream_t *s)
+{
+    const char *path = s->path ? s->path : "/";
+    if (strncmp(path, "/__bitbang/", 11) != 0) {
+        return false;
+    }
+
+    /* Split the query off before matching: /__bitbang/config?g=Console is the
+     * config path with a query, not an unknown path. */
+    const char *q = strchr(path, '?');
+    size_t plen = q ? (size_t)(q - path) : strlen(path);
+
+    if (plen != strlen(BITBANG_CONFIG_PATH) ||
+        strncmp(path, BITBANG_CONFIG_PATH, plen) != 0) {
+        send_error(s, 404, "bitbang: no such reserved path\n");
+        return true;
+    }
+
+    uint8_t *body = NULL;
+    size_t body_len = 0;
+    if (s->body_q != NULL) {
+        body = collect_body(s, &body_len);
+        if (body == NULL && body_len != 0) {
+            send_error(s, 400, "bitbang: could not read the request body\n");
+            return true;
+        }
+    }
+
+    int status = 500;
+    char *out = bitbang_config_handle(s->method, q ? q + 1 : NULL,
+                                      (const char *) body, body_len, &status);
+    free(body);
+
+    if (out == NULL) {
+        send_error(s, status, "bitbang: out of memory\n");
+        return true;
+    }
+    cJSON *h = cJSON_CreateObject();
+    if (h != NULL) {
+        cJSON_AddStringToObject(h, "Content-Type", "application/json");
+    }
+    if (send_response_syn(s, status, h) == 0) {
+        bitbang_swsp_send_frame(s->peer_id, s->dc, s->stream,
+                                SWSP_FLAG_DAT, out, strlen(out));
+        bitbang_swsp_send_frame(s->peer_id, s->dc, s->stream,
+                                SWSP_FLAG_FIN, "", 0);
+    }
+    ESP_LOGI(TAG, "stream %u: %s %s -> %d, %u bytes",
+             (unsigned) s->stream, s->method, path, status,
+             (unsigned) strlen(out));
+    free(out);
+    return true;
+}
+
 static void do_request(stream_t *s)
 {
     char url[512];
+
+    if (serve_reserved(s)) {
+        xSemaphoreTake(g.lock, portMAX_DELAY);
+        stream_free(s);
+        xSemaphoreGive(g.lock);
+        return;
+    }
 
     /* DIRECT hands the request to httpd with no socket in between. The body
      * is always collected first there, since the request has to be complete
