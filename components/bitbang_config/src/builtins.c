@@ -19,7 +19,17 @@
 static const char *const LOG_LEVELS[] = {
     "none", "error", "warn", "info", "debug", "verbose", NULL
 };
-static const char *s_log_level = "error";
+/* The level the device actually boots at, not a guess.
+ *
+ * This said "error" while CONFIG_LOG_DEFAULT_LEVEL is info on this build, so
+ * the page reported a level the device was not at -- and a declaration whose
+ * value is wrong is worse than one that is missing, because nothing looks
+ * broken. The indices line up with esp_log_level_t by construction. */
+#define LOG_DEFAULT_NAME \
+    (CONFIG_LOG_DEFAULT_LEVEL < (int)(sizeof(LOG_LEVELS)/sizeof(LOG_LEVELS[0])) - 1 \
+        ? LOG_LEVELS[CONFIG_LOG_DEFAULT_LEVEL] : "error")
+
+static const char *s_log_level = LOG_DEFAULT_NAME;
 
 static const char *log_level_get(void) { return s_log_level; }
 

@@ -695,6 +695,15 @@ static void video_task(void *arg)
         }
         xSemaphoreGive(s_viewers_lock);
 
+        /* Nobody was watching until now, so start the window here. The
+           elapsed time is wall clock and the frame count is deliveries, so a
+           stretch with no subscriber is otherwise averaged in as if it were
+           slow -- the first report after a boot read 4.2 fps over 48 s when
+           30 of those seconds had no viewer at all. */
+        if (nsending > 0 && win_frames == 0) {
+            win_t0 = esp_timer_get_time();
+        }
+
         if (nsending > 0) {
             /* Header and payload have to reach the send call as one buffer,
              * so the chunk is staged. It lives on this task's stack, which is
