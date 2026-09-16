@@ -86,6 +86,19 @@ typedef struct bitbang_config_setting {
 esp_err_t bitbang_config_register(const bitbang_config_setting_t *settings,
                                   size_t count);
 
+/* Hold a tag at or below `ceiling`, and keep it there when the log level
+ * setting later raises everything.
+ *
+ * esp_log_level_set("*", ...) overwrites every per-tag level, so a component
+ * deliberately quietened at boot comes roaring back the first time someone
+ * picks a higher level on the config page. That is not only noise: kvs_webrtc
+ * logs two lines per data-channel message, which was measured at a 14.2 ms
+ * average frame gap on a 115200 console -- most of the time a 40 KB image took
+ * to send.
+ *
+ * Applied immediately, and re-applied after every later change. */
+esp_err_t bitbang_config_log_pin(const char *tag, int ceiling);
+
 /* BitBang's own: log level, identity, signaling server. Call once at init. */
 esp_err_t bitbang_config_register_builtins(void);
 

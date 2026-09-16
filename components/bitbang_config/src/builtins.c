@@ -23,6 +23,41 @@ static const char *s_log_level = "error";
 
 static const char *log_level_get(void) { return s_log_level; }
 
+/* Tags held below the global level. Small and fixed: a device has a handful of
+ * components worth silencing, and a growable list would outlive its usefulness
+ * the moment someone pinned a tag from a task. */
+#define MAX_PINS 8
+static struct { const char *tag; int ceiling; } s_pins[MAX_PINS];
+static size_t s_pin_count;
+
+static void apply_pins(esp_log_level_t global)
+{
+    for (size_t i = 0; i < s_pin_count; i++) {
+        int lvl = (int) global;
+        if (lvl > s_pins[i].ceiling) {
+            lvl = s_pins[i].ceiling;
+        }
+        esp_log_level_set(s_pins[i].tag, (esp_log_level_t) lvl);
+    }
+}
+
+esp_err_t bitbang_config_log_pin(const char *tag, int ceiling)
+{
+    if (tag == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (s_pin_count >= MAX_PINS) {
+        return ESP_ERR_NO_MEM;
+    }
+    /* The tag is kept by reference: these are string literals in practice,
+     * and copying would put a second authority on the heap for no gain. */
+    s_pins[s_pin_count].tag = tag;
+    s_pins[s_pin_count].ceiling = ceiling;
+    s_pin_count++;
+    esp_log_level_set(tag, (esp_log_level_t) ceiling);
+    return ESP_OK;
+}
+
 static esp_err_t log_level_set(const char *v, char *err, size_t errlen)
 {
     (void) err; (void) errlen;
@@ -35,6 +70,8 @@ static esp_err_t log_level_set(const char *v, char *err, size_t errlen)
         }
     }
     esp_log_level_set("*", lvl);
+    /* After the wildcard, never before: "*" overwrites every per-tag level. */
+    apply_pins(lvl);
     return ESP_OK;
 }
 

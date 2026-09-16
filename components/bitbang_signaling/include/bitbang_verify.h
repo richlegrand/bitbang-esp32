@@ -17,6 +17,19 @@ void bitbang_verify_reset(void);
  * protocol.SWSPVersion on the Go side. */
 #define BITBANG_SWSP_VERSION 4
 
+/* Control messages on stream 0 that the core does not itself handle.
+ *
+ * Stream 0 is reliable and ordered, which is why control lives here and not on
+ * a media channel: a stream channel is maxRetransmits 0, so a subscribe sent
+ * there can vanish with nothing to notice. Same split as RTP and RTCP.
+ *
+ * `msg` is the parsed frame; return 0 if handled, -1 to let it fall through to
+ * the ignored log. Set once at init. */
+typedef int (*bitbang_swsp_control_fn)(const char *peer_id, void *dc,
+                                       const char *type, const void *msg,
+                                       void *user);
+void bitbang_swsp_set_control_handler(bitbang_swsp_control_fn fn, void *user);
+
 /* Handle a stream-0 frame from the browser. Answers `connect` with `ready`. */
 int bitbang_swsp_handle_control(const char *peer_id, void *dc,
                                 const uint8_t *frame, size_t len);

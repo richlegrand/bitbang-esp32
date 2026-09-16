@@ -11,6 +11,11 @@
  * What this covers that the builtins do not: int with a range and a slider,
  * bool, str with maxlen, and an action. Those are the four with widget
  * behavior and none of them had any coverage.
+ *
+ * They live in their own "Demo" tab for the same reason. On screen an inert
+ * console_backlog is indistinguishable from a setting that does something, and
+ * a slider that cannot affect anything is worse than no slider -- it invites
+ * the reasonable question of what it is supposed to change.
  */
 #include <string.h>
 #include "esp_log.h"
@@ -96,24 +101,24 @@ static esp_err_t log_test_run(char *err, size_t errlen)
  * which is the other thing worth confirming on a screen. */
 static const bitbang_config_setting_t DEMO[] = {
     {
-        .key = "name", .type = BITBANG_CFG_STR, .group = "Device",
+        .key = "name", .type = BITBANG_CFG_STR, .group = "Demo",
         .name = "Device name", .maxlen = 31,
         .get_str = name_get, .set_str = name_set,
     },
     {
-        .key = "console_backlog", .type = BITBANG_CFG_INT, .group = "Console",
+        .key = "console_backlog", .type = BITBANG_CFG_INT, .group = "Demo",
         .name = "Backlog", .unit = "bytes", .render = "slider",
         .min = 4096, .max = 262144, .step = 4096,
         .get_int = backlog_get, .set_int = backlog_set,
     },
     {
-        .key = "console_input", .type = BITBANG_CFG_BOOL, .group = "Console",
+        .key = "console_input", .type = BITBANG_CFG_BOOL, .group = "Demo",
         .name = "Allow typing",
         .get_bool = console_input_get, .set_bool = console_input_set,
     },
     {
-        .key = "log_test", .type = BITBANG_CFG_ACTION, .group = "Logging",
-        .name = "Emit a line at every level",
+        .key = "log_test", .type = BITBANG_CFG_ACTION, .group = "Demo",
+        .name = "Write one log line per level",
         .run = log_test_run,
     },
 };

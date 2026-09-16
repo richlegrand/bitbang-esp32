@@ -212,7 +212,11 @@ void app_main(void)
      * took to send. The bytes were never the bottleneck; describing them
      * was. Raise it back with CONFIG_BITBANG_KVS_DEBUG_LOG when tracing. */
 #if !CONFIG_BITBANG_KVS_DEBUG_LOG
-    esp_log_level_set("kvs_webrtc", ESP_LOG_WARN);
+    /* Pinned rather than simply set: the log level setting on the config page
+       calls esp_log_level_set("*", ...), which overwrites every per-tag level.
+       Registering the ceiling means choosing "info" there raises everything
+       except this, instead of quietly restoring the frame gap. */
+    bitbang_config_log_pin("kvs_webrtc", ESP_LOG_WARN);
 #endif
 
     /* Before the bridge starts, so a request arriving immediately after has

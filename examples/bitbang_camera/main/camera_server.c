@@ -34,6 +34,7 @@
 #include "esp_log.h"
 #include "esp_heap_caps.h"
 #include "esp_camera.h"
+#include "cJSON.h"
 #include "bitbang_verify.h"
 #include "app_webrtc.h"
 #include "lwip/sockets.h"
@@ -166,6 +167,7 @@ typedef struct {
     void *dc;
     char peer[64];
     int64_t last_ok;   /* when this viewer last took a whole frame */
+    bool subscribed;   /* asked for frames; see on_control */
 } viewer_t;
 
 /* How long a viewer may deliver nothing before its slot is freed.
@@ -186,6 +188,53 @@ typedef struct {
 static viewer_t s_video_viewers[MAX_VIEWERS];
 static SemaphoreHandle_t s_viewers_lock;
 
+/* {"type":"stream","name":"cam/video","on":true} on stream 0.
+ *
+ * Named rather than implied, so audio can use the same message without a
+ * second design. A name this device does not have is accepted quietly: that is
+ * a page written for a device with more streams, not an error.
+ *
+ * Matched by peer rather than by handle -- this arrives on stream 0 and
+ * carries that channel's handle, not the video one. */
+static int on_control(const char *peer_id, void *dc, const char *type,
+                      const void *msg, void *user)
+{
+    (void) dc; (void) user;
+    if (strcmp(type, "stream") != 0) {
+        return -1;                      /* not ours; let it fall through */
+    }
+    const cJSON *root = (const cJSON *) msg;
+    const cJSON *name = cJSON_GetObjectItem(root, "name");
+    if (!cJSON_IsString(name) ||
+        strcmp(cJSON_GetStringValue(name), CAMERA_VIDEO_CHANNEL) != 0) {
+        return 0;
+    }
+    const cJSON *on = cJSON_GetObjectItem(root, "on");
+    bool want = !cJSON_IsFalse(on);     /* absent means subscribe */
+
+    xSemaphoreTake(s_viewers_lock, portMAX_DELAY);
+    int slot = -1;
+    for (int i = 0; i < MAX_VIEWERS; i++) {
+        if (s_video_viewers[i].dc != NULL &&
+            strcmp(s_video_viewers[i].peer, peer_id ? peer_id : "") == 0) {
+            s_video_viewers[i].subscribed = want;
+            s_video_viewers[i].last_ok = esp_timer_get_time();
+            slot = i;
+            break;
+        }
+    }
+    xSemaphoreGive(s_viewers_lock);
+
+    if (slot >= 0) {
+        ESP_LOGI(TAG, "viewer %d %s %s", slot, want ? "subscribed to" : "left",
+                 CAMERA_VIDEO_CHANNEL);
+    } else {
+        ESP_LOGW(TAG, "stream request from %s with no video channel yet",
+                 peer_id ? peer_id : "");
+    }
+    return 0;
+}
+
 /* Registered by the signaling task while video_task is iterating, so the list
  * is held under a lock. It is short and taken once per frame, not per chunk. */
 static void on_channel_open(void *dc, const char *label, const char *peer_id)
@@ -195,7 +244,7 @@ static void on_channel_open(void *dc, const char *label, const char *peer_id)
     }
 
     xSemaphoreTake(s_viewers_lock, portMAX_DELAY);
-    int slot = -1;
+    int slot = -1, idle = -1;
     for (int i = 0; i < MAX_VIEWERS; i++) {
         if (s_video_viewers[i].dc == dc) {
             slot = i;   /* re-opened on the same handle */
@@ -204,8 +253,25 @@ static void on_channel_open(void *dc, const char *label, const char *peer_id)
         if (s_video_viewers[i].dc == NULL && slot < 0) {
             slot = i;
         }
+        if (!s_video_viewers[i].subscribed && idle < 0) {
+            idle = i;
+        }
+    }
+    /* A slot is a sender's resource, so a viewer that never asked for frames
+     * has no claim on one when somebody else needs it.
+     *
+     * Without this the slots leak: the two paths that reclaim one --
+     * viewer_drop and viewer_missed_frame -- are both reached from inside the
+     * send loop, and an unsubscribed viewer is never sent to, so it never
+     * fails, never stalls, and is never reclaimed. Three pages that merely
+     * connected were enough to refuse every viewer after them. */
+    if (slot < 0 && idle >= 0) {
+        ESP_LOGI(TAG, "reusing viewer %d from %s, which never subscribed",
+                 idle, s_video_viewers[idle].peer);
+        slot = idle;
     }
     if (slot >= 0) {
+        s_video_viewers[slot].subscribed = false;
         s_video_viewers[slot].dc = dc;
         s_video_viewers[slot].last_ok = esp_timer_get_time();
         s_video_viewers[slot].peer[0] = '\0';
@@ -223,12 +289,23 @@ static void on_channel_open(void *dc, const char *label, const char *peer_id)
     }
 }
 
+/* Subscribed, not merely connected.
+ *
+ * A channel opens on every session because the device declares it once, before
+ * any offer -- so a page that never wanted video used to become a viewer just
+ * by connecting, and the device encoded once and sent twice. Opening the
+ * settings page halved the frame rate of the camera page beside it, and two
+ * browser tabs did the same thing earlier for the same reason.
+ *
+ * The subscribe arrives on stream 0 rather than on this channel, because this
+ * one is maxRetransmits 0 and a dropped subscribe would leave a viewer
+ * silently blank. */
 static bool viewers_present(void)
 {
     bool any = false;
     xSemaphoreTake(s_viewers_lock, portMAX_DELAY);
     for (int i = 0; i < MAX_VIEWERS; i++) {
-        if (s_video_viewers[i].dc != NULL) {
+        if (s_video_viewers[i].dc != NULL && s_video_viewers[i].subscribed) {
             any = true;
             break;
         }
@@ -360,7 +437,7 @@ static const char INDEX_HTML[] =
     "#s{margin-top:.6rem;color:#888}"
     "</style>"
     "<div id=side></div>"
-    "<div id=main><canvas id=v width=640 height=480></canvas>"
+    "<div id=main><canvas id=v width=640 height=480 data-bitbang-stream=cam/video></canvas>"
     "<img id=m style=display:none>"
     "<div id=s>waiting for frames</div></div>"
     "<script>"
@@ -612,7 +689,7 @@ static void video_task(void *arg)
         int nsending = 0;
         xSemaphoreTake(s_viewers_lock, portMAX_DELAY);
         for (int i = 0; i < MAX_VIEWERS; i++) {
-            if (s_video_viewers[i].dc != NULL) {
+            if (s_video_viewers[i].dc != NULL && s_video_viewers[i].subscribed) {
                 sending[nsending++] = s_video_viewers[i];
             }
         }
@@ -1045,6 +1122,8 @@ static esp_err_t camera_init(void)
  * backpressure is what bounds staleness here. */
 esp_err_t camera_server_declare_channels(void)
 {
+    bitbang_swsp_set_control_handler(on_control, NULL);
+
     app_webrtc_declare_data_channel(BITBANG_SWSP_CHANNEL, NULL);
 
     static app_webrtc_data_channel_init_t video_init;

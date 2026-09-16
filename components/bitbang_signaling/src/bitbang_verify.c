@@ -383,6 +383,15 @@ int bitbang_swsp_send_frame(const char *peer_id, void *dc,
     return 0;
 }
 
+static bitbang_swsp_control_fn s_control_fn;
+static void *s_control_user;
+
+void bitbang_swsp_set_control_handler(bitbang_swsp_control_fn fn, void *user)
+{
+    s_control_fn = fn;
+    s_control_user = user;
+}
+
 int bitbang_swsp_handle_control(const char *peer_id, void *dc,
                                 const uint8_t *frame, size_t len)
 {
@@ -410,6 +419,11 @@ int bitbang_swsp_handle_control(const char *peer_id, void *dc,
     const char *t = cJSON_GetStringValue(type);
 
     if (strcmp(t, "connect") != 0) {
+        if (s_control_fn != NULL &&
+            s_control_fn(peer_id, dc, t, root, s_control_user) == 0) {
+            cJSON_Delete(root);
+            return 0;
+        }
         ESP_LOGI(TAG, "stream 0: %s (ignored)", t);
         cJSON_Delete(root);
         return 0;
