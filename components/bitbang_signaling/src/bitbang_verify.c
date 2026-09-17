@@ -209,6 +209,17 @@ void bitbang_verify_reset(void)
  * produce.
  */
 
+/* Reported to whoever queued the frame, because bitbang_swsp_send_frame
+ * returns as soon as the frame is queued -- long before the send is tried. A
+ * caller with no other signal will happily keep feeding a peer that is gone. */
+static bitbang_send_failed_fn s_send_failed_fn;
+static uint32_t s_send_fail_run;
+
+void bitbang_swsp_set_send_failed_handler(bitbang_send_failed_fn fn)
+{
+    s_send_failed_fn = fn;
+}
+
 /* Every outgoing frame goes through one sender task.
  *
  * Two reasons it cannot just be a mutex around the send.
@@ -275,7 +286,30 @@ static void bb_sender_task(void *arg)
             it.peer[0] ? it.peer : v.peer, it.dc, true, it.frame, it.len);
         int64_t dt = esp_timer_get_time() - t0;
         if (st != WEBRTC_STATUS_SUCCESS) {
-            ESP_LOGW(TAG, "send failed: 0x%08x", (unsigned) st);
+            /* Once per run of failures, not once per frame.
+             *
+             * A send that fails for one frame fails for all of them, and at
+             * eight frames a tick the repeat is not information -- it is a
+             * log flood that drowns whatever else was about to be said. Worse
+             * when the console is capturing: its own error text becomes more
+             * bytes to send, which fail, which log. */
+            if (s_send_fail_run++ == 0) {
+                ESP_LOGW(TAG, "send failed: 0x%08x (silencing until it recovers)",
+                         (unsigned) st);
+            }
+            /* Whoever queued this has no other way to learn: the queueing call
+             * returned success long before the send was attempted. The stream
+             * id is in the frame we built. */
+            if (s_send_failed_fn != NULL) {
+                uint32_t sid = it.frame[0] | (it.frame[1] << 8) |
+                               (it.frame[2] << 16) | ((uint32_t) it.frame[3] << 24);
+                s_send_failed_fn(it.peer[0] ? it.peer : v.peer, it.dc, sid,
+                                 (int) st);
+            }
+        } else if (s_send_fail_run != 0) {
+            ESP_LOGI(TAG, "send recovered after %u failures",
+                     (unsigned) s_send_fail_run);
+            s_send_fail_run = 0;
         }
 
         static int64_t win_us, win_bytes, win_t0;

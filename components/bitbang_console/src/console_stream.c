@@ -1,0 +1,307 @@
+/*
+ * The live console stream: type `console` on its own SWSP stream.
+ *
+ * A viewer opens `new WebSocket('/__bitbang/console?tail=65536')`, which
+ * bootstrap turns into a SYN of {"type":"console","tail":65536} -- the generic
+ * typed-stream path, so nothing in the browser knows what a console is. This
+ * file is the device end of that.
+ *
+ * Output only for now. Keystrokes arriving from the browser are accepted and
+ * discarded, because delivering them means injecting into the UART driver's
+ * receive path, which is a board-package change rather than one here.
+ */
+#include <string.h>
+#include <stdio.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/semphr.h"
+#include "cJSON.h"
+#include "esp_log.h"
+#include "bitbang_console.h"
+#include "bitbang_verify.h"
+
+static const char *TAG = "bb_console";
+
+#define SWSP_FLAG_SYN 0x0001
+#define SWSP_FLAG_FIN 0x0004
+#define SWSP_FLAG_DAT 0x0000
+
+/* Sized like the camera's viewer table and for the same reason: a viewer
+ * cannot have a stream without a session, and sessions are capped. */
+#define MAX_VIEWERS 4
+
+/* Each DAT frame carries one tag byte, matching the convention the Go
+ * listener's shell already uses. History and live are told apart because a log
+ * viewer that shows old output as if it were current is the single most common
+ * way this kind of page lies to you. */
+#define TAG_HISTORY 0x00
+#define TAG_LIVE    0x01
+#define TAG_CONTROL 0x02   /* JSON, e.g. {"dropped":4096} */
+
+#define CHUNK 1024
+
+typedef struct {
+    bool     in_use;
+    char     peer[64];
+    void    *dc;
+    uint32_t stream;
+    uint64_t cursor;
+    uint64_t live_at;   /* cursor reaches here and the history is done */
+    bool     announced_live;
+    bool     dead;      /* a send to it failed; reaped on the next tick */
+} viewer_t;
+
+static viewer_t s_viewers[MAX_VIEWERS];
+static SemaphoreHandle_t s_lock;
+static TaskHandle_t s_pump;
+
+/* Does not log: the caller holds the lock, and a log line here would both
+ * lengthen that hold and land in the ring the pump is about to read. */
+static void drop_locked(viewer_t *v)
+{
+    memset(v, 0, sizeof(*v));
+}
+
+/* The pump's working buffer, and the only thing that touches it.
+ *
+ * Static rather than automatic because there is exactly one pump task, and
+ * because the alternative put 2049 bytes of buffers on a 4096 byte stack --
+ * console_pump's own chunk plus send_tagged's frame nested inside it, before
+ * the logging path's formatting buffers. That is how a task smashes whatever
+ * is next to it and hangs somewhere unrelated.
+ *
+ * Laid out as [tag][payload] so the ring reads straight into place: the tag
+ * and its bytes have to arrive as one message, or a reader cannot tell which
+ * tag owns which bytes. */
+static char s_frame[1 + CHUNK];
+
+static int send_tagged(const viewer_t *v, uint8_t tag, size_t len)
+{
+    if (len > CHUNK) {
+        len = CHUNK;
+    }
+    s_frame[0] = (char) tag;
+    return bitbang_swsp_send_frame(v->peer, v->dc, v->stream, SWSP_FLAG_DAT,
+                                   s_frame, len + 1);
+}
+
+/* The sender task tells us a frame could not be delivered.
+ *
+ * This is the only way to learn: bitbang_swsp_send_frame returns once the
+ * frame is queued, which is long before it is tried, so the pump's own return
+ * value says nothing about whether a viewer is still there. Without this the
+ * pump feeds a departed viewer forever -- and because every failure is logged,
+ * and the log is what the console sends, each round produces more to send than
+ * it drained. It does not converge; it floods.
+ *
+ * Marks and returns. Called from the sender task, which must not be blocked
+ * behind a lock the pump could be holding while waiting for queue space. */
+static void on_send_failed(const char *peer_id, void *dc, uint32_t stream,
+                           int status)
+{
+    (void) dc; (void) status;
+    if (s_lock == NULL) {
+        return;
+    }
+    if (xSemaphoreTake(s_lock, 0) != pdTRUE) {
+        /* Contended. The pump re-reads this every tick, and a viewer that is
+         * really gone will fail again, so one missed mark costs a tick. */
+        return;
+    }
+    for (int i = 0; i < MAX_VIEWERS; i++) {
+        if (s_viewers[i].in_use && s_viewers[i].stream == stream &&
+            strcmp(s_viewers[i].peer, peer_id ? peer_id : "") == 0) {
+            s_viewers[i].dead = true;
+            break;
+        }
+    }
+    xSemaphoreGive(s_lock);
+}
+
+/* Poll rather than signal from the writer.
+ *
+ * The writer is application code inside a critical section; waking a task from
+ * there would put scheduling work on whatever thread happened to log. A log
+ * viewer does not need sub-100 ms latency, and the cost of being wrong here is
+ * paid by every ESP_LOGx in the system.
+ */
+static void console_pump(void *arg)
+{
+    (void) arg;
+
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(100));
+
+        for (int i = 0; i < MAX_VIEWERS; i++) {
+            /* Snapshot, send, write back. Never send while holding the lock:
+             * the send blocks for queue space, and the failure handler needs
+             * this lock, so the two would wait on each other. The camera's
+             * viewer table learned the same lesson. */
+            viewer_t v;
+            xSemaphoreTake(s_lock, portMAX_DELAY);
+            if (!s_viewers[i].in_use) {
+                xSemaphoreGive(s_lock);
+                continue;
+            }
+            if (s_viewers[i].dead) {
+                uint32_t gone = s_viewers[i].stream;
+                drop_locked(&s_viewers[i]);
+                xSemaphoreGive(s_lock);
+                ESP_LOGI(TAG, "viewer on stream %u left", (unsigned) gone);
+                continue;
+            }
+            v = s_viewers[i];
+            xSemaphoreGive(s_lock);
+
+            /* Bounded, so one viewer catching up on a full ring cannot starve
+             * the others or outrun the sender queue. */
+            for (int sent = 0; sent < 8; sent++) {
+                uint64_t dropped = 0;
+                /* Straight into the frame, after the tag byte. */
+                size_t n = bitbang_console_read(&v.cursor, s_frame + 1, CHUNK,
+                                                &dropped);
+                if (dropped > 0) {
+                    /* Overwrites the payload just read, so this goes out
+                     * first and the bytes are re-read next pass. Reporting the
+                     * gap matters more than one round trip of latency. */
+                    int m = snprintf(s_frame + 1, CHUNK, "{\"dropped\":%llu}",
+                                     (unsigned long long) dropped);
+                    send_tagged(&v, TAG_CONTROL, (size_t) m);
+                    v.cursor -= n;
+                    continue;
+                }
+                if (n == 0) {
+                    break;
+                }
+                uint8_t tag = TAG_HISTORY;
+                if (v.cursor > v.live_at) {
+                    /* This chunk crosses into live output. Tagging the whole
+                       chunk live is the honest rounding: it overstates
+                       freshness by at most one chunk, where the other way
+                       would present live output as history. */
+                    tag = TAG_LIVE;
+                    v.announced_live = true;
+                } else if (v.announced_live) {
+                    tag = TAG_LIVE;
+                }
+                if (send_tagged(&v, tag, n) != 0) {
+                    v.dead = true;
+                    break;
+                }
+            }
+
+            /* Write back only if this is still the same viewer: the slot may
+             * have been freed and reused while the lock was down. */
+            xSemaphoreTake(s_lock, portMAX_DELAY);
+            if (s_viewers[i].in_use && s_viewers[i].stream == v.stream) {
+                s_viewers[i].cursor = v.cursor;
+                s_viewers[i].announced_live = v.announced_live;
+                if (v.dead) {
+                    s_viewers[i].dead = true;
+                }
+            }
+            xSemaphoreGive(s_lock);
+        }
+    }
+}
+
+int bitbang_console_stream_open(const char *peer_id, void *dc, uint32_t stream,
+                                const void *syn)
+{
+    const cJSON *root = (const cJSON *) syn;
+
+    if (s_lock == NULL) {
+        s_lock = xSemaphoreCreateMutex();
+        if (s_lock == NULL) {
+            return -1;
+        }
+    }
+
+    uint64_t head  = bitbang_console_head();
+    uint64_t first = bitbang_console_first();
+
+    /* `since` resumes where a previous stream left off; `tail` is how much
+     * history a fresh viewer wants. A `since` older than the ring is clamped
+     * by the reader, which reports the gap rather than hiding it. */
+    uint64_t cursor;
+    const cJSON *since = cJSON_GetObjectItem(root, "since");
+    if (cJSON_IsNumber(since)) {
+        cursor = (uint64_t) since->valuedouble;
+    } else {
+        uint64_t tail = head - first;
+        const cJSON *t = cJSON_GetObjectItem(root, "tail");
+        if (cJSON_IsNumber(t) && (uint64_t) t->valuedouble < tail) {
+            tail = (uint64_t) t->valuedouble;
+        }
+        cursor = head - tail;
+    }
+
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    viewer_t *v = NULL;
+    for (int i = 0; i < MAX_VIEWERS; i++) {
+        if (!s_viewers[i].in_use) {
+            v = &s_viewers[i];
+            break;
+        }
+    }
+    if (v == NULL) {
+        xSemaphoreGive(s_lock);
+        ESP_LOGW(TAG, "console stream refused: all %d viewer slots are taken",
+                 MAX_VIEWERS);
+        return -1;
+    }
+    memset(v, 0, sizeof(*v));
+    v->in_use = true;
+    v->dc = dc;
+    v->stream = stream;
+    v->cursor = cursor;
+    v->live_at = head;
+    strlcpy(v->peer, peer_id ? peer_id : "", sizeof(v->peer));
+    xSemaphoreGive(s_lock);
+
+    /* Answer with the state a viewer needs to be honest about gaps: what it is
+     * about to receive, and what it could not have. */
+    char meta[96];
+    int n = snprintf(meta, sizeof(meta),
+                     "{\"first_seq\":%llu,\"head\":%llu,\"from\":%llu}",
+                     (unsigned long long) first, (unsigned long long) head,
+                     (unsigned long long) cursor);
+    bitbang_swsp_send_frame(v->peer, dc, stream, SWSP_FLAG_SYN, meta, (size_t) n);
+
+    if (s_pump == NULL) {
+        bitbang_swsp_set_send_failed_handler(on_send_failed);
+        /* PSRAM-backed stack: internal RAM is the scarce pool, and this task
+         * does nothing that runs with the cache disabled. */
+        xTaskCreate(console_pump, "bb_console", 4096, NULL, 3, &s_pump);
+    }
+    ESP_LOGI(TAG, "viewer on stream %u from seq %llu (head %llu)",
+             (unsigned) stream, (unsigned long long) cursor,
+             (unsigned long long) head);
+    return 0;
+}
+
+bool bitbang_console_stream_frame(const char *peer_id, uint32_t stream,
+                                  uint16_t flags)
+{
+    if (s_lock == NULL) {
+        return false;
+    }
+    bool ours = false;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    for (int i = 0; i < MAX_VIEWERS; i++) {
+        viewer_t *v = &s_viewers[i];
+        if (v->in_use && v->stream == stream &&
+            strcmp(v->peer, peer_id ? peer_id : "") == 0) {
+            ours = true;
+            if (flags & SWSP_FLAG_FIN) {
+                drop_locked(v);
+            }
+            /* Anything else is a keystroke, and there is nowhere to put it
+               yet. Claimed rather than ignored, so it is not mistaken for a
+               request and answered with a 404. */
+            break;
+        }
+    }
+    xSemaphoreGive(s_lock);
+    return ours;
+}

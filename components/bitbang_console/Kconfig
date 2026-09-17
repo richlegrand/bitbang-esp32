@@ -1,0 +1,32 @@
+menu "BitBang console"
+
+config BITBANG_CONSOLE_RING_BYTES
+    int "Device console ring buffer size (bytes)"
+    default 65536
+    range 0 1048576
+    help
+        History kept for a console viewer that connects late -- which is the
+        whole point, since a serial monitor shows nothing that happened before
+        it was opened.
+
+        Allocated from PSRAM, so it costs this many bytes of the PSRAM heap and
+        none of the internal heap.
+
+        0 disables the console: nothing is captured and no memory is spent.
+
+        The setting worth changing is 0. A ladder of sizes earns little --
+        64 KB is under 1% of an 8 MB PSRAM -- but a build that wants BitBang
+        without the console should not pay for one.
+
+config BITBANG_CONSOLE_LINE_MAX
+    int "Longest log line captured whole (bytes)"
+    default 256
+    range 64 1024
+    depends on BITBANG_CONSOLE_RING_BYTES != 0
+    help
+        Each captured line is formatted into a buffer this size on the stack of
+        whichever task is logging, so raising it raises every task's stack
+        requirement. A longer line is captured truncated; what reaches the
+        serial port is unaffected either way.
+
+endmenu

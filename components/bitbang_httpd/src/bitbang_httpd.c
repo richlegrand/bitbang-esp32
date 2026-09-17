@@ -21,6 +21,7 @@
 #include "bitbang_verify.h"
 #include "bitbang_httpd_direct.h"
 #include "bitbang_config.h"
+#include "bitbang_console.h"
 
 static const char *TAG = "bitbang_httpd";
 
@@ -305,6 +306,64 @@ static int write_request_body(esp_http_client_handle_t c, stream_t *s)
     }
 }
 
+/* GET /__bitbang/console[?tail=N] -- the backlog, oldest first.
+ *
+ * Sent in chunks rather than assembled: the ring can be a megabyte and the
+ * whole point of a bounded buffer is not to need a second one the same size.
+ * A DAT frame per chunk is what every other body on this bridge does.
+ *
+ * This is the history only, and it ends. Live output needs a stream that stays
+ * open, which is the next piece of work -- a viewer is expected to take this
+ * backlog and then follow. */
+static void serve_console_backlog(stream_t *s, const char *query)
+{
+    uint64_t head  = bitbang_console_head();
+    uint64_t first = bitbang_console_first();
+
+    /* ?tail=N caps how far back to go. Absent means everything retained. */
+    uint64_t tail = head - first;
+    if (query != NULL) {
+        const char *t = strstr(query, "tail=");
+        if (t != NULL && (t == query || t[-1] == '&')) {
+            uint64_t n = strtoull(t + 5, NULL, 10);
+            if (n < tail) {
+                tail = n;
+            }
+        }
+    }
+    uint64_t cursor = head - tail;
+
+    cJSON *h = cJSON_CreateObject();
+    if (h != NULL) {
+        cJSON_AddStringToObject(h, "Content-Type", "text/plain; charset=utf-8");
+        /* So a viewer can follow from where this left off rather than guessing
+         * or re-reading. */
+        char seq[24];
+        snprintf(seq, sizeof(seq), "%llu", (unsigned long long) head);
+        cJSON_AddStringToObject(h, "X-BitBang-Console-Head", seq);
+    }
+    if (send_response_syn(s, 200, h) != 0) {
+        return;
+    }
+
+    char buf[1024];
+    size_t total = 0;
+    for (;;) {
+        size_t n = bitbang_console_read(&cursor, buf, sizeof(buf), NULL);
+        if (n == 0) {
+            break;
+        }
+        if (bitbang_swsp_send_frame(s->peer_id, s->dc, s->stream,
+                                    SWSP_FLAG_DAT, buf, n) != 0) {
+            break;
+        }
+        total += n;
+    }
+    bitbang_swsp_send_frame(s->peer_id, s->dc, s->stream, SWSP_FLAG_FIN, "", 0);
+    ESP_LOGI(TAG, "stream %u: console backlog, %u bytes to seq %llu",
+             (unsigned) s->stream, (unsigned) total, (unsigned long long) head);
+}
+
 /* Everything under /__bitbang/ is ours; every other path belongs to the
  * application and goes through untouched.
  *
@@ -326,6 +385,12 @@ static bool serve_reserved(stream_t *s)
      * config path with a query, not an unknown path. */
     const char *q = strchr(path, '?');
     size_t plen = q ? (size_t)(q - path) : strlen(path);
+
+    if (plen == strlen(BITBANG_CONSOLE_PATH) &&
+        strncmp(path, BITBANG_CONSOLE_PATH, plen) == 0) {
+        serve_console_backlog(s, q ? q + 1 : NULL);
+        return true;
+    }
 
     if (plen != strlen(BITBANG_CONFIG_PATH) ||
         strncmp(path, BITBANG_CONFIG_PATH, plen) != 0) {
@@ -563,6 +628,19 @@ static int on_syn(const char *peer_id, void *dc, uint32_t stream,
         return -1;
     }
 
+    /* A SYN names its stream type, and only "http" (or nothing, for a v2
+     * browser that predates the field) belongs to this bridge. The console is
+     * a long-lived push, not a request with a response, so it never gets a
+     * stream_t -- and taking one would hold a bridge slot for the life of a
+     * viewer. */
+    const cJSON *ty = cJSON_GetObjectItem(req, "type");
+    if (cJSON_IsString(ty) &&
+        strcmp(cJSON_GetStringValue(ty), "console") == 0) {
+        int rc = bitbang_console_stream_open(peer_id, dc, stream, req);
+        cJSON_Delete(req);
+        return rc;
+    }
+
     xSemaphoreTake(g.lock, portMAX_DELAY);
     stream_t *s = stream_alloc();
     xSemaphoreGive(g.lock);
@@ -634,6 +712,14 @@ int bitbang_httpd_on_frame(const char *peer_id, void *dc, uint32_t stream,
     }
     if (flags & SWSP_FLAG_SYN) {
         return on_syn(peer_id, dc, stream, flags, payload, len);
+    }
+
+    /* Console streams have no stream_t, so ask before concluding this frame
+     * belongs to a request that has gone away. A viewer's FIN has to reach the
+     * console or its slot leaks -- the same mistake the camera's viewer table
+     * made when frames stopped flowing through the path that reclaimed it. */
+    if (bitbang_console_stream_frame(peer_id, stream, flags)) {
+        return 0;
     }
 
     xSemaphoreTake(g.lock, portMAX_DELAY);

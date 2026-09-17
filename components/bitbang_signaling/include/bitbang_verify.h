@@ -17,6 +17,19 @@ void bitbang_verify_reset(void);
  * protocol.SWSPVersion on the Go side. */
 #define BITBANG_SWSP_VERSION 4
 
+/* Called when a queued frame could not be sent.
+ *
+ * bitbang_swsp_send_frame returns as soon as the frame is queued, so its
+ * success says nothing about delivery -- a sender with no other signal keeps
+ * pushing to a peer that has gone away. This is that signal.
+ *
+ * Called from the sender task, so do not block in it and do not take a lock
+ * that a sender might hold while queueing: that call waits for queue space,
+ * and the two together would deadlock. Record and return. */
+typedef void (*bitbang_send_failed_fn)(const char *peer_id, void *dc,
+                                       uint32_t stream, int status);
+void bitbang_swsp_set_send_failed_handler(bitbang_send_failed_fn fn);
+
 /* Control messages on stream 0 that the core does not itself handle.
  *
  * Stream 0 is reliable and ordered, which is why control lives here and not on

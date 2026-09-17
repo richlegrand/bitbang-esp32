@@ -35,6 +35,7 @@
 #include "bitbang_identity.h"
 #include "bitbang_httpd.h"
 #include "bitbang_config.h"
+#include "bitbang_console.h"
 
 esp_err_t config_demo_register(void);
 #include "camera_server.h"
@@ -218,6 +219,10 @@ void app_main(void)
        except this, instead of quietly restoring the frame gap. */
     bitbang_config_log_pin("kvs_webrtc", ESP_LOG_WARN);
 #endif
+
+    /* Before anything else worth reading is logged, so the backlog starts at
+       the top of the boot rather than wherever init happened to reach. */
+    ESP_ERROR_CHECK(bitbang_console_init());
 
     /* Before the bridge starts, so a request arriving immediately after has
        something to describe. */
