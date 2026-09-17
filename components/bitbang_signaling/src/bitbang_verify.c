@@ -220,26 +220,27 @@ void bitbang_swsp_set_send_failed_handler(bitbang_send_failed_fn fn)
     s_send_failed_fn = fn;
 }
 
-/* Every outgoing frame goes through one sender task.
+/* Every frame on the SWSP channel goes through one sender task.
  *
- * Two reasons it cannot just be a mutex around the send.
+ * Not every frame on the connection. A media channel is declared separately --
+ * cam/video is unordered with no retransmits -- and its sender writes to it
+ * directly. Queueing droppable frames behind 8 KB slots would put back the
+ * standing latency the transport work removed, so it should not use this.
  *
- * sctpSessionWriteMessage builds its parameters in pSctpSession->spa, a
- * struct shared across the session, with a MEMSET followed by field writes
- * and no lock of its own. Two senders overlapping there corrupt each
- * other's parameters -- snd_ppid included, so a binary frame can go out
- * marked as a string and be dropped with the send still reporting success.
- * So sends must be serialised.
+ * Why a queue rather than a mutex around the send: serialising with a lock
+ * puts the data-channel receive task behind whatever a worker is doing, and
+ * that task is the one processing the browser's SACKs and keepalives. Stall it
+ * long enough streaming a large response and the association times out -- the
+ * browser sees the channel close while the device, which never blocked on
+ * anything, sees a healthy session and keeps logging heap stats. A queue gives
+ * ordering without that coupling: producers hand over a copy and move on, and
+ * the depth bounds how far ahead they can run.
  *
- * But serialising with a lock puts the data-channel receive task behind
- * whatever a worker is doing, and that task is the one processing the
- * browser's SACKs and keepalives. Stall it long enough streaming a large
- * response and the association times out: the browser sees the channel
- * close while the device, which never blocked on anything, sees a healthy
- * session and keeps logging heap stats.
- *
- * A queue gives serialisation without coupling. Producers hand over a copy
- * and move on; the depth bounds how far ahead they can run. */
+ * It used to say sends had to be serialised at all, because
+ * sctpSessionWriteMessage built its parameters in pSctpSession->spa, shared
+ * across the session, so two senders overwrote each other's stream id and
+ * payload type. Our fork moved spa onto the stack, which is what makes the
+ * direct video path safe alongside this one. */
 /* Four, not thirty-two.
  *
  * This queue is pure latency when it is full. At 8200 bytes a slot, 32 slots
@@ -322,7 +323,10 @@ static void bb_sender_task(void *arg)
         }
         int64_t span = esp_timer_get_time() - win_t0;
         if (span >= 5000000) {
-            ESP_LOGI(TAG, "transport: %u frames, %.0f KB/s, %.2f ms/frame in send, %.0f%% busy",
+            /* swsp, not transport: this counts one channel, and the busier one
+             * is invisible here. A near-idle line beside video at 290 KB/s is
+             * the control channel resting, not the link. */
+            ESP_LOGI(TAG, "swsp: %u frames, %.1f KB/s, %.2f ms/frame in send, %.1f%% busy",
                      (unsigned) win_n,
                      win_bytes / 1024.0 / (span / 1e6),
                      win_us / 1000.0 / win_n,
