@@ -22,6 +22,9 @@
 #include "bitbang_httpd_direct.h"
 #include "bitbang_config.h"
 #include "bitbang_console.h"
+#include "esp_ota_ops.h"
+#include "esp_image_format.h"
+#include "esp_system.h"
 
 static const char *TAG = "bitbang_httpd";
 
@@ -364,6 +367,148 @@ static void serve_console_backlog(stream_t *s, const char *query)
              (unsigned) s->stream, (unsigned) total, (unsigned long long) head);
 }
 
+/* POST /__bitbang/ota -- write a firmware image to the inactive slot.
+ *
+ * Streamed into flash, never assembled. collect_body caps at 512 KB and an
+ * image is several times that, so buffering is not merely wasteful here, it
+ * cannot work.
+ *
+ * The new image is not trusted yet when this returns. It boots on probation
+ * and the bootloader puts the old one back on the next reset unless the app
+ * marks itself valid -- which the example does only once signaling registers,
+ * so an image that cannot be reached undoes itself. See
+ * mark_running_image_valid. */
+static void serve_ota(stream_t *s)
+{
+    if (strcasecmp(s->method, "POST") != 0) {
+        send_error(s, 405, "bitbang: POST a firmware image here\n");
+        return;
+    }
+    if (s->body_q == NULL) {
+        send_error(s, 400, "bitbang: no image in the request\n");
+        return;
+    }
+
+    const esp_partition_t *target = esp_ota_get_next_update_partition(NULL);
+    if (target == NULL) {
+        /* A single-slot partition table. Worth saying plainly: the fix is a
+         * table with two app slots, not a retry. */
+        send_error(s, 501, "bitbang: no OTA partition; this build cannot update itself\n");
+        return;
+    }
+
+    esp_ota_handle_t handle = 0;
+    esp_err_t err = ESP_OK;
+    size_t written = 0;
+    bool began = false;
+    char detail[96] = "";
+
+    for (;;) {
+        struct body_chunk chunk;
+        if (xQueueReceive(s->body_q, &chunk, pdMS_TO_TICKS(30000)) != pdTRUE) {
+            snprintf(detail, sizeof(detail), "timed out after %u bytes",
+                     (unsigned) written);
+            err = ESP_ERR_TIMEOUT;
+            break;
+        }
+        if (chunk.data == NULL) {
+            break;                              /* end of body */
+        }
+
+        /* Check the header before erasing anything. esp_ota_begin wipes the
+         * inactive slot, so beginning on a stream that turns out to be a JPEG
+         * costs the fallback image for no reason. The magic byte is the first
+         * thing in an esp_image_header_t. */
+        if (!began) {
+            if (chunk.len < 1 || chunk.data[0] != ESP_IMAGE_HEADER_MAGIC) {
+                free(chunk.data);
+                snprintf(detail, sizeof(detail), "not a firmware image");
+                err = ESP_ERR_INVALID_ARG;
+                break;
+            }
+            err = esp_ota_begin(target, OTA_WITH_SEQUENTIAL_WRITES, &handle);
+            if (err != ESP_OK) {
+                free(chunk.data);
+                snprintf(detail, sizeof(detail), "could not open %s", target->label);
+                break;
+            }
+            began = true;
+            ESP_LOGI(TAG, "ota: writing to %s", target->label);
+        }
+
+        err = esp_ota_write(handle, chunk.data, chunk.len);
+        free(chunk.data);
+        if (err != ESP_OK) {
+            snprintf(detail, sizeof(detail), "write failed at %u bytes",
+                     (unsigned) written);
+            break;
+        }
+        written += chunk.len;
+    }
+
+    if (err == ESP_OK && !began) {
+        snprintf(detail, sizeof(detail), "empty image");
+        err = ESP_ERR_INVALID_SIZE;
+    }
+    if (err == ESP_OK) {
+        /* Validates the image it just wrote, including its checksum, so a
+         * truncated upload is refused here rather than at the next boot. */
+        err = esp_ota_end(handle);
+        began = false;
+        if (err != ESP_OK) {
+            snprintf(detail, sizeof(detail), "image is not valid (%s)",
+                     esp_err_to_name(err));
+        }
+    }
+    if (began) {
+        esp_ota_abort(handle);
+    }
+    if (err == ESP_OK) {
+        err = esp_ota_set_boot_partition(target);
+        if (err != ESP_OK) {
+            snprintf(detail, sizeof(detail), "could not select %s", target->label);
+        }
+    }
+
+    cJSON *o = cJSON_CreateObject();
+    if (o != NULL) {
+        cJSON_AddBoolToObject(o, "ok", err == ESP_OK);
+        cJSON_AddNumberToObject(o, "bytes", (double) written);
+        cJSON_AddStringToObject(o, "partition", target->label);
+        if (err == ESP_OK) {
+            cJSON_AddStringToObject(o, "next", "rebooting");
+        } else {
+            cJSON_AddStringToObject(o, "error", detail[0] ? detail : esp_err_to_name(err));
+        }
+    }
+    char *body = o ? cJSON_PrintUnformatted(o) : NULL;
+    cJSON_Delete(o);
+
+    cJSON *h = cJSON_CreateObject();
+    if (h != NULL) {
+        cJSON_AddStringToObject(h, "Content-Type", "application/json");
+    }
+    if (send_response_syn(s, err == ESP_OK ? 200 : 400, h) == 0 && body != NULL) {
+        bitbang_swsp_send_frame(s->peer_id, s->dc, s->stream, SWSP_FLAG_DAT,
+                                body, strlen(body));
+    }
+    bitbang_swsp_send_frame(s->peer_id, s->dc, s->stream, SWSP_FLAG_FIN, "", 0);
+    cJSON_free(body);
+
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "ota: %s", detail[0] ? detail : esp_err_to_name(err));
+        return;
+    }
+
+    /* Reboot after the reply, not before it. The response and its FIN have to
+     * reach the browser through SCTP first, or the page is left guessing
+     * whether the update it just sent was accepted. */
+    ESP_LOGW(TAG, "ota: %u bytes accepted, restarting into %s",
+             (unsigned) written, target->label);
+    vTaskDelay(pdMS_TO_TICKS(1500));
+    esp_restart();
+}
+
 /* Everything under /__bitbang/ is ours; every other path belongs to the
  * application and goes through untouched.
  *
@@ -389,6 +534,12 @@ static bool serve_reserved(stream_t *s)
     if (plen == strlen(BITBANG_CONSOLE_PATH) &&
         strncmp(path, BITBANG_CONSOLE_PATH, plen) == 0) {
         serve_console_backlog(s, q ? q + 1 : NULL);
+        return true;
+    }
+
+    if (plen == strlen(BITBANG_OTA_PATH) &&
+        strncmp(path, BITBANG_OTA_PATH, plen) == 0) {
+        serve_ota(s);
         return true;
     }
 

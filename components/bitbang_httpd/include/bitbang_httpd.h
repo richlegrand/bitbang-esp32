@@ -59,3 +59,9 @@ int bitbang_httpd_on_frame(const char *peer_id, void *dc, uint32_t stream,
 
 /* Drop any streams belonging to a peer that has gone away. */
 void bitbang_httpd_forget_peer(const char *peer_id);
+
+/* POST a firmware image here to update the device.
+ *
+ * Reserved like the rest of /__bitbang/: a sketch that registered this path
+ * would otherwise shadow the only way to fix that sketch remotely. */
+#define BITBANG_OTA_PATH "/__bitbang/ota"

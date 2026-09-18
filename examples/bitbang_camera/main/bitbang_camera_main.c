@@ -23,6 +23,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs_flash.h"
+#include "esp_ota_ops.h"
 #include "esp_app_desc.h"
 #include "com/amazonaws/kinesis/video/utils/Include.h"
 #include "esp_log.h"
@@ -94,6 +95,48 @@ static void on_message(const char *json, size_t len, void *user)
     ESP_LOGI(TAG, "<- %.*s", (int) (len > 400 ? 400 : len), json);
 }
 
+/* Accept the running image, but only once it has proved it can be reached.
+ *
+ * With rollback enabled an image written by OTA boots on probation, and the
+ * bootloader reverts to the previous slot on the next reset unless something
+ * marks it valid. What that mark means is a policy decision, and it is the
+ * whole safety of remote updates: mark at the end of app_main and every image
+ * that starts is accepted, including one that can never reach the network
+ * again -- which is the single way a remote update turns into a device that
+ * has to be recovered over USB.
+ *
+ * Signaling registering is the honest test, because it exercises everything an
+ * update could have broken: wifi, the socket layer, TLS, the identity in nvs,
+ * and the server agreeing this is who it claims to be. An image that gets this
+ * far is one a person can still reach and re-flash.
+ *
+ * Only the first registration matters; later ones are ordinary reconnects. */
+static void mark_running_image_valid(void)
+{
+    static bool done;
+    if (done) {
+        return;
+    }
+    done = true;
+
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    esp_ota_img_states_t state;
+    if (running == NULL || esp_ota_get_state_partition(running, &state) != ESP_OK) {
+        return;
+    }
+    if (state != ESP_OTA_IMG_PENDING_VERIFY) {
+        /* A USB flash boots straight into VALID or UNDEFINED. Nothing on
+         * probation, nothing to accept. */
+        return;
+    }
+    if (esp_ota_mark_app_valid_cancel_rollback() == ESP_OK) {
+        ESP_LOGI(TAG, "update accepted: %s is now the boot partition",
+                 running->label);
+    } else {
+        ESP_LOGE(TAG, "could not accept this image; it will roll back on reset");
+    }
+}
+
 static void on_state(bitbang_protocol_state_t state, void *user)
 {
     (void) user;
@@ -101,6 +144,7 @@ static void on_state(bitbang_protocol_state_t state, void *user)
     case BITBANG_PROTO_CONNECTING:
         ESP_LOGI(TAG, "signaling: connecting");
         break;
+
     case BITBANG_PROTO_CONNECTED: {
         const char *code = bitbang_protocol_pairing_code();
         ESP_LOGI(TAG, "signaling: registered");
@@ -110,6 +154,8 @@ static void on_state(bitbang_protocol_state_t state, void *user)
             ESP_LOGI(TAG, "  code: %s", code);
         }
         ESP_LOGI(TAG, "  open that URL to reach the device");
+        /* Here, and nowhere earlier. See mark_running_image_valid. */
+        mark_running_image_valid();
         break;
     }
     case BITBANG_PROTO_DISCONNECTED:
@@ -153,6 +199,7 @@ void app_main(void)
     for (int i = 0; i < 8; i++) {
         snprintf(build_id + i * 2, 3, "%02x", desc->app_elf_sha256[i]);
     }
+    ESP_LOGI(TAG, "*******************************\n*****************************");
     ESP_LOGI(TAG, "BitBang camera, build %s", build_id);
 
     /* Before anything reads the uid. On a blank device this generates an

@@ -1,4 +1,21 @@
-# Name,   Type, SubType, Offset,  Size, Flags
-nvs,      data, nvs,     0x9000,  0x6000,
-phy_init, data, phy,     0xf000,  0x1000,
-factory,  app,  factory, 0x10000, 0x500000,
+# Two app slots, so the device can be updated over BitBang.
+#
+# nvs keeps the offset and size it had in the single-slot table this replaces.
+# The device identity lives there and the UID is what its URL addresses, so
+# moving nvs would hand every device a new identity on the very update that
+# introduced updates.
+#
+# 3 MB a slot against a 1.6 MB image. Generous on purpose: a slot too small for
+# the next image is a device that can no longer be updated remotely, which is
+# the one failure this table exists to prevent. The 1.9 MB left over stays
+# unallocated rather than being spent on a filesystem nothing here uses.
+#
+# otadata records which slot to boot and whether it is still on probation.
+# Without it the bootloader has nothing to roll back to.
+#
+# Name,     Type, SubType, Offset,   Size,     Flags
+nvs,        data, nvs,     0x9000,   0x6000,
+otadata,    data, ota,     0xf000,   0x2000,
+phy_init,   data, phy,     0x11000,  0x1000,
+ota_0,      app,  ota_0,   0x20000,  0x300000,
+ota_1,      app,  ota_1,   0x320000, 0x300000,
