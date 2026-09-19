@@ -31,10 +31,12 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
+#include "freertos/queue.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
 #include "app_webrtc.h"
+#include "bitbang_httpd.h"
 #include "board_config.h"
 
 #if defined(CONFIG_BITBANG_AUDIO_STREAM) && defined(MIC_I2S_DIN_GPIO)
@@ -95,8 +97,11 @@ static const char *TAG = "audio";
 #define AUDIO_CHUNK_HEADER  16
 #define AUDIO_FLAG_KEYFRAME 0x0001
 
-/* See audio_stream_start for why this is as large as the video sender's. */
-#define AUDIO_TASK_STACK (24 * 1024)
+/* The capture task never touches the transport, so it needs only enough
+ * for logging. The send task descends through SCTP, DTLS and mbedtls and
+ * takes what the video sender takes. */
+#define CAPTURE_TASK_STACK (6 * 1024)
+#define SEND_TASK_STACK    (24 * 1024)
 
 #define MAX_LISTENERS CONFIG_KVS_MAX_CONCURRENT_STREAMS
 
@@ -106,9 +111,30 @@ typedef struct {
     bool subscribed;
 } listener_t;
 
+/* One encoded frame, ready to send. Passed by value through the queue: it is
+ * 338 bytes, and copying it twice costs less than the bookkeeping that owning
+ * a pointer across two tasks would. */
+typedef struct {
+    uint16_t len;
+    uint8_t  buf[AUDIO_CHUNK_HEADER + FRAME_SAMPLES];
+} audio_frame_t;
+
+/* 200 ms of audio. Deep enough to ride out a send that blocks for the 250 ms
+ * timeout without losing the capture, shallow enough that what comes out the
+ * far side is still live rather than a recording. No depth saves a sender
+ * that is slower than real time on average; this absorbs bursts, which is
+ * what the contention actually produces. */
+#define AUDIO_QUEUE_DEPTH 10
+
 static i2s_chan_handle_t s_rx;
 static listener_t s_listeners[MAX_LISTENERS];
 static SemaphoreHandle_t s_lock;
+static QueueHandle_t s_frames;
+
+/* Written by the send task, read by the capture task for its once-a-second
+ * line. Plain counters: they are only ever reported, so a torn read costs a
+ * wrong number in a log and nothing else. */
+static volatile uint32_t s_sent, s_failed, s_queue_dropped;
 
 static void put_le16(uint8_t *p, uint16_t v)
 {
@@ -265,18 +291,16 @@ static bool dump_samples(const int16_t *s, size_t n)
     return true;
 }
 
-static void audio_task(void *arg)
+static void audio_capture_task(void *arg)
 {
     (void) arg;
 
     int16_t *raw = malloc(CAPTURE_SAMPLES * sizeof(int16_t));
     int16_t *pcm = malloc(FRAME_SAMPLES * sizeof(int16_t));
-    uint8_t *chunk = malloc(AUDIO_CHUNK_HEADER + FRAME_SAMPLES);
-    if (raw == NULL || pcm == NULL || chunk == NULL) {
+    if (raw == NULL || pcm == NULL) {
         ESP_LOGE(TAG, "no memory for a capture frame");
         free(raw);
         free(pcm);
-        free(chunk);
         vTaskDelete(NULL);
         return;
     }
@@ -285,7 +309,7 @@ static void audio_task(void *arg)
     uint32_t frame_id = 0;
     int64_t sumsq = 0, sum = 0;
     int32_t peak = 0, lo = INT16_MAX, hi = INT16_MIN;
-    uint32_t n = 0, sent = 0, failed = 0, zeros = 0, dups = 0;
+    uint32_t n = 0, zeros = 0, dups = 0;
     int64_t win_t0 = esp_timer_get_time();
     int64_t slot_sum[2] = { 0, 0 }, slot_sq[2] = { 0, 0 };
     uint32_t slot_n = 0;
@@ -358,46 +382,47 @@ static void audio_task(void *arg)
         }
         n += count;
 
-        /* Snapshot the listeners, so the send loop is not holding the lock
-         * across a call that can block. */
-        listener_t sending[MAX_LISTENERS];
-        int nsending = 0;
-        xSemaphoreTake(s_lock, portMAX_DELAY);
-        for (int i = 0; i < MAX_LISTENERS; i++) {
-            if (s_listeners[i].dc != NULL && s_listeners[i].subscribed) {
-                sending[nsending++] = s_listeners[i];
-            }
-        }
-        xSemaphoreGive(s_lock);
-
-        if (nsending > 0 && count > 0) {
+        /* Encode and hand off. Nothing below this line may block on the
+         * transport: a send that waits 250 ms is 12 frames of audio the I2S
+         * ring has already overwritten, and they are gone before anything can
+         * notice. Doing both jobs in one task cost more than half the audio
+         * -- capture fell from 16000 Hz to between 7200 and 9500 the moment
+         * sending began. */
+        if (count > 0) {
+            audio_frame_t f;
             /* Capture time, in the same monotonic-since-boot milliseconds the
-             * camera stamps its frames with. Sharing a timebase is what makes
-             * synchronizing the two possible later; nothing uses it yet. */
+             * camera stamps its frames with. Stamped here rather than at the
+             * send, so a frame that waits in the queue still says when it was
+             * heard. Sharing a timebase is what makes synchronizing the two
+             * possible later; nothing uses it yet. */
             uint32_t pts_ms = (uint32_t) (esp_timer_get_time() / 1000);
 
-            put_le32(chunk + 0, frame_id);
-            put_le16(chunk + 4, 0);          /* chunk index */
-            put_le16(chunk + 6, 1);          /* chunk count: 320 bytes fits */
+            put_le32(f.buf + 0, frame_id);
+            put_le16(f.buf + 4, 0);          /* chunk index */
+            put_le16(f.buf + 6, 1);          /* chunk count: 320 bytes fits */
             /* Every u-law frame decodes on its own. */
-            put_le16(chunk + 8, AUDIO_FLAG_KEYFRAME);
-            put_le16(chunk + 10, 0);
-            put_le32(chunk + 12, pts_ms);
+            put_le16(f.buf + 8, AUDIO_FLAG_KEYFRAME);
+            put_le16(f.buf + 10, 0);
+            put_le32(f.buf + 12, pts_ms);
             for (size_t i = 0; i < count; i++) {
-                chunk[AUDIO_CHUNK_HEADER + i] = linear_to_ulaw(pcm[i]);
+                f.buf[AUDIO_CHUNK_HEADER + i] = linear_to_ulaw(pcm[i]);
             }
+            f.len = (uint16_t) (AUDIO_CHUNK_HEADER + count);
+            frame_id++;
 
-            for (int v = 0; v < nsending; v++) {
-                WEBRTC_STATUS st = app_webrtc_send_data_channel_message(
-                    sending[v].peer, sending[v].dc, true, chunk,
-                    AUDIO_CHUNK_HEADER + count);
-                if (st == WEBRTC_STATUS_SUCCESS) {
-                    sent++;
-                } else {
-                    failed++;
+            /* Never waits. When the sender is behind, the oldest frame goes
+             * rather than the newest: dropping what is already stale keeps
+             * the delay bounded, where dropping the newest would let it grow
+             * until the queue is a buffer of old audio nobody wants. */
+            if (xQueueSend(s_frames, &f, 0) != pdTRUE) {
+                audio_frame_t stale;
+                if (xQueueReceive(s_frames, &stale, 0) == pdTRUE) {
+                    s_queue_dropped++;
+                }
+                if (xQueueSend(s_frames, &f, 0) != pdTRUE) {
+                    s_queue_dropped++;
                 }
             }
-            frame_id++;
         }
 
         if (n < SAMPLE_RATE) {
@@ -426,12 +451,13 @@ static void audio_task(void *arg)
          * it immediately is worth printing. */
         ESP_LOGW(TAG, "%u samples at %.0f Hz: peak %d, rms %.0f (%.1f dBFS), "
                       "min %d, max %d, mean %.1f, %u%% repeats | %u sent, %u failed, "
-                      "stack %u of %u free",
+                      "%u queue-dropped, stack %u of %u free",
                  (unsigned) n, hz, (int) peak, rms, dbfs,
                  (int) lo, (int) hi, (double) sum / (double) n,
                  (unsigned) (100 * dups / n),
-                 (unsigned) sent, (unsigned) failed,
-                 (unsigned) uxTaskGetStackHighWaterMark(NULL), AUDIO_TASK_STACK);
+                 (unsigned) s_sent, (unsigned) s_failed,
+                 (unsigned) s_queue_dropped,
+                 (unsigned) uxTaskGetStackHighWaterMark(NULL), CAPTURE_TASK_STACK);
 
         /* Half the samples being exactly zero is the signature of reading two
          * slots when the microphone drives one. Named rather than left to be
@@ -470,8 +496,54 @@ static void audio_task(void *arg)
         peak = 0;
         lo = INT16_MAX;
         hi = INT16_MIN;
-        n = sent = failed = zeros = dups = 0;
+        n = zeros = dups = 0;
+        s_sent = s_failed = s_queue_dropped = 0;
         win_t0 = now;
+    }
+}
+
+/* The other half of the pair: take a finished frame and send it.
+ *
+ * Blocks for as long as the transport makes it, which is the point -- what it
+ * waits on is now behind the microphone rather than in front of it. */
+static void audio_send_task(void *arg)
+{
+    (void) arg;
+    audio_frame_t f;
+
+    for (;;) {
+        if (xQueueReceive(s_frames, &f, portMAX_DELAY) != pdTRUE) {
+            continue;
+        }
+
+        /* Stand down while a firmware image is being written, for the reason
+         * the camera does: the upload and this share one association, and
+         * programming flash stops every task running from flash. Frames are
+         * dropped rather than held, since by the time the write finishes they
+         * are long stale. */
+        if (bitbang_httpd_ota_active()) {
+            continue;
+        }
+
+        listener_t sending[MAX_LISTENERS];
+        int nsending = 0;
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        for (int i = 0; i < MAX_LISTENERS; i++) {
+            if (s_listeners[i].dc != NULL && s_listeners[i].subscribed) {
+                sending[nsending++] = s_listeners[i];
+            }
+        }
+        xSemaphoreGive(s_lock);
+
+        for (int v = 0; v < nsending; v++) {
+            WEBRTC_STATUS st = app_webrtc_send_data_channel_message(
+                sending[v].peer, sending[v].dc, true, f.buf, f.len);
+            if (st == WEBRTC_STATUS_SUCCESS) {
+                s_sent++;
+            } else {
+                s_failed++;
+            }
+        }
     }
 }
 
@@ -539,33 +611,41 @@ esp_err_t audio_stream_start(void)
              MIC_I2S_BCLK_GPIO, MIC_I2S_WS_GPIO, MIC_I2S_DIN_GPIO,
              CAPTURE_RATE, SAMPLE_RATE);
 
-    /* The same stack video gets, and for the same reason: a send descends
-     * through SCTP, DTLS and mbedtls, which is deep regardless of how small
-     * the message is. 4 KB here did not fault -- it overflowed into the heap
-     * next door, which is where i2s_new_channel had just put the DMA
-     * descriptors, and the symptom was i2s_channel_read timing out forever
-     * from the first send onward while everything else kept running.
-     *
-     * In PSRAM because internal RAM is the scarce pool on this part, and a
-     * task whose stack is external must not run while the flash cache is
-     * disabled -- this one only captures and sends, and nothing here writes
-     * flash after startup.
-     *
-     * Below the camera and the video sender in priority, on purpose: audio
-     * must not be why a frame is missed, or the contention this component
-     * exists to measure is not what is being measured. Starving it costs
-     * samples and nothing else, since the I2S receive ISR drops its oldest
-     * buffer when the queue is full rather than stopping. */
-    static StaticTask_t audio_tcb;
-    StackType_t *audio_stack = heap_caps_malloc(AUDIO_TASK_STACK,
-                                                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (audio_stack == NULL) {
-        ESP_LOGE(TAG, "no PSRAM for the audio task stack");
+    s_frames = xQueueCreate(AUDIO_QUEUE_DEPTH, sizeof(audio_frame_t));
+    if (s_frames == NULL) {
+        ESP_LOGE(TAG, "no memory for the frame queue");
         return ESP_ERR_NO_MEM;
     }
-    if (xTaskCreateStatic(audio_task, "audio", AUDIO_TASK_STACK, NULL, 3,
-                          audio_stack, &audio_tcb) == NULL) {
-        ESP_LOGE(TAG, "could not start the audio task");
+
+    /* Both stacks in PSRAM: internal RAM is the scarce pool on this part. A
+     * task whose stack is external must not run while the flash cache is
+     * disabled, and neither of these writes flash after startup.
+     *
+     * The send task takes what the video sender takes, because it descends
+     * the same way through SCTP, DTLS and mbedtls. 4 KB here did not fault --
+     * it overflowed into the heap next door, where i2s_new_channel had just
+     * put the DMA descriptors, and the symptom was i2s_channel_read timing
+     * out forever from the first send onward.
+     *
+     * Priorities are the whole point of the split. Capture sits above the
+     * video sender because it has a hard deadline and almost no work to do:
+     * a read, a decimation and 320 table lookups, then it is asleep again.
+     * Sending sits below everything, because it has no deadline at all --
+     * what it waits for costs a frame of audio, not a second of it. */
+    static StaticTask_t capture_tcb, send_tcb;
+    StackType_t *capture_stack = heap_caps_malloc(CAPTURE_TASK_STACK,
+                                                  MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    StackType_t *send_stack = heap_caps_malloc(SEND_TASK_STACK,
+                                               MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (capture_stack == NULL || send_stack == NULL) {
+        ESP_LOGE(TAG, "no PSRAM for the audio task stacks");
+        return ESP_ERR_NO_MEM;
+    }
+    if (xTaskCreateStatic(audio_send_task, "audio_tx", SEND_TASK_STACK, NULL, 3,
+                          send_stack, &send_tcb) == NULL ||
+        xTaskCreateStatic(audio_capture_task, "audio_rx", CAPTURE_TASK_STACK, NULL, 6,
+                          capture_stack, &capture_tcb) == NULL) {
+        ESP_LOGE(TAG, "could not start the audio tasks");
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;
