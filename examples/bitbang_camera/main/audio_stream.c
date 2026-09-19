@@ -46,15 +46,48 @@ static const char *TAG = "audio";
 
 #if AUDIO_STREAM_SUPPORTED
 
-/* 16 kHz because echo cancellation needs it and two-way audio is the obvious
- * next thing to want -- not because listening does. Picking 8 kHz now means
- * picking again later. See av-streaming-api.md. */
+/* 16 kHz out, because echo cancellation needs it and two-way audio is the
+ * obvious next thing to want -- not because listening does. Picking 8 kHz now
+ * means picking again later. See av-streaming-api.md. */
 #define SAMPLE_RATE 16000
+
+/* Captured at 48 kHz and decimated, because the microphone will not run at
+ * 16 kHz.
+ *
+ * Clocked at 16 kHz it holds each sample for two frames: the stream arrives at
+ * the right rate carrying half the content, which showed up as 60% of samples
+ * equalling the one before. Espressif's own board package for this board runs
+ * this part at 48 kHz (esp-bsp, bsp_audio.c), which is the clue that 16 kHz is
+ * outside what it supports rather than merely unusual.
+ *
+ * 48 kHz divides by exactly 3, so no resampling arithmetic is needed. */
+#define CAPTURE_RATE   48000
+#define DECIMATE       (CAPTURE_RATE / SAMPLE_RATE)
 
 /* 20 ms a frame, which is what every codec under consideration wants. At
  * u-law that is 320 bytes of payload, so a frame is always one chunk and the
  * fragment alignment that matters for video does not arise here. */
 #define FRAME_SAMPLES (SAMPLE_RATE / 50)
+
+/* Captured as stereo and halved here, rather than asked for as mono.
+ *
+ * I2S_SLOT_MODE_MONO makes the driver set rx_mono and rx_mono_fst_vld
+ * (i2s_hal.c:185) on top of the channel mask, and the two together produced a
+ * stream at the right rate carrying every sample twice -- 60% of samples
+ * equal to the one before, so 16 kHz of stream holding 8 kHz of content.
+ *
+ * Stereo is the configuration there is direct evidence for: with both slots
+ * captured the microphone lands on the even samples and the odd ones read a
+ * true zero, which is what the first bring-up run showed before any of this
+ * was tuned. Keeping the even ones is a subscript rather than a register
+ * whose behavior has to be inferred.
+ *
+ * It costs twice the DMA bandwidth for samples that are discarded, which at
+ * these rates is not worth a cleverer answer.
+ *
+ * Both slots and three input frames per output sample, so one 20 ms frame is
+ * 960 stereo pairs in and 320 mono samples out. */
+#define CAPTURE_SAMPLES (FRAME_SAMPLES * DECIMATE * 2)
 
 /* Same 16 byte header as video, same field order. One format and one parser
  * across both components is the point; see VIDEO_CHUNK_HEADER in
@@ -236,10 +269,12 @@ static void audio_task(void *arg)
 {
     (void) arg;
 
+    int16_t *raw = malloc(CAPTURE_SAMPLES * sizeof(int16_t));
     int16_t *pcm = malloc(FRAME_SAMPLES * sizeof(int16_t));
     uint8_t *chunk = malloc(AUDIO_CHUNK_HEADER + FRAME_SAMPLES);
-    if (pcm == NULL || chunk == NULL) {
+    if (raw == NULL || pcm == NULL || chunk == NULL) {
         ESP_LOGE(TAG, "no memory for a capture frame");
+        free(raw);
         free(pcm);
         free(chunk);
         vTaskDelete(NULL);
@@ -252,11 +287,13 @@ static void audio_task(void *arg)
     int32_t peak = 0, lo = INT16_MAX, hi = INT16_MIN;
     uint32_t n = 0, sent = 0, failed = 0, zeros = 0, dups = 0;
     int64_t win_t0 = esp_timer_get_time();
+    int64_t slot_sum[2] = { 0, 0 }, slot_sq[2] = { 0, 0 };
+    uint32_t slot_n = 0;
 
     for (;;) {
         size_t got = 0;
-        esp_err_t err = i2s_channel_read(s_rx, pcm,
-                                         FRAME_SAMPLES * sizeof(int16_t),
+        esp_err_t err = i2s_channel_read(s_rx, raw,
+                                         CAPTURE_SAMPLES * sizeof(int16_t),
                                          &got, pdMS_TO_TICKS(1000));
         if (err != ESP_OK) {
             /* Timing out means the peripheral is enabled but no clock is
@@ -266,10 +303,43 @@ static void audio_task(void *arg)
             continue;
         }
 
-        size_t count = got / sizeof(int16_t);
-        if (!dumped && count > 0) {
-            dumped = dump_samples(pcm, count);
+        /* Dumped before the slots are separated, because how the two
+         * interleave is exactly what the dump is for. */
+        size_t frames = (got / sizeof(int16_t)) / 2;
+        if (!dumped && frames > 0) {
+            dumped = dump_samples(raw, frames * 2);
         }
+
+        /* Keep the microphone's slot, and average each run of DECIMATE input
+         * frames into one output sample.
+         *
+         * Which slot the microphone drives is a property of the board's L/R
+         * strap rather than something to assume, so the quiet one is measured
+         * and a mismatch is said out loud instead of producing silence nobody
+         * can explain.
+         *
+         * Averaging rather than picking every third sample: a boxcar of three
+         * is a crude low-pass, but taking one and discarding two folds
+         * everything above 8 kHz back into the band. Cheap, and much better
+         * than nothing. */
+        size_t count = frames / DECIMATE;
+        for (size_t i = 0; i < count; i++) {
+            int32_t acc = 0;
+            for (size_t k = 0; k < DECIMATE; k++) {
+                int32_t a = raw[2 * (i * DECIMATE + k)];
+                int32_t b = raw[2 * (i * DECIMATE + k) + 1];
+                /* Both slots are tracked so the window can tell which one is
+                 * carrying signal. Variance, not energy: the unused slot on
+                 * this board sits at 0x8000, and a stuck rail has enormous
+                 * energy and no variance at all. Comparing energy said the
+                 * dead slot was the loud one. */
+                slot_sum[0] += a;  slot_sq[0] += (int64_t) a * a;
+                slot_sum[1] += b;  slot_sq[1] += (int64_t) b * b;
+                acc += a;
+            }
+            pcm[i] = (int16_t) (acc / DECIMATE);
+        }
+        slot_n += count * DECIMATE;
 
         for (size_t i = 0; i < count; i++) {
             int32_t v = pcm[i];
@@ -371,6 +441,31 @@ static void audio_task(void *arg)
                           "nothing drives?", (unsigned) (100 * zeros / n));
         }
 
+        /* Both slots, reported rather than judged.
+         *
+         * Which one the microphone drives is the board's L/R strap, and two
+         * attempts at deciding automatically were both wrong on this board:
+         * the unused slot alternates between 0x8000 and 0x0000, so it beats
+         * quiet speech on energy and on variance alike. A rule that has to
+         * recognize garbage is a rule that will meet garbage it does not
+         * recognize.
+         *
+         * So print both, once, and let the reader see it. On this board the
+         * kept slot reads tens and the other reads tens of thousands, and
+         * which is the microphone is obvious to a person and evidently not to
+         * a threshold. */
+        if (slot_n > 0) {
+            static bool said;
+            if (!said) {
+                said = true;
+                ESP_LOGW(TAG, "slot rms: kept %.0f, other %.0f",
+                         sqrt((double) slot_sq[0] / slot_n),
+                         sqrt((double) slot_sq[1] / slot_n));
+            }
+            slot_sum[0] = slot_sum[1] = slot_sq[0] = slot_sq[1] = 0;
+            slot_n = 0;
+        }
+
         sumsq = sum = 0;
         peak = 0;
         lo = INT16_MAX;
@@ -412,12 +507,12 @@ esp_err_t audio_stream_start(void)
     }
 
     i2s_std_config_t cfg = {
-        .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(SAMPLE_RATE),
-        /* A MEMS microphone picks which slot it drives from its L/R pin, so a
-         * correctly wired part strapped to the other slot reads as silence.
-         * Left is right for this board. */
+        .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(CAPTURE_RATE),
+        /* Stereo on purpose; see CAPTURE_SAMPLES. Both slots are captured and
+         * the dead one is dropped in software, because asking the driver for
+         * mono turns on a duplicating register as well as the slot mask. */
         .slot_cfg = I2S_STD_PHILIP_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT,
-                                                       I2S_SLOT_MODE_MONO),
+                                                       I2S_SLOT_MODE_STEREO),
         .gpio_cfg = {
             .mclk = I2S_GPIO_UNUSED,
             .bclk = MIC_I2S_BCLK_GPIO,
@@ -427,21 +522,6 @@ esp_err_t audio_stream_start(void)
             .invert_flags = { .mclk_inv = false, .bclk_inv = false, .ws_inv = false },
         },
     };
-
-    /* Set after the macro, because on this part the macro does not.
-     *
-     * I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG honors I2S_SLOT_MODE_MONO in the
-     * slot mask only on the original ESP32 and the S2. Every other target,
-     * this one included, gets slot_mask = I2S_STD_SLOT_BOTH regardless, so
-     * the hardware samples both slots, the microphone drives one, and reads
-     * come back as L,0,L,0 at twice the intended rate. The symptoms are
-     * survivable-looking and wrong in every direction: RMS halved by the
-     * interleaved silence, and audio that would play at double speed.
-     *
-     * The hardware does support it -- i2s_ll_rx_select_std_slot maps
-     * I2S_STD_SLOT_LEFT to a one-slot channel mask -- it just has to be
-     * asked. */
-    cfg.slot_cfg.slot_mask = I2S_STD_SLOT_LEFT;
 
     err = i2s_channel_init_std_mode(s_rx, &cfg);
     if (err != ESP_OK) {
@@ -454,8 +534,10 @@ esp_err_t audio_stream_start(void)
         return err;
     }
 
-    ESP_LOGW(TAG, "microphone on bclk %d, ws %d, din %d at %d Hz mono, u-law",
-             MIC_I2S_BCLK_GPIO, MIC_I2S_WS_GPIO, MIC_I2S_DIN_GPIO, SAMPLE_RATE);
+    ESP_LOGW(TAG, "microphone on bclk %d, ws %d, din %d: %d Hz stereo in, "
+                  "%d Hz mono out, u-law",
+             MIC_I2S_BCLK_GPIO, MIC_I2S_WS_GPIO, MIC_I2S_DIN_GPIO,
+             CAPTURE_RATE, SAMPLE_RATE);
 
     /* The same stack video gets, and for the same reason: a send descends
      * through SCTP, DTLS and mbedtls, which is deep regardless of how small
