@@ -232,7 +232,7 @@ void audio_stream_channel_open(void *dc, const char *label, const char *peer_id)
     }
 
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    int slot = -1;
+    int slot = -1, idle = -1;
     for (int i = 0; i < MAX_LISTENERS; i++) {
         if (s_listeners[i].dc == dc) {
             slot = i;                       /* re-opened on the same handle */
@@ -241,6 +241,17 @@ void audio_stream_channel_open(void *dc, const char *label, const char *peer_id)
         if (s_listeners[i].dc == NULL && slot < 0) {
             slot = i;
         }
+        if (!s_listeners[i].subscribed && idle < 0) {
+            idle = i;
+        }
+    }
+    /* A slot is the sender's resource, so one held by a page that never asked
+     * for audio has no claim on it when somebody else needs it. The same
+     * reasoning as the video path, and the same failure without it: slots
+     * filled with handles nobody reclaimed and every later page refused. */
+    if (slot < 0 && idle >= 0) {
+        ESP_LOGW(TAG, "reclaiming listener %d, which never subscribed", idle);
+        slot = idle;
     }
     if (slot >= 0) {
         s_listeners[slot].dc = dc;
@@ -257,6 +268,27 @@ void audio_stream_channel_open(void *dc, const char *label, const char *peer_id)
         ESP_LOGI(TAG, "listener %d has an audio channel", slot);
     } else {
         ESP_LOGW(TAG, "no free audio listener slot");
+    }
+}
+
+/* Give a slot back. Matched by handle rather than by peer, because the handle
+ * is what the sender has when a send fails. */
+static void drop_listener(void *dc)
+{
+    int slot = -1;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    for (int i = 0; i < MAX_LISTENERS; i++) {
+        if (s_listeners[i].dc == dc) {
+            s_listeners[i].dc = NULL;
+            s_listeners[i].peer[0] = '\0';
+            s_listeners[i].subscribed = false;
+            slot = i;
+            break;
+        }
+    }
+    xSemaphoreGive(s_lock);
+    if (slot >= 0) {
+        ESP_LOGI(TAG, "listener %d went away", slot);
     }
 }
 
@@ -585,8 +617,24 @@ static void audio_send_task(void *arg)
                 sending[v].peer, sending[v].dc, true, f.buf, f.len);
             if (st == WEBRTC_STATUS_SUCCESS) {
                 s_sent++;
-            } else {
-                s_failed++;
+                continue;
+            }
+            s_failed++;
+
+            /* The peer no longer resolves to a session: the browser
+             * refreshed, navigated away, or closed the tab. Every later frame
+             * fails the same way, so the slot is gone unless it is taken
+             * back here.
+             *
+             * Without this a refresh leaks a slot. Three of them filled the
+             * list with dead handles, the sender spent its life failing
+             * against them at seventeen frames a second, and every new page
+             * was refused with "no free audio listener slot" until the device
+             * was power cycled. The video path has reclaimed slots from the
+             * start -- see viewer_drop -- and this list was given its own
+             * copy of the bookkeeping without its own copy of that. */
+            if (st == WEBRTC_STATUS_INVALID_ARG || st == WEBRTC_STATUS_NULL_ARG) {
+                drop_listener(sending[v].dc);
             }
         }
     }
