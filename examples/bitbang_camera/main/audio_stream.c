@@ -33,6 +33,7 @@
 #include "freertos/semphr.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "esp_heap_caps.h"
 #include "app_webrtc.h"
 #include "board_config.h"
 
@@ -60,6 +61,9 @@ static const char *TAG = "audio";
  * camera_server.c for the layout and why it is on every chunk. */
 #define AUDIO_CHUNK_HEADER  16
 #define AUDIO_FLAG_KEYFRAME 0x0001
+
+/* See audio_stream_start for why this is as large as the video sender's. */
+#define AUDIO_TASK_STACK (24 * 1024)
 
 #define MAX_LISTENERS CONFIG_KVS_MAX_CONCURRENT_STREAMS
 
@@ -246,7 +250,8 @@ static void audio_task(void *arg)
     uint32_t frame_id = 0;
     int64_t sumsq = 0, sum = 0;
     int32_t peak = 0, lo = INT16_MAX, hi = INT16_MIN;
-    uint32_t n = 0, sent = 0, failed = 0;
+    uint32_t n = 0, sent = 0, failed = 0, zeros = 0, dups = 0;
+    int64_t win_t0 = esp_timer_get_time();
 
     for (;;) {
         size_t got = 0;
@@ -270,6 +275,12 @@ static void audio_task(void *arg)
             int32_t v = pcm[i];
             sum += v;
             sumsq += (int64_t) v * v;
+            if (v == 0) zeros++;
+            /* Every sample equalling the one before it is what a stream
+             * carrying each sample twice looks like: the rate measures
+             * correct and half the bandwidth is gone. Quiet audio repeats
+             * sometimes, so this is a proportion rather than a flag. */
+            if (i > 0 && v == pcm[i - 1]) dups++;
             if (v < lo) lo = v;
             if (v > hi) hi = v;
             if (v < 0) v = -v;
@@ -330,17 +341,42 @@ static void audio_task(void *arg)
          * prints a bound instead of -inf. */
         double dbfs = rms > 0.0 ? 20.0 * log10(rms / 32768.0) : -120.0;
 
-        ESP_LOGW(TAG, "%u samples: peak %d, rms %.0f (%.1f dBFS), "
-                      "min %d, max %d, mean %.1f | %u sent, %u failed",
-                 (unsigned) n, (int) peak, rms, dbfs,
+        int64_t now = esp_timer_get_time();
+        /* Measured, not assumed. A wrong slot mask or clock divider delivers
+         * samples at the wrong rate, and every other statistic here still
+         * looks plausible while it happens -- the only tell is that a second
+         * of audio did not take a second to capture. Audio that arrives at
+         * twice its rate plays at double speed, which is a thing to find here
+         * rather than in a renderer. */
+        double hz = (double) n / ((double) (now - win_t0) / 1000000.0);
+
+        /* The headroom is reported rather than assumed. A 4 KB stack here
+         * overflowed into the I2S descriptors without faulting, and the only
+         * symptom was reads timing out -- so the number that would have named
+         * it immediately is worth printing. */
+        ESP_LOGW(TAG, "%u samples at %.0f Hz: peak %d, rms %.0f (%.1f dBFS), "
+                      "min %d, max %d, mean %.1f, %u%% repeats | %u sent, %u failed, "
+                      "stack %u of %u free",
+                 (unsigned) n, hz, (int) peak, rms, dbfs,
                  (int) lo, (int) hi, (double) sum / (double) n,
-                 (unsigned) sent, (unsigned) failed);
+                 (unsigned) (100 * dups / n),
+                 (unsigned) sent, (unsigned) failed,
+                 (unsigned) uxTaskGetStackHighWaterMark(NULL), AUDIO_TASK_STACK);
+
+        /* Half the samples being exactly zero is the signature of reading two
+         * slots when the microphone drives one. Named rather than left to be
+         * spotted in a hex dump, because everything else still looks fine. */
+        if (zeros > n / 3) {
+            ESP_LOGE(TAG, "%u%% of samples are exactly zero -- reading a slot "
+                          "nothing drives?", (unsigned) (100 * zeros / n));
+        }
 
         sumsq = sum = 0;
         peak = 0;
         lo = INT16_MAX;
         hi = INT16_MIN;
-        n = sent = failed = 0;
+        n = sent = failed = zeros = dups = 0;
+        win_t0 = now;
     }
 }
 
@@ -377,9 +413,9 @@ esp_err_t audio_stream_start(void)
 
     i2s_std_config_t cfg = {
         .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(SAMPLE_RATE),
-        /* Mono takes the left slot. A MEMS microphone picks which slot it
-         * drives from its L/R pin, so a correctly wired part strapped right
-         * reads as perfect silence. First thing to try if nothing moves. */
+        /* A MEMS microphone picks which slot it drives from its L/R pin, so a
+         * correctly wired part strapped to the other slot reads as silence.
+         * Left is right for this board. */
         .slot_cfg = I2S_STD_PHILIP_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT,
                                                        I2S_SLOT_MODE_MONO),
         .gpio_cfg = {
@@ -391,6 +427,21 @@ esp_err_t audio_stream_start(void)
             .invert_flags = { .mclk_inv = false, .bclk_inv = false, .ws_inv = false },
         },
     };
+
+    /* Set after the macro, because on this part the macro does not.
+     *
+     * I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG honors I2S_SLOT_MODE_MONO in the
+     * slot mask only on the original ESP32 and the S2. Every other target,
+     * this one included, gets slot_mask = I2S_STD_SLOT_BOTH regardless, so
+     * the hardware samples both slots, the microphone drives one, and reads
+     * come back as L,0,L,0 at twice the intended rate. The symptoms are
+     * survivable-looking and wrong in every direction: RMS halved by the
+     * interleaved silence, and audio that would play at double speed.
+     *
+     * The hardware does support it -- i2s_ll_rx_select_std_slot maps
+     * I2S_STD_SLOT_LEFT to a one-slot channel mask -- it just has to be
+     * asked. */
+    cfg.slot_cfg.slot_mask = I2S_STD_SLOT_LEFT;
 
     err = i2s_channel_init_std_mode(s_rx, &cfg);
     if (err != ESP_OK) {
@@ -406,10 +457,32 @@ esp_err_t audio_stream_start(void)
     ESP_LOGW(TAG, "microphone on bclk %d, ws %d, din %d at %d Hz mono, u-law",
              MIC_I2S_BCLK_GPIO, MIC_I2S_WS_GPIO, MIC_I2S_DIN_GPIO, SAMPLE_RATE);
 
-    /* Low priority on purpose: this must not be what makes the camera miss a
-     * frame, or the contention measurement this component exists for is
-     * measuring the wrong thing. */
-    if (xTaskCreate(audio_task, "audio", 4096, NULL, 3, NULL) != pdPASS) {
+    /* The same stack video gets, and for the same reason: a send descends
+     * through SCTP, DTLS and mbedtls, which is deep regardless of how small
+     * the message is. 4 KB here did not fault -- it overflowed into the heap
+     * next door, which is where i2s_new_channel had just put the DMA
+     * descriptors, and the symptom was i2s_channel_read timing out forever
+     * from the first send onward while everything else kept running.
+     *
+     * In PSRAM because internal RAM is the scarce pool on this part, and a
+     * task whose stack is external must not run while the flash cache is
+     * disabled -- this one only captures and sends, and nothing here writes
+     * flash after startup.
+     *
+     * Below the camera and the video sender in priority, on purpose: audio
+     * must not be why a frame is missed, or the contention this component
+     * exists to measure is not what is being measured. Starving it costs
+     * samples and nothing else, since the I2S receive ISR drops its oldest
+     * buffer when the queue is full rather than stopping. */
+    static StaticTask_t audio_tcb;
+    StackType_t *audio_stack = heap_caps_malloc(AUDIO_TASK_STACK,
+                                                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (audio_stack == NULL) {
+        ESP_LOGE(TAG, "no PSRAM for the audio task stack");
+        return ESP_ERR_NO_MEM;
+    }
+    if (xTaskCreateStatic(audio_task, "audio", AUDIO_TASK_STACK, NULL, 3,
+                          audio_stack, &audio_tcb) == NULL) {
         ESP_LOGE(TAG, "could not start the audio task");
         return ESP_ERR_NO_MEM;
     }
