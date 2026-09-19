@@ -25,6 +25,7 @@
 #include "nvs_flash.h"
 #include "esp_ota_ops.h"
 #include "esp_app_desc.h"
+#include "esp_timer.h"
 #include "com/amazonaws/kinesis/video/utils/Include.h"
 #include "esp_log.h"
 #include "esp_heap_caps.h"
@@ -95,6 +96,9 @@ static void on_message(const char *json, size_t len, void *user)
     ESP_LOGI(TAG, "<- %.*s", (int) (len > 400 ? 400 : len), json);
 }
 
+/* Armed by watch_probation below, stopped the moment signaling registers. */
+static esp_timer_handle_t s_probation_timer;
+
 /* Accept the running image, but only once it has proved it can be reached.
  *
  * With rollback enabled an image written by OTA boots on probation, and the
@@ -119,6 +123,13 @@ static void mark_running_image_valid(void)
     }
     done = true;
 
+    /* Before the early returns below, so no path out of here leaves the
+     * deadline armed once registration has happened. Null unless this image
+     * came up on probation, and stopping an expired timer is harmless. */
+    if (s_probation_timer != NULL) {
+        esp_timer_stop(s_probation_timer);
+    }
+
     const esp_partition_t *running = esp_ota_get_running_partition();
     esp_ota_img_states_t state;
     if (running == NULL || esp_ota_get_state_partition(running, &state) != ESP_OK) {
@@ -135,6 +146,60 @@ static void mark_running_image_valid(void)
     } else {
         ESP_LOGE(TAG, "could not accept this image; it will roll back on reset");
     }
+}
+
+/* How long an image gets to register before it is treated as a bad update.
+ *
+ * Registering normally takes seconds. The reason for so much slack is that a
+ * device cannot tell "this update broke the network" from "the network is down
+ * right now", and ten minutes is past any outage worth waiting out.
+ *
+ * Erring long is the right way round. Reverting a good image costs one more
+ * upload; failing to revert a bad one costs somebody a trip to the device with
+ * a USB cable. It also cannot loop: whatever the bootloader falls back to is
+ * VALID rather than on probation, so if the network really is down that image
+ * simply keeps running and nothing reverts again. */
+#define PROBATION_LIMIT_US (10 * 60 * 1000000LL)
+
+static void probation_expired(void *arg)
+{
+    (void) arg;
+    /* Reached only while still unaccepted -- registering stops this timer. The
+     * restart is the whole mechanism: rollback happens in the bootloader, and
+     * without a reset it never runs. An image that boots and keeps running but
+     * cannot be reached is the one failure that produces no reset of its own,
+     * which is exactly why this exists. */
+    ESP_LOGE(TAG, "on probation and never registered; restarting to roll back");
+    esp_restart();
+}
+
+/* Arm the deadline, but only for an image that is actually on probation. */
+static void watch_probation(void)
+{
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    esp_ota_img_states_t state;
+
+    if (running == NULL || esp_ota_get_state_partition(running, &state) != ESP_OK) {
+        return;
+    }
+    if (state != ESP_OTA_IMG_PENDING_VERIFY) {
+        return;
+    }
+
+    const esp_timer_create_args_t args = {
+        .callback = probation_expired,
+        .name = "probation",
+    };
+    if (esp_timer_create(&args, &s_probation_timer) != ESP_OK) {
+        /* Without the timer the image can still be accepted normally; what is
+         * lost is the recovery if it never is. Worth saying so rather than
+         * leaving the weaker guarantee silent. */
+        ESP_LOGE(TAG, "no probation timer; this image will not roll itself back");
+        return;
+    }
+    esp_timer_start_once(s_probation_timer, PROBATION_LIMIT_US);
+    ESP_LOGW(TAG, "%s is on probation, %d minutes to register",
+             running->label, (int) (PROBATION_LIMIT_US / 60000000LL));
 }
 
 static void on_state(bitbang_protocol_state_t state, void *user)
@@ -200,6 +265,10 @@ void app_main(void)
         snprintf(build_id + i * 2, 3, "%02x", desc->app_elf_sha256[i]);
     }
     ESP_LOGI(TAG, "BitBang camera, build %s", build_id);
+
+    /* Early, so the clock on a bad update starts before anything that could
+     * hang. Arms nothing unless this image arrived by OTA and is unaccepted. */
+    watch_probation();
 
     /* Before anything reads the uid. On a blank device this generates an
      * RSA-2048 key, which is slow enough to be worth the log line it
