@@ -73,6 +73,34 @@ typedef struct {
     size_t len;
 } bb_work_t;
 
+/* Tell one peer that its connection attempt was refused, and why.
+ *
+ * The same envelope the server already relays for answers and candidates:
+ * a type, the client it is meant for, and a short machine-readable reason
+ * the browser maps to something a person can read. Best effort -- if this
+ * cannot be sent the browser falls back to timing out, which is exactly
+ * where it was before. */
+static void send_peer_error(const char *peer_id, const char *reason)
+{
+    cJSON *root = cJSON_CreateObject();
+    if (root == NULL) {
+        return;
+    }
+    cJSON_AddStringToObject(root, "type", "error");
+    cJSON_AddStringToObject(root, "client_id", peer_id ? peer_id : "");
+    cJSON_AddStringToObject(root, "message", reason);
+
+    char *json = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (json == NULL) {
+        return;
+    }
+    if (bitbang_protocol_send(json, strlen(json)) != 0) {
+        ESP_LOGW(TAG, "could not tell %s about %s", peer_id ? peer_id : "?", reason);
+    }
+    free(json);
+}
+
 static void offer_task_fn(void *arg)
 {
     (void) arg;
@@ -122,6 +150,24 @@ static void offer_task_fn(void *arg)
             int orc = app_webrtc_trigger_offer(msg.peer_client_id);
             if (orc != 0) {
                 ESP_LOGE(TAG, "trigger_offer failed: %d", orc);
+                /* Say why, when the why is worth saying.
+                 *
+                 * Failing here used to be the end of it: no offer was sent
+                 * and nothing was told to the browser, which waited out its
+                 * timeout and reported the device as not responding. For a
+                 * device that is simply full that is both wrong and unhelpful
+                 * -- it is responding, it has no room, and those want
+                 * different things from whoever is looking at the screen.
+                 *
+                 * Only capacity is reported. The other ways this call fails
+                 * are internal, and a browser can do nothing useful with
+                 * them; they stay in the log where they belong. */
+                uint32_t active = 0, max = 0;
+                if (app_webrtc_at_capacity(&active, &max)) {
+                    ESP_LOGW(TAG, "refusing %s: %u of %u sessions in use",
+                             msg.peer_client_id, (unsigned) active, (unsigned) max);
+                    send_peer_error(msg.peer_client_id, "device_busy");
+                }
             }
         } else if (g.on_msg_received) {
             g.on_msg_received(g.custom_data, &msg);
