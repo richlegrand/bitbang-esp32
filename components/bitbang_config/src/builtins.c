@@ -31,6 +31,10 @@ static const char *const LOG_LEVELS[] = {
 
 static const char *s_log_level = LOG_DEFAULT_NAME;
 
+/* The global level as a number, kept beside the name because unpinning has to
+ * hand a tag back to it and cannot get there from a string. */
+static esp_log_level_t s_global_level = (esp_log_level_t) CONFIG_LOG_DEFAULT_LEVEL;
+
 static const char *log_level_get(void) { return s_log_level; }
 
 /* Tags held below the global level. Small and fixed: a device has a handful of
@@ -39,6 +43,19 @@ static const char *log_level_get(void) { return s_log_level; }
 #define MAX_PINS 8
 static struct { const char *tag; int ceiling; } s_pins[MAX_PINS];
 static size_t s_pin_count;
+
+/* Matched by string rather than pointer. Tags are literals in practice, but a
+ * caller that builds one has every right to expect the same name to mean the
+ * same pin. */
+static size_t find_pin(const char *tag)
+{
+    for (size_t i = 0; i < s_pin_count; i++) {
+        if (strcmp(s_pins[i].tag, tag) == 0) {
+            return i;
+        }
+    }
+    return s_pin_count;
+}
 
 static void apply_pins(esp_log_level_t global)
 {
@@ -56,6 +73,33 @@ esp_err_t bitbang_config_log_pin(const char *tag, int ceiling)
     if (tag == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
+
+    size_t at = find_pin(tag);
+
+    /* Negative lifts the pin and hands the tag back to the global level.
+     * Without this a caller that quietens something for a while has no way to
+     * stop: re-pinning at the old ceiling would leave the tag capped there
+     * forever, unable to follow the level someone picks on the config page. */
+    if (ceiling < 0) {
+        if (at == s_pin_count) {
+            return ESP_ERR_NOT_FOUND;
+        }
+        s_pins[at] = s_pins[s_pin_count - 1];
+        s_pin_count--;
+        esp_log_level_set(tag, s_global_level);
+        return ESP_OK;
+    }
+
+    /* Re-pinning a tag moves its ceiling rather than adding a second entry.
+     * Appending would spend a slot per call and start failing on the ninth,
+     * which turns a pin taken and released around some operation into a
+     * component that stops working after eight of them. */
+    if (at < s_pin_count) {
+        s_pins[at].ceiling = ceiling;
+        esp_log_level_set(tag, (esp_log_level_t) ceiling);
+        return ESP_OK;
+    }
+
     if (s_pin_count >= MAX_PINS) {
         return ESP_ERR_NO_MEM;
     }
@@ -79,6 +123,7 @@ static esp_err_t log_level_set(const char *v, char *err, size_t errlen)
             break;
         }
     }
+    s_global_level = lvl;
     esp_log_level_set("*", lvl);
     /* After the wildcard, never before: "*" overwrites every per-tag level. */
     apply_pins(lvl);
