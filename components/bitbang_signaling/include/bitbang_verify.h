@@ -78,3 +78,26 @@ typedef void (*bitbang_channel_open_fn)(void *dc, const char *label,
                                         const char *peer_id);
 void bitbang_set_channel_open_handler(bitbang_channel_open_fn fn);
 bitbang_channel_open_fn bitbang_get_channel_open_handler(void);
+
+/* Told when a peer's connection is gone, so whatever was held for it can be
+ * released. The other half of the open handler above.
+ *
+ * By peer rather than by channel, for two reasons. The SDK has no working
+ * channel-close callback -- the type exists and is documented as not
+ * supported -- while peer disconnect it does report. And a peer is what a
+ * component actually holds things against: a slot belongs to whoever
+ * connected, not to one of the channels they opened.
+ *
+ * Without this, a component can only discover a departure by sending to it
+ * and failing, which means anything it is not currently sending to is
+ * invisible. That cost an afternoon: audio stopped sending to paused
+ * listeners, so a page waiting at its play button could never be reaped, its
+ * slot leaked, and the heuristic covering for it started taking slots from
+ * pages that were still there.
+ *
+ * Fires on DISCONNECTED and on FAILED, so it can arrive for a peer that was
+ * never fully up, and it may arrive more than once. Handlers should be happy
+ * to be told about a peer they are holding nothing for. */
+typedef void (*bitbang_peer_gone_fn)(const char *peer_id);
+void bitbang_set_peer_gone_handler(bitbang_peer_gone_fn fn);
+bitbang_peer_gone_fn bitbang_get_peer_gone_handler(void);

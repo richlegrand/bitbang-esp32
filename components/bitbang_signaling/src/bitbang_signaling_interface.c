@@ -160,6 +160,30 @@ static void on_dc_open(uint64_t custom, void *dc, const char *peer_id)
     }
 }
 
+/* The SDK reports peer disconnects as events, which is the only departure
+ * notice available: its data channel close callback exists as a type and is
+ * documented as not supported.
+ *
+ * DISCONNECTED and FAILED both arrive here as the same event, which is what a
+ * holder of resources wants -- a peer that failed and a peer that left are
+ * equally gone. */
+static void on_webrtc_event(app_webrtc_event_data_t *ev, void *ctx)
+{
+    (void) ctx;
+    if (ev == NULL || ev->event_id != APP_WEBRTC_EVENT_PEER_DISCONNECTED) {
+        return;
+    }
+    if (ev->peer_id[0] == '\0') {
+        /* Bridge mode raises this with no peer named. Nothing to release. */
+        return;
+    }
+
+    bitbang_peer_gone_fn fn = bitbang_get_peer_gone_handler();
+    if (fn != NULL) {
+        fn(ev->peer_id);
+    }
+}
+
 static void on_dc_message(uint64_t custom, void *dc, const char *peer_id,
                           bool is_binary, uint8_t *msg, uint32_t len)
 {
@@ -288,6 +312,13 @@ static WEBRTC_STATUS bbInit(void *signaling_cfg, void **ppClient)
 
     if (bitbang_protocol_init(&g.cfg, on_ws_message, on_ws_state, NULL) != 0) {
         return WEBRTC_STATUS_INTERNAL_ERROR;
+    }
+
+    /* Not fatal if it fails: everything else works, components just go back
+       to inferring a departure from a send that failed. */
+    if (app_webrtc_register_event_callback(on_webrtc_event, NULL) != 0) {
+        ESP_LOGW(TAG, "peer disconnect events unavailable; "
+                      "slots will only be reclaimed when a send fails");
     }
 
     *ppClient = &g;

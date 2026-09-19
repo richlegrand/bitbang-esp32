@@ -560,6 +560,18 @@ bitbang_channel_open_fn bitbang_get_channel_open_handler(void)
     return s_channel_open_fn;
 }
 
+static bitbang_peer_gone_fn s_peer_gone_fn;
+
+void bitbang_set_peer_gone_handler(bitbang_peer_gone_fn fn)
+{
+    s_peer_gone_fn = fn;
+}
+
+bitbang_peer_gone_fn bitbang_get_peer_gone_handler(void)
+{
+    return s_peer_gone_fn;
+}
+
 int bitbang_http_handle_request(const char *peer_id, void *dc,
                                 uint32_t stream,
                                 const uint8_t *frame, size_t len)

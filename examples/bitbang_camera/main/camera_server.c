@@ -247,6 +247,52 @@ static int on_control(const char *peer_id, void *dc, const char *type,
     return 0;
 }
 
+/* A peer left. Give back everything held for it, in both components.
+ *
+ * This is what the reclaim heuristics below were standing in for. They exist
+ * because the only departure notice either path had was a send that failed,
+ * which never comes for a viewer nobody is sending to -- so a page that
+ * merely connected held a slot until something else needed it badly enough
+ * to take it, and "needed it badly enough" could not tell a page that had
+ * gone from one that was waiting to be played.
+ *
+ * Told directly, neither path has to guess. The heuristics stay as a backstop
+ * for a peer that departs without the SDK noticing, but they should now be
+ * rare rather than routine -- "reusing viewer N, which never subscribed" in
+ * the log used to be the normal way a slot was recycled.
+ *
+ * Runs on the SDK's event thread with its callback list locked, so it takes
+ * two short mutexes and does nothing else. Anything slower added here stalls
+ * every other event in the SDK behind it. Neither lock is ever held across a
+ * send, and no path takes them before raising an event, so there is no way
+ * round this cycle -- which is worth keeping true. */
+static void on_peer_gone(const char *peer_id)
+{
+    if (peer_id == NULL || peer_id[0] == '\0') {
+        return;
+    }
+
+    int slot = -1;
+    xSemaphoreTake(s_viewers_lock, portMAX_DELAY);
+    for (int i = 0; i < MAX_VIEWERS; i++) {
+        if (s_video_viewers[i].dc != NULL &&
+            strcmp(s_video_viewers[i].peer, peer_id) == 0) {
+            s_video_viewers[i].dc = NULL;
+            s_video_viewers[i].peer[0] = '\0';
+            s_video_viewers[i].subscribed = false;
+            slot = i;
+            break;
+        }
+    }
+    xSemaphoreGive(s_viewers_lock);
+
+    if (slot >= 0) {
+        ESP_LOGI(TAG, "viewer %d released, peer gone", slot);
+    }
+
+    audio_stream_peer_gone(peer_id);
+}
+
 /* Registered by the signaling task while video_task is iterating, so the list
  * is held under a lock. It is short and taken once per frame, not per chunk. */
 static void on_channel_open(void *dc, const char *label, const char *peer_id)
@@ -1303,6 +1349,7 @@ esp_err_t camera_server_start(void)
              (unsigned) heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
              (unsigned) heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
     bitbang_set_channel_open_handler(on_channel_open);
+    bitbang_set_peer_gone_handler(on_peer_gone);
 
     err = httpd_start(&server, &config);
     if (err != ESP_OK) {
