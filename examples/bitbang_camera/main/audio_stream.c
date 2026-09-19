@@ -66,10 +66,35 @@ static const char *TAG = "audio";
 #define CAPTURE_RATE   48000
 #define DECIMATE       (CAPTURE_RATE / SAMPLE_RATE)
 
-/* 20 ms a frame, which is what every codec under consideration wants. At
- * u-law that is 320 bytes of payload, so a frame is always one chunk and the
- * fragment alignment that matters for video does not arise here. */
-#define FRAME_SAMPLES (SAMPLE_RATE / 50)
+/* 20 ms a read, which is what every codec under consideration wants, and what
+ * keeps the I2S ring shallow. The network frame is a multiple of it. */
+#define READ_MS      20
+#define READ_SAMPLES (SAMPLE_RATE / (1000 / READ_MS))
+
+/* How much audio goes in one message, which is a transport decision rather
+ * than a codec one.
+ *
+ * The transport's cost is per packet, not per byte: every send takes the SCTP
+ * association lock, and with video running the sender spends 0.7 to 0.9
+ * seconds of every second waiting for it. 20 ms frames ask for 50 of those a
+ * second to move 16 KB/s, and lose 30 to 60% of them. Sending the same bytes
+ * in thirds asks for 17.
+ *
+ * 20 ms is in av-streaming-api.md because Opus and ADPCM want 10 or 20 ms
+ * frames. u-law has no frame structure at all -- it is sample by sample -- so
+ * until one of those arrives the size is free to choose, and choosing it for
+ * the transport is the honest use of that freedom.
+ *
+ * 60 ms is 960 bytes of payload, 976 with the header: still inside one 1172
+ * byte SCTP fragment, so one message is still one packet. Above about 72 ms
+ * it becomes two and the benefit halves.
+ *
+ * The cost is latency and loss granularity. A dropped frame now takes 60 ms of
+ * audio with it rather than 20, which a renderer conceals less well. Worth
+ * measuring both ways rather than assuming. */
+#define FRAME_MS      60
+#define READS_PER_FRAME (FRAME_MS / READ_MS)
+#define FRAME_SAMPLES (READ_SAMPLES * READS_PER_FRAME)
 
 /* Captured as stereo and halved here, rather than asked for as mono.
  *
@@ -89,7 +114,7 @@ static const char *TAG = "audio";
  *
  * Both slots and three input frames per output sample, so one 20 ms frame is
  * 960 stereo pairs in and 320 mono samples out. */
-#define CAPTURE_SAMPLES (FRAME_SAMPLES * DECIMATE * 2)
+#define CAPTURE_SAMPLES (READ_SAMPLES * DECIMATE * 2)
 
 /* Same 16 byte header as video, same field order. One format and one parser
  * across both components is the point; see VIDEO_CHUNK_HEADER in
@@ -111,20 +136,24 @@ typedef struct {
     bool subscribed;
 } listener_t;
 
-/* One encoded frame, ready to send. Passed by value through the queue: it is
- * 338 bytes, and copying it twice costs less than the bookkeeping that owning
- * a pointer across two tasks would. */
+/* One encoded frame, ready to send. Passed by value through the queue: at
+ * FRAME_MS of u-law it is under a kilobyte, and copying it twice costs less
+ * than the bookkeeping that owning a pointer across two tasks would. */
 typedef struct {
     uint16_t len;
     uint8_t  buf[AUDIO_CHUNK_HEADER + FRAME_SAMPLES];
 } audio_frame_t;
 
-/* 200 ms of audio. Deep enough to ride out a send that blocks for the 250 ms
- * timeout without losing the capture, shallow enough that what comes out the
- * far side is still live rather than a recording. No depth saves a sender
+/* Queue depth as a duration, so changing FRAME_MS does not silently change
+ * how much audio is buffered or how much memory the queue costs.
+ *
+ * 240 ms is deep enough to ride out a send that blocks for the 250 ms
+ * timeout without losing the capture, and shallow enough that what comes out
+ * the far side is still live rather than a recording. No depth saves a sender
  * that is slower than real time on average; this absorbs bursts, which is
  * what the contention actually produces. */
-#define AUDIO_QUEUE_DEPTH 10
+#define AUDIO_QUEUE_MS    240
+#define AUDIO_QUEUE_DEPTH (AUDIO_QUEUE_MS / FRAME_MS)
 
 static i2s_chan_handle_t s_rx;
 static listener_t s_listeners[MAX_LISTENERS];
@@ -296,7 +325,7 @@ static void audio_capture_task(void *arg)
     (void) arg;
 
     int16_t *raw = malloc(CAPTURE_SAMPLES * sizeof(int16_t));
-    int16_t *pcm = malloc(FRAME_SAMPLES * sizeof(int16_t));
+    int16_t *pcm = malloc(READ_SAMPLES * sizeof(int16_t));
     if (raw == NULL || pcm == NULL) {
         ESP_LOGE(TAG, "no memory for a capture frame");
         free(raw);
@@ -306,7 +335,10 @@ static void audio_capture_task(void *arg)
     }
 
     bool dumped = false;
-    uint32_t frame_id = 0;
+    uint32_t frame_id = 0, frame_pts = 0;
+    /* The frame being filled, across as many reads as it takes. */
+    audio_frame_t frame;
+    size_t fill = 0;
     int64_t sumsq = 0, sum = 0;
     int32_t peak = 0, lo = INT16_MAX, hi = INT16_MIN;
     uint32_t n = 0, zeros = 0, dups = 0;
@@ -388,38 +420,51 @@ static void audio_capture_task(void *arg)
          * notice. Doing both jobs in one task cost more than half the audio
          * -- capture fell from 16000 Hz to between 7200 and 9500 the moment
          * sending began. */
-        if (count > 0) {
-            audio_frame_t f;
-            /* Capture time, in the same monotonic-since-boot milliseconds the
-             * camera stamps its frames with. Stamped here rather than at the
-             * send, so a frame that waits in the queue still says when it was
-             * heard. Sharing a timebase is what makes synchronizing the two
-             * possible later; nothing uses it yet. */
-            uint32_t pts_ms = (uint32_t) (esp_timer_get_time() / 1000);
-
-            put_le32(f.buf + 0, frame_id);
-            put_le16(f.buf + 4, 0);          /* chunk index */
-            put_le16(f.buf + 6, 1);          /* chunk count: 320 bytes fits */
-            /* Every u-law frame decodes on its own. */
-            put_le16(f.buf + 8, AUDIO_FLAG_KEYFRAME);
-            put_le16(f.buf + 10, 0);
-            put_le32(f.buf + 12, pts_ms);
-            for (size_t i = 0; i < count; i++) {
-                f.buf[AUDIO_CHUNK_HEADER + i] = linear_to_ulaw(pcm[i]);
+        for (size_t i = 0; i < count && fill < FRAME_SAMPLES; i++) {
+            /* Encoded as it is captured, so the send task is handed bytes
+             * that are ready to go and holds the association lock for no
+             * longer than the write itself. */
+            frame.buf[AUDIO_CHUNK_HEADER + fill] = linear_to_ulaw(pcm[i]);
+            if (fill == 0) {
+                /* Capture time of the frame's first sample, in the same
+                 * monotonic-since-boot milliseconds the camera stamps with.
+                 * Taken here rather than at the send, so a frame that waits
+                 * in the queue still says when it was heard. Sharing a
+                 * timebase is what makes synchronizing the two possible
+                 * later; nothing uses it yet. */
+                frame_pts = (uint32_t) (esp_timer_get_time() / 1000);
             }
-            f.len = (uint16_t) (AUDIO_CHUNK_HEADER + count);
+            fill++;
+        }
+
+        /* Hand off only when the frame is full. Nothing below this line may
+         * block on the transport: a send that waits 250 ms is audio the I2S
+         * ring has already overwritten, gone before anything can notice.
+         * Doing both jobs in one task cost more than half the audio --
+         * capture fell from 16000 Hz to between 7200 and 9500 the moment
+         * sending began. */
+        if (fill >= FRAME_SAMPLES) {
+            put_le32(frame.buf + 0, frame_id);
+            put_le16(frame.buf + 4, 0);      /* chunk index */
+            put_le16(frame.buf + 6, 1);      /* chunk count: one fragment */
+            /* Every u-law frame decodes on its own. */
+            put_le16(frame.buf + 8, AUDIO_FLAG_KEYFRAME);
+            put_le16(frame.buf + 10, 0);
+            put_le32(frame.buf + 12, frame_pts);
+            frame.len = (uint16_t) (AUDIO_CHUNK_HEADER + fill);
+            fill = 0;
             frame_id++;
 
             /* Never waits. When the sender is behind, the oldest frame goes
              * rather than the newest: dropping what is already stale keeps
              * the delay bounded, where dropping the newest would let it grow
              * until the queue is a buffer of old audio nobody wants. */
-            if (xQueueSend(s_frames, &f, 0) != pdTRUE) {
+            if (xQueueSend(s_frames, &frame, 0) != pdTRUE) {
                 audio_frame_t stale;
                 if (xQueueReceive(s_frames, &stale, 0) == pdTRUE) {
                     s_queue_dropped++;
                 }
-                if (xQueueSend(s_frames, &f, 0) != pdTRUE) {
+                if (xQueueSend(s_frames, &frame, 0) != pdTRUE) {
                     s_queue_dropped++;
                 }
             }
