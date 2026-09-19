@@ -43,6 +43,18 @@ CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 CONFIG_PARTITION_TABLE_FILENAME="partitions.csv"
 CONFIG_PARTITION_TABLE_OFFSET=0x8000
 
+# Rollback, which everything about updating this example assumes.
+#
+# Here rather than left to menuconfig because nothing looks wrong when it is
+# missing. The bootloader never writes PENDING_VERIFY, so
+# mark_running_image_valid returns early, the probation timer never arms, and
+# an update that cannot reach the network is never undone -- while all of that
+# code is present and reads correctly. It was missing here for exactly that
+# long, and only turned up when the generated config was diffed against this
+# file.
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+CONFIG_APP_ROLLBACK_ENABLE=y
+
 # Wi-Fi credentials live in sdkconfig.defaults.local, which is not tracked.
 # Copy sdkconfig.defaults.local.example and fill it in.
 
