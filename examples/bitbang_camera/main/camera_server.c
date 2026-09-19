@@ -8,8 +8,10 @@
  * httpd calls that file uses -- register_uri_handler, resp_set_type,
  * resp_set_hdr, resp_send, resp_send_chunk -- without the dependency.
  *
- * /         the page: a canvas fed from the video data channel, plus the
- *            sensor controls the ESP32-CAM page has always had
+ * /         the page: a canvas and an audio element bound to the "cam"
+ *            presentation, plus the sensor controls the ESP32-CAM page has
+ *            always had. Neither element is fed from here -- the browser-side
+ *            shim renders whatever this device declares
  * /capture   one frame
  * /stream    multipart/x-mixed-replace, the handler that never returns
  * /control   ?var=<name>&val=<n> -- set one sensor field
@@ -435,11 +437,14 @@ static const char STREAM_PART[] =
  *
  * multipart/x-mixed-replace does not render in WebKit, so every browser on iOS
  * shows the page and no video -- the bytes arrive and are discarded. Frames now
- * come over their own data channel as whole JPEGs, one per message, and are
- * drawn here. Nothing in this path is multipart, so it works everywhere.
+ * come over their own data channel as whole JPEGs, one per message. Nothing in
+ * that path is multipart, so it works everywhere.
  *
- * The bytes reach this page from bitbang's bootstrap over a BroadcastChannel;
- * the page owns the canvas and the drawing. */
+ * This page does not draw them. It declares two elements bound to the "cam"
+ * presentation and stops; the browser-side shim matches each to a component by
+ * codec and renders it. So the page is markup and the device's own sensor
+ * controls, and adding audio to it earlier cost one line rather than a
+ * decoder. See av-streaming-api.md. */
 static const char INDEX_HTML[] =
     "<!doctype html><meta charset=utf-8><title>BitBang Camera</title>"
     "<meta name=viewport content='width=device-width,initial-scale=1'>"
@@ -457,24 +462,27 @@ static const char INDEX_HTML[] =
     "input[type=range]{width:110px}select{width:110px;background:#222;color:#ccc;"
     "border:1px solid #444}"
     "#s{margin-top:.6rem;color:#888}"
-    "button{background:#222;color:#ccc;border:1px solid #444;border-radius:3px;"
-    "padding:3px 10px;font:inherit;cursor:pointer}"
-    "button:hover:not(:disabled){border-color:#666}"
-    "button:disabled{opacity:.6;cursor:default}"
+    /* The sidebar is narrower than a default audio player, which would
+       otherwise push a scrollbar across every control under it. */
+    "audio{width:100%;height:32px;margin:5px 0}"
     "</style>"
-    /* The audio controls are markup rather than built by script, so they land
-       above the sensor groups the script appends. wireStreams subscribes to
-       every name it finds in data-bitbang-stream, wherever it sits; the button
-       is separate from that because a browser will not start an AudioContext
-       without a gesture. Video starts by itself, audio never does. */
+    /* Both elements name the presentation, "cam", and each ends up bound to
+       the component whose codec has a renderer for that tag: the canvas takes
+       cam/video because (canvas, mjpeg) is registered and (canvas, ulaw) is
+       not, and the audio element takes cam/audio for the mirror reason.
+       Neither this page nor this firmware knows which codec that was.
+
+       The audio element is markup rather than built by script so it lands
+       above the sensor groups the script appends, and it carries `controls`
+       for a reason beyond taste: a browser will not start an AudioContext
+       without a user gesture, and pressing play on the element is one. With
+       controls the browser supplies the button and the volume; without them
+       this page would have to, which is what it used to do. */
     "<div id=side>"
-    "<span data-bitbang-stream=cam/audio hidden></span>"
     "<h2>Audio</h2>"
-    "<label><span>listen</span><button id=listen>Listen</button></label>"
-    "<label id=vol style=display:none><span>volume</span>"
-    "<input id=gain type=range min=0 max=100 value=50></label>"
+    "<audio data-bitbang-stream=cam controls></audio>"
     "</div>"
-    "<div id=main><canvas id=v width=640 height=480 data-bitbang-stream=cam/video></canvas>"
+    "<div id=main><canvas id=v width=640 height=480 data-bitbang-stream=cam></canvas>"
     "<img id=m style=display:none>"
     "<div id=s>waiting for frames</div></div>"
     "<script>"
@@ -549,95 +557,36 @@ static const char INDEX_HTML[] =
     "else i.value=j[k]}"
     "sync();"
     "}).catch(()=>{});"
-    /* Frames arrive over the video data channel, not an <img> on a multipart
-       stream: multipart/x-mixed-replace does not render in WebKit, so every
-       browser on iOS would show the page and no video. bootstrap.js forwards
-       them here on a BroadcastChannel; this page owns the canvas. */
-    "const c=document.getElementById('v'),x=c.getContext('2d');"
+    /* Nothing here decodes anything any more.
+     *
+     * Rendering moved to /__bitbang__/stream-shim.js, which the service worker
+     * prepends to this page, and to a renderer per codec that the shim fetches
+     * when a channel announces one. What used to live here -- a
+     * BroadcastChannel listener, createImageBitmap, a u-law table, an
+     * AudioWorklet loader, a Listen button and a volume curve -- was the same
+     * code every device sending mjpeg would have to write, in a C string,
+     * changeable only by reflashing. It is a property of the codec, not of
+     * this camera. See av-streaming-api.md.
+     *
+     * What is left is the one genuinely device-specific part: the fallback for
+     * when this page is opened directly on the LAN. */
     "let s=document.getElementById('s');"
     /* Reached through bitbang the page is inside bootstrap's iframe; reached
        directly on the LAN it is top-level. That is synchronous and needs no
        timeout. __bitbang would be the obvious flag, but bootstrap assigns it
        on iframe load, after this script has already run.
-       Without a data channel there is no canvas to feed, so fall back to
-       /stream. Multipart does not render in WebKit, which is why the canvas
-       exists at all -- but that only matters for the remote case, which is
-       the one that has the data channel. */
+       There is no data channel on the LAN, so no frames arrive and the shim
+       binds nothing -- fall back to /stream. Multipart does not render in
+       WebKit, which is why the canvas exists at all, but that only matters for
+       the remote case, which is the one that has the data channel. */
     "if(window.self===window.top){"
-    "const m=document.getElementById('m');"
+    "const c=document.getElementById('v'),m=document.getElementById('m');"
     "c.style.display='none';m.style.display='';m.src='/stream';"
     "m.onload=()=>{if(s){s.remove();s=null}};"
     "}else{"
-    /* u-law, the inverse of what the device does. A 256 entry table, which is
-       the whole decoder -- no library on either side. */
-    "const UL=new Float32Array(256);"
-    "for(let u=0;u<256;u++){const v=~u&255;let t=((v&15)<<3)+132;"
-    "t<<=(v&112)>>4;UL[u]=((v&128)?(132-t):(t-132))/32768}"
-    /* Playback is off until asked for. The worklet is fetched rather than
-       embedded: addModule takes a URL, and a renderer belongs to the codec
-       rather than to any one device, so it is served from /__bitbang__/ with
-       the other browser-side assets. Changing it is a deploy, not a flash. */
-    "let an=null,ap=null,ast=null;"
-    "const lb=document.getElementById('listen'),gs=document.getElementById('gain');"
-    /* Quadratic, so the useful range is not crowded into the last few pixels.
-       The microphone sits about 45 dB below full scale, so a gain near 40 is
-       the starting point rather than the maximum -- at 1x the stream is
-       correct and inaudible. */
-    "const gval=v=>(v/100)**2*160;"
-    "lb.onclick=async()=>{"
-    "lb.disabled=true;lb.textContent='starting';"
-    "try{"
-    "const ac=new AudioContext({sampleRate:16000});"
-    "await ac.audioWorklet.addModule('/__bitbang__/pcm-ring.js');"
-    "await ac.resume();"
-    "an=new AudioWorkletNode(ac,'pcm-ring',{outputChannelCount:[1],"
-    "processorOptions:{step:16000/ac.sampleRate,deviceRate:16000,"
-    "capacity:Math.ceil(ac.sampleRate*3)}});"
-    "const g=ac.createGain();g.gain.value=gval(+gs.value);"
-    "gs.oninput=()=>{g.gain.value=gval(+gs.value)};"
-    /* Drains the worklet's stats port as well as reading it.
-       A MessagePort starts disabled and queues everything sent to it until
-       something calls start(), which assigning onmessage does. Without this
-       the ring's once-per-2048-samples report piles up unread at about eight
-       objects a second, forever -- the page slowly bogs down, and dragging a
-       slider goes sticky a few seconds into listening. */
-    "an.port.onmessage=e=>{ast=e.data};"
-    "an.connect(g).connect(ac.destination);"
-    "document.getElementById('vol').style.display='flex';"
-    "lb.textContent=ac.sampleRate===16000?'listening':'listening '+ac.sampleRate;"
-    "}catch(err){lb.disabled=false;lb.textContent='Listen';"
-    "console.error('[cam/audio] '+err.message)}"
-    "};"
-    "let ab=0,af=0,at=performance.now();"
-    "new BroadcastChannel('bitbang-video').onmessage=async e=>{"
-    "if(e.data.type!=='frame')return;"
-    "if(e.data.component==='audio'){"
-    "af++;ab+=e.data.data.byteLength;"
-    "if(an){"
-    "const q=new Uint8Array(e.data.data);"
-    "if(!ap||ap.length!==q.length)ap=new Float32Array(q.length);"
-    "for(let i=0;i<q.length;i++)ap[i]=UL[q[i]];"
-    /* The timestamp rides along so the ring can report what moment is
-       audible. Nothing consumes that yet; video is drawn on arrival, which
-       is lower latency and indistinguishable unless you can see the source
-       of the sound. See av-streaming-api.md. */
-    "an.port.postMessage({pcm:ap,ptsMs:e.data.ptsMs});"
-    "}"
-    "const secs=(performance.now()-at)/1000;"
-    "if(secs>=5){console.log('[cam/audio] '+(af/secs).toFixed(1)+' frames/s, '"
-    "+(ab/secs/1024).toFixed(1)+' KB/s'+(ast?', buffer '"
-    "+(ast.level/16).toFixed(0)+' ms, under '+ast.underruns:''));"
-    "af=0;ab=0;at=performance.now()}"
-    "return}"
-    "try{"
-    "const b=await createImageBitmap(new Blob([e.data.data],{type:'image/jpeg'}));"
-    "if(c.width!==b.width||c.height!==b.height){c.width=b.width;c.height=b.height;}"
-    "x.drawImage(b,0,0);b.close();"
-    /* The placeholder goes away with the first frame; there is no readout
-       after that, just the picture. */
-    "if(s){s.remove();s=null}"
-    "}catch(err){/* a truncated frame is a dropped frame, not an error */}"
-    "};"
+    /* The renderer says when it has something to show; only this page knows
+       what it put up in the meantime. */
+    "addEventListener('bitbang-stream-start',()=>{if(s){s.remove();s=null}});"
     "}"
     "</script>";
 
