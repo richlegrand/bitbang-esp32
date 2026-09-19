@@ -34,6 +34,7 @@
 #include "freertos/task.h"
 #include "freertos/semphr.h"
 #include "esp_log.h"
+#include "esp_wifi.h"
 #include "esp_heap_caps.h"
 #include "esp_camera.h"
 #include "cJSON.h"
@@ -930,11 +931,25 @@ static void video_task(void *arg)
         if (win_frames >= STATS_WINDOW) {
             int64_t now = esp_timer_get_time();
             double secs = (now - win_t0) / 1e6;
+            /* Radio conditions on the same line as the frame rate, because
+               the two have to be compared and they were never printed
+               together. This camera goes through long stretches of low frame
+               rate and then recovers, and with the encoder ruled out -- frame
+               size stays flat across both -- the remaining candidates are the
+               transport and the link. This is the link half. */
+            wifi_ap_record_t ap = { 0 };   /* primary is read below either way */
+            int rssi = 0;
+            uint8_t phy = 0;
+            if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+                rssi = ap.rssi;
+                phy = ap.phy_11n ? 'n' : (ap.phy_11g ? 'g' : 'b');
+            }
             ESP_LOGI(TAG, "%u frames | %.1f fps over %.0fs, %.0f KB/s, %.1f KB/frame, "
-                          "%u chunks sent, %u abandoned",
+                          "%u chunks sent, %u abandoned | rssi %d, phy %c, ch %u",
                      (unsigned) frames, win_frames / secs, secs,
                      win_bytes / 1024.0 / secs, win_bytes / 1024.0 / win_frames,
-                     (unsigned) win_chunks, (unsigned) win_chunks_dropped);
+                     (unsigned) win_chunks, (unsigned) win_chunks_dropped,
+                     rssi, phy ? phy : '?', (unsigned) ap.primary);
             win_t0 = now;
             win_frames = 0;
             win_bytes = 0;

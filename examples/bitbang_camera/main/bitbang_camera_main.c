@@ -87,6 +87,49 @@ static void wifi_start(void)
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wc));
     ESP_ERROR_CHECK(esp_wifi_start());
+
+    /* Keep the radio awake.
+     *
+     * The default is WIFI_PS_MIN_MODEM: the station sleeps between DTIM
+     * beacons and the access point holds inbound traffic until it wakes. On a
+     * 100 ms beacon at DTIM 3 that is a 300 ms gap in everything arriving,
+     * including the acknowledgements the transport runs on.
+     *
+     * Measured with a stream running, as the gap between inbound packets:
+     * 289, 369 and 734 ms with the default, against 1, 119, 205 and 217 ms
+     * with it off. Delayed acknowledgements are what drives the congestion
+     * window to one MTU, which is a retransmit timeout and looks from every
+     * other angle like a bad network.
+     *
+     * Judged on that gap rather than on frame rate, deliberately. Frame rate
+     * on this link swings between 8 and 17 fps on a roughly hundred second
+     * cycle with nothing changed at all, so a short sample of it cannot tell
+     * one configuration from another -- which is how this change came to be
+     * reverted once already.
+     *
+     * Measured both ways on the same build, minutes each, with rssi flat at
+     * -44 to -47 throughout so the radio link itself was not the variable:
+     *
+     *                      power save off      default (MIN_MODEM)
+     *   cwnd spread        46963-51483 (5%)    26756-59109
+     *   standing queue     up to 88 ms         up to 148 ms
+     *   send failures      0 in 130 s          3 in 84 s
+     *   slowest window     15.8 fps            12.9 fps
+     *
+     * The queue is the mechanism: srtt sits at a 71 ms baseline and climbs to
+     * 219 under load with power saving on, which is the access point holding
+     * traffic until the station wakes rather than anything on the path. One
+     * of those failures caught a 370 ms gap between inbound packets, which is
+     * a DTIM interval.
+     *
+     * A second reason not to leave it on, found the same way: the send buffer
+     * sizes itself from srtt, so sleep-inflated round trips read as a slow
+     * path and it grows -- 49 KB to 59 KB here -- adding real queue on top of
+     * the sleep. The two mechanisms compound.
+     *
+     * The power saving is the wrong trade here regardless: a mains powered
+     * camera whose whole job is a continuous upstream. */
+    ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
 }
 
 static void on_message(const char *json, size_t len, void *user)
