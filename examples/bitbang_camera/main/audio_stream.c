@@ -1,0 +1,447 @@
+/*
+ * Capture the microphone, u-law it, and send it as cam/audio.
+ *
+ * The statistics half began as step 0 of bringing audio up -- prove the
+ * microphone works, alone, before anything depends on it -- and stays because
+ * it is what distinguishes a dead microphone from a transport problem when the
+ * symptom at the far end is silence either way.
+ *
+ * What the numbers are for:
+ *
+ *   peak/rms   Speak at the board and watch them move. A microphone that is
+ *              wired but not clocked reads a flat zero; one that is clocked
+ *              wrong reads full-scale noise.
+ *   min/max    The two classic wrong answers. A stuck DC offset shows as a
+ *              min and max that are both far from zero and barely apart. A
+ *              sample landing in the wrong half of its word shows as values
+ *              that are all multiples of 256, or all tiny.
+ *   mean       DC offset directly, rather than inferred from min and max.
+ *
+ * One block of raw samples is dumped in hex once, because the
+ * wrong-half-of-the-word case is obvious there and easy to miss in a summary:
+ * 0x1200 0x3400 reads very differently from 0x0012 0x0034.
+ */
+
+#include "audio_stream.h"
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/semphr.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "app_webrtc.h"
+#include "board_config.h"
+
+#if defined(CONFIG_BITBANG_AUDIO_STREAM) && defined(MIC_I2S_DIN_GPIO)
+#define AUDIO_STREAM_SUPPORTED 1
+#include "driver/i2s_std.h"
+#endif
+
+static const char *TAG = "audio";
+
+#if AUDIO_STREAM_SUPPORTED
+
+/* 16 kHz because echo cancellation needs it and two-way audio is the obvious
+ * next thing to want -- not because listening does. Picking 8 kHz now means
+ * picking again later. See av-streaming-api.md. */
+#define SAMPLE_RATE 16000
+
+/* 20 ms a frame, which is what every codec under consideration wants. At
+ * u-law that is 320 bytes of payload, so a frame is always one chunk and the
+ * fragment alignment that matters for video does not arise here. */
+#define FRAME_SAMPLES (SAMPLE_RATE / 50)
+
+/* Same 16 byte header as video, same field order. One format and one parser
+ * across both components is the point; see VIDEO_CHUNK_HEADER in
+ * camera_server.c for the layout and why it is on every chunk. */
+#define AUDIO_CHUNK_HEADER  16
+#define AUDIO_FLAG_KEYFRAME 0x0001
+
+#define MAX_LISTENERS CONFIG_KVS_MAX_CONCURRENT_STREAMS
+
+typedef struct {
+    void *dc;
+    char peer[64];
+    bool subscribed;
+} listener_t;
+
+static i2s_chan_handle_t s_rx;
+static listener_t s_listeners[MAX_LISTENERS];
+static SemaphoreHandle_t s_lock;
+
+static void put_le16(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t) v;
+    p[1] = (uint8_t) (v >> 8);
+}
+
+static void put_le32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t) v;
+    p[1] = (uint8_t) (v >> 8);
+    p[2] = (uint8_t) (v >> 16);
+    p[3] = (uint8_t) (v >> 24);
+}
+
+/* -- u-law ------------------------------------------------------------ */
+
+/* G.711 mu-law. Eight bits spent logarithmically, so the signal-to-noise
+ * ratio stays roughly constant across the range instead of collapsing quietly
+ * the way 8-bit linear does. No library on either side: this, and ten lines in
+ * the page to undo it.
+ *
+ * The exponent is computed rather than looked up. Every reference version of
+ * this carries a 256 byte table, and the table is only an expression of where
+ * the top set bit of the biased magnitude sits -- which is one instruction on
+ * this part. Transcribing it is also how this went wrong the first time: a
+ * table off by one row still encodes, still sounds like speech, and is wrong
+ * by a factor of two in places.
+ *
+ * The biased magnitude is in [0x84, 0x7FFF], so the exponent lands in 0..7 on
+ * its own and needs no clamping. Checked against a reference implementation
+ * over all 65536 inputs. */
+static uint8_t linear_to_ulaw(int16_t pcm)
+{
+    const int32_t BIAS = 0x84;
+    const int32_t CLIP = 32635;
+
+    /* int32 throughout: negating INT16_MIN does not fit in an int16. */
+    int32_t v = pcm;
+    int32_t sign = (v < 0) ? 0x80 : 0x00;
+    if (v < 0) {
+        v = -v;
+    }
+    if (v > CLIP) {
+        v = CLIP;
+    }
+    v += BIAS;
+
+    int exponent = 31 - __builtin_clz((uint32_t) v) - 7;
+    int mantissa = (v >> (exponent + 3)) & 0x0F;
+    return (uint8_t) ~(sign | (exponent << 4) | mantissa);
+}
+
+/* -- listeners -------------------------------------------------------- */
+
+/* Deliberately its own list rather than a share of the video one.
+ *
+ * This component exists first to answer whether audio costs video anything,
+ * and reworking the path being measured is how a measurement acquires a
+ * confound. When audio is more than a measurement the two should be one
+ * mechanism; today keeping the video sender byte-identical is worth more. */
+void audio_stream_channel_open(void *dc, const char *label, const char *peer_id)
+{
+    if (label == NULL || strcmp(label, CAMERA_AUDIO_CHANNEL) != 0) {
+        return;
+    }
+
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    int slot = -1;
+    for (int i = 0; i < MAX_LISTENERS; i++) {
+        if (s_listeners[i].dc == dc) {
+            slot = i;                       /* re-opened on the same handle */
+            break;
+        }
+        if (s_listeners[i].dc == NULL && slot < 0) {
+            slot = i;
+        }
+    }
+    if (slot >= 0) {
+        s_listeners[slot].dc = dc;
+        strlcpy(s_listeners[slot].peer, peer_id ? peer_id : "",
+                sizeof(s_listeners[slot].peer));
+        /* Not subscribed by the channel existing. The device declares its
+         * components on every session, so a page that merely connected has
+         * this channel too and should not be sent to. */
+        s_listeners[slot].subscribed = false;
+    }
+    xSemaphoreGive(s_lock);
+
+    if (slot >= 0) {
+        ESP_LOGI(TAG, "listener %d has an audio channel", slot);
+    } else {
+        ESP_LOGW(TAG, "no free audio listener slot");
+    }
+}
+
+bool audio_stream_on_control(const char *peer_id, const char *name, bool on)
+{
+    if (name == NULL || strcmp(name, CAMERA_AUDIO_CHANNEL) != 0) {
+        return false;
+    }
+
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    int slot = -1;
+    for (int i = 0; i < MAX_LISTENERS; i++) {
+        if (s_listeners[i].dc != NULL &&
+            strcmp(s_listeners[i].peer, peer_id ? peer_id : "") == 0) {
+            s_listeners[i].subscribed = on;
+            slot = i;
+            break;
+        }
+    }
+    xSemaphoreGive(s_lock);
+
+    if (slot >= 0) {
+        ESP_LOGI(TAG, "listener %d %s", slot, on ? "subscribed" : "left");
+    } else {
+        ESP_LOGW(TAG, "audio request from a peer with no audio channel yet");
+    }
+    return true;
+}
+
+/* -- capture and send -------------------------------------------------- */
+
+static bool dump_samples(const int16_t *s, size_t n)
+{
+    char line[8 * 7 + 1];
+    size_t used = 0;
+    bool any = false;
+
+    if (n > 8) {
+        n = 8;
+    }
+    for (size_t i = 0; i < n; i++) {
+        if (s[i] != 0) {
+            any = true;
+            break;
+        }
+    }
+    if (!any) {
+        /* The opening frame arrives before the DMA has filled and reads as a
+         * row of zeros, which says nothing about how samples sit in a word --
+         * the question this dump exists for. */
+        return false;
+    }
+
+    for (size_t i = 0; i < n && used + 7 < sizeof(line); i++) {
+        used += snprintf(line + used, sizeof(line) - used, "0x%04x ",
+                         (unsigned) (uint16_t) s[i]);
+    }
+    /* Arbitrary values are the healthy answer. All multiples of 256 means the
+     * samples are in the wrong half of their word. */
+    ESP_LOGW(TAG, "first samples: %s", line);
+    return true;
+}
+
+static void audio_task(void *arg)
+{
+    (void) arg;
+
+    int16_t *pcm = malloc(FRAME_SAMPLES * sizeof(int16_t));
+    uint8_t *chunk = malloc(AUDIO_CHUNK_HEADER + FRAME_SAMPLES);
+    if (pcm == NULL || chunk == NULL) {
+        ESP_LOGE(TAG, "no memory for a capture frame");
+        free(pcm);
+        free(chunk);
+        vTaskDelete(NULL);
+        return;
+    }
+
+    bool dumped = false;
+    uint32_t frame_id = 0;
+    int64_t sumsq = 0, sum = 0;
+    int32_t peak = 0, lo = INT16_MAX, hi = INT16_MIN;
+    uint32_t n = 0, sent = 0, failed = 0;
+
+    for (;;) {
+        size_t got = 0;
+        esp_err_t err = i2s_channel_read(s_rx, pcm,
+                                         FRAME_SAMPLES * sizeof(int16_t),
+                                         &got, pdMS_TO_TICKS(1000));
+        if (err != ESP_OK) {
+            /* Timing out means the peripheral is enabled but no clock is
+             * reaching the microphone: a wiring answer, not a signal one. */
+            ESP_LOGE(TAG, "read failed: %s", esp_err_to_name(err));
+            vTaskDelay(pdMS_TO_TICKS(1000));
+            continue;
+        }
+
+        size_t count = got / sizeof(int16_t);
+        if (!dumped && count > 0) {
+            dumped = dump_samples(pcm, count);
+        }
+
+        for (size_t i = 0; i < count; i++) {
+            int32_t v = pcm[i];
+            sum += v;
+            sumsq += (int64_t) v * v;
+            if (v < lo) lo = v;
+            if (v > hi) hi = v;
+            if (v < 0) v = -v;
+            if (v > peak) peak = v;
+        }
+        n += count;
+
+        /* Snapshot the listeners, so the send loop is not holding the lock
+         * across a call that can block. */
+        listener_t sending[MAX_LISTENERS];
+        int nsending = 0;
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        for (int i = 0; i < MAX_LISTENERS; i++) {
+            if (s_listeners[i].dc != NULL && s_listeners[i].subscribed) {
+                sending[nsending++] = s_listeners[i];
+            }
+        }
+        xSemaphoreGive(s_lock);
+
+        if (nsending > 0 && count > 0) {
+            /* Capture time, in the same monotonic-since-boot milliseconds the
+             * camera stamps its frames with. Sharing a timebase is what makes
+             * synchronizing the two possible later; nothing uses it yet. */
+            uint32_t pts_ms = (uint32_t) (esp_timer_get_time() / 1000);
+
+            put_le32(chunk + 0, frame_id);
+            put_le16(chunk + 4, 0);          /* chunk index */
+            put_le16(chunk + 6, 1);          /* chunk count: 320 bytes fits */
+            /* Every u-law frame decodes on its own. */
+            put_le16(chunk + 8, AUDIO_FLAG_KEYFRAME);
+            put_le16(chunk + 10, 0);
+            put_le32(chunk + 12, pts_ms);
+            for (size_t i = 0; i < count; i++) {
+                chunk[AUDIO_CHUNK_HEADER + i] = linear_to_ulaw(pcm[i]);
+            }
+
+            for (int v = 0; v < nsending; v++) {
+                WEBRTC_STATUS st = app_webrtc_send_data_channel_message(
+                    sending[v].peer, sending[v].dc, true, chunk,
+                    AUDIO_CHUNK_HEADER + count);
+                if (st == WEBRTC_STATUS_SUCCESS) {
+                    sent++;
+                } else {
+                    failed++;
+                }
+            }
+            frame_id++;
+        }
+
+        if (n < SAMPLE_RATE) {
+            continue;
+        }
+
+        double rms = sqrt((double) sumsq / (double) n);
+        /* Referenced to full-scale amplitude, so a full-scale sine reads about
+         * -3 rather than 0. The absolute number does not matter here; what is
+         * being watched is whether it moves when you speak. Floored so silence
+         * prints a bound instead of -inf. */
+        double dbfs = rms > 0.0 ? 20.0 * log10(rms / 32768.0) : -120.0;
+
+        ESP_LOGW(TAG, "%u samples: peak %d, rms %.0f (%.1f dBFS), "
+                      "min %d, max %d, mean %.1f | %u sent, %u failed",
+                 (unsigned) n, (int) peak, rms, dbfs,
+                 (int) lo, (int) hi, (double) sum / (double) n,
+                 (unsigned) sent, (unsigned) failed);
+
+        sumsq = sum = 0;
+        peak = 0;
+        lo = INT16_MAX;
+        hi = INT16_MIN;
+        n = sent = failed = 0;
+    }
+}
+
+esp_err_t audio_stream_declare_channel(void)
+{
+    static app_webrtc_data_channel_init_t init;
+    /* The same delivery policy as video, for the same reason: a late frame is
+     * worth less than the one behind it, and holding the transport for a
+     * retransmission costs every frame after it. A gap in audio is more
+     * audible than a dropped video frame is visible, which argues for
+     * dropping reluctantly -- not for making the channel reliable. */
+    init.ordered = false;
+    init.max_packet_lifetime_ms = 0;
+    init.max_retransmits = 0;
+    init.protocol = CAMERA_AUDIO_PROTOCOL;
+    return (app_webrtc_declare_data_channel(CAMERA_AUDIO_CHANNEL, &init)
+            == WEBRTC_STATUS_SUCCESS) ? ESP_OK : ESP_FAIL;
+}
+
+esp_err_t audio_stream_start(void)
+{
+    s_lock = xSemaphoreCreateMutex();
+    if (s_lock == NULL) {
+        return ESP_ERR_NO_MEM;
+    }
+
+    i2s_chan_config_t chan = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
+
+    esp_err_t err = i2s_new_channel(&chan, NULL, &s_rx);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "i2s_new_channel: %s", esp_err_to_name(err));
+        return err;
+    }
+
+    i2s_std_config_t cfg = {
+        .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(SAMPLE_RATE),
+        /* Mono takes the left slot. A MEMS microphone picks which slot it
+         * drives from its L/R pin, so a correctly wired part strapped right
+         * reads as perfect silence. First thing to try if nothing moves. */
+        .slot_cfg = I2S_STD_PHILIP_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT,
+                                                       I2S_SLOT_MODE_MONO),
+        .gpio_cfg = {
+            .mclk = I2S_GPIO_UNUSED,
+            .bclk = MIC_I2S_BCLK_GPIO,
+            .ws   = MIC_I2S_WS_GPIO,
+            .dout = I2S_GPIO_UNUSED,
+            .din  = MIC_I2S_DIN_GPIO,
+            .invert_flags = { .mclk_inv = false, .bclk_inv = false, .ws_inv = false },
+        },
+    };
+
+    err = i2s_channel_init_std_mode(s_rx, &cfg);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "i2s_channel_init_std_mode: %s", esp_err_to_name(err));
+        return err;
+    }
+    err = i2s_channel_enable(s_rx);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "i2s_channel_enable: %s", esp_err_to_name(err));
+        return err;
+    }
+
+    ESP_LOGW(TAG, "microphone on bclk %d, ws %d, din %d at %d Hz mono, u-law",
+             MIC_I2S_BCLK_GPIO, MIC_I2S_WS_GPIO, MIC_I2S_DIN_GPIO, SAMPLE_RATE);
+
+    /* Low priority on purpose: this must not be what makes the camera miss a
+     * frame, or the contention measurement this component exists for is
+     * measuring the wrong thing. */
+    if (xTaskCreate(audio_task, "audio", 4096, NULL, 3, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "could not start the audio task");
+        return ESP_ERR_NO_MEM;
+    }
+    return ESP_OK;
+}
+
+#else /* !AUDIO_STREAM_SUPPORTED */
+
+esp_err_t audio_stream_start(void)
+{
+#ifndef CONFIG_BITBANG_AUDIO_STREAM
+    return ESP_OK;              /* not asked for */
+#else
+    ESP_LOGW(TAG, "no microphone pins declared for this board; audio skipped");
+    return ESP_ERR_NOT_SUPPORTED;
+#endif
+}
+
+esp_err_t audio_stream_declare_channel(void)
+{
+    return ESP_OK;
+}
+
+void audio_stream_channel_open(void *dc, const char *label, const char *peer_id)
+{
+    (void) dc; (void) label; (void) peer_id;
+}
+
+bool audio_stream_on_control(const char *peer_id, const char *name, bool on)
+{
+    (void) peer_id; (void) name; (void) on;
+    return false;
+}
+
+#endif /* AUDIO_STREAM_SUPPORTED */

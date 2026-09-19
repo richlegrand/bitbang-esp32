@@ -43,6 +43,7 @@
 #include "esp_http_server.h"
 #include "esp_timer.h"
 #include "camera_server.h"
+#include "audio_stream.h"
 #include "board_config.h"
 
 static const char *TAG = "camera_server";
@@ -207,12 +208,19 @@ static int on_control(const char *peer_id, void *dc, const char *type,
     }
     const cJSON *root = (const cJSON *) msg;
     const cJSON *name = cJSON_GetObjectItem(root, "name");
-    if (!cJSON_IsString(name) ||
-        strcmp(cJSON_GetStringValue(name), CAMERA_VIDEO_CHANNEL) != 0) {
+    if (!cJSON_IsString(name)) {
         return 0;
     }
     const cJSON *on = cJSON_GetObjectItem(root, "on");
     bool want = !cJSON_IsFalse(on);     /* absent means subscribe */
+
+    /* The other component of this presentation keeps its own listeners. */
+    if (audio_stream_on_control(peer_id, cJSON_GetStringValue(name), want)) {
+        return 0;
+    }
+    if (strcmp(cJSON_GetStringValue(name), CAMERA_VIDEO_CHANNEL) != 0) {
+        return 0;
+    }
 
     xSemaphoreTake(s_viewers_lock, portMAX_DELAY);
     int slot = -1;
@@ -241,6 +249,8 @@ static int on_control(const char *peer_id, void *dc, const char *type,
  * is held under a lock. It is short and taken once per frame, not per chunk. */
 static void on_channel_open(void *dc, const char *label, const char *peer_id)
 {
+    audio_stream_channel_open(dc, label, peer_id);
+
     if (label == NULL || strcmp(label, CAMERA_VIDEO_CHANNEL) != 0) {
         return;
     }
@@ -440,6 +450,11 @@ static const char INDEX_HTML[] =
     "</style>"
     "<div id=side></div>"
     "<div id=main><canvas id=v width=640 height=480 data-bitbang-stream=cam/video></canvas>"
+    /* Subscription marker, not a sink. wireStreams subscribes to every name it
+       finds in this attribute, and nothing here renders audio yet -- step 1
+       counts it and plays nothing. When a renderer exists this becomes an
+       <audio> bound to the presentation rather than the component. */
+    "<span data-bitbang-stream=cam/audio hidden></span>"
     "<img id=m style=display:none>"
     "<div id=s>waiting for frames</div></div>"
     "<script>"
@@ -533,8 +548,19 @@ static const char INDEX_HTML[] =
     "c.style.display='none';m.style.display='';m.src='/stream';"
     "m.onload=()=>{if(s){s.remove();s=null}};"
     "}else{"
+    /* Step 1 of bringing audio up: count what arrives, play nothing. The
+       question is whether audio costs video anything, and that is answerable
+       before a single line of playback code exists. Reported next to the
+       device's own send counter so the two can be compared directly. */
+    "let ab=0,af=0,at=performance.now();"
     "new BroadcastChannel('bitbang-video').onmessage=async e=>{"
     "if(e.data.type!=='frame')return;"
+    "if(e.data.component==='audio'){"
+    "af++;ab+=e.data.data.byteLength;"
+    "const secs=(performance.now()-at)/1000;"
+    "if(secs>=5){console.log('[cam/audio] '+(af/secs).toFixed(1)+' frames/s, '"
+    "+(ab/secs/1024).toFixed(1)+' KB/s');af=0;ab=0;at=performance.now()}"
+    "return}"
     "try{"
     "const b=await createImageBitmap(new Blob([e.data.data],{type:'image/jpeg'}));"
     "if(c.width!==b.width||c.height!==b.height){c.width=b.width;c.height=b.height;}"
@@ -1184,8 +1210,15 @@ esp_err_t camera_server_declare_channels(void)
     video_init.max_packet_lifetime_ms = 0;
     video_init.max_retransmits = 0;
     video_init.protocol = CAMERA_VIDEO_PROTOCOL;
-    return (app_webrtc_declare_data_channel(CAMERA_VIDEO_CHANNEL, &video_init)
-            == WEBRTC_STATUS_SUCCESS) ? ESP_OK : ESP_FAIL;
+    if (app_webrtc_declare_data_channel(CAMERA_VIDEO_CHANNEL, &video_init)
+            != WEBRTC_STATUS_SUCCESS) {
+        return ESP_FAIL;
+    }
+
+    /* The second component of the same presentation. Declaring it costs a
+     * channel per session whether or not anyone listens; sending is what the
+     * subscription gates. */
+    return audio_stream_declare_channel();
 }
 
 esp_err_t camera_server_start(void)
