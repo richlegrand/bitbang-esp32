@@ -36,3 +36,16 @@ void audio_stream_channel_open(void *dc, const char *label, const char *peer_id)
 
 /* True if the name was this component's, whether subscribing or leaving. */
 bool audio_stream_on_control(const char *peer_id, const char *name, bool on);
+
+/* A peer is gone; release anything held for it.
+ *
+ * There is no channel-close callback from the signaling layer, so this
+ * component cannot see a disconnect on its own -- it only learns of one when
+ * a send to that peer fails, and it does not send to a listener that has not
+ * subscribed. A page sitting at the play button is therefore invisible to it,
+ * alive or dead, and its slot would be held forever.
+ *
+ * The video path does detect gone peers, by the same sends this component
+ * cannot make. So it calls this. The knowledge exists; it just needed to
+ * reach the component that could not derive it. */
+void audio_stream_peer_gone(const char *peer_id);

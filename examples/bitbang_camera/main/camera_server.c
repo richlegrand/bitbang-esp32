@@ -359,6 +359,7 @@ static void viewer_missed_frame(void *dc)
 
     if (gone[0] != '\0') {
         ESP_LOGW(TAG, "viewer %s delivered nothing for %d ms; dropping it", gone, (int) (stalled / 1000));
+        audio_stream_peer_gone(gone);
         /* Free the session too, not just the viewer slot. Left alone it holds
          * one of the very few slots until ICE consent fails, which measured 30
          * to 60 seconds -- long enough that reconnecting was refused with
@@ -371,16 +372,25 @@ static void viewer_missed_frame(void *dc)
  * alone. Called when the send says the peer no longer resolves to a session. */
 static void viewer_drop(void *dc)
 {
+    char gone[64] = "";
+
     xSemaphoreTake(s_viewers_lock, portMAX_DELAY);
     for (int i = 0; i < MAX_VIEWERS; i++) {
         if (s_video_viewers[i].dc == dc) {
             ESP_LOGI(TAG, "video channel went away (peer %s); viewer %d free", s_video_viewers[i].peer, i);
+            strlcpy(gone, s_video_viewers[i].peer, sizeof(gone));
             s_video_viewers[i].dc = NULL;
             s_video_viewers[i].peer[0] = '\0';
             break;
         }
     }
     xSemaphoreGive(s_viewers_lock);
+
+    /* The audio component cannot see this for itself: it learns a peer is
+       gone only from a failed send, and it does not send to a listener that
+       has not subscribed. So a page that never pressed play holds its slot
+       forever, and the next page to connect takes someone else's instead. */
+    audio_stream_peer_gone(gone);
 }
 
 httpd_handle_t camera_server_handle;

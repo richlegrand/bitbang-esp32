@@ -292,6 +292,33 @@ static void drop_listener(void *dc)
     }
 }
 
+/* Matched by peer rather than by handle: the caller learned the peer was gone
+ * from a failed video send and has no audio handle to offer. */
+void audio_stream_peer_gone(const char *peer_id)
+{
+    if (peer_id == NULL || peer_id[0] == '\0') {
+        return;
+    }
+
+    int slot = -1;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    for (int i = 0; i < MAX_LISTENERS; i++) {
+        if (s_listeners[i].dc != NULL &&
+            strcmp(s_listeners[i].peer, peer_id) == 0) {
+            s_listeners[i].dc = NULL;
+            s_listeners[i].peer[0] = '\0';
+            s_listeners[i].subscribed = false;
+            slot = i;
+            break;
+        }
+    }
+    xSemaphoreGive(s_lock);
+
+    if (slot >= 0) {
+        ESP_LOGI(TAG, "listener %d released, peer gone", slot);
+    }
+}
+
 bool audio_stream_on_control(const char *peer_id, const char *name, bool on)
 {
     if (name == NULL || strcmp(name, CAMERA_AUDIO_CHANNEL) != 0) {
