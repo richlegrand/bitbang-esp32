@@ -199,7 +199,6 @@ void app_main(void)
     for (int i = 0; i < 8; i++) {
         snprintf(build_id + i * 2, 3, "%02x", desc->app_elf_sha256[i]);
     }
-    ESP_LOGI(TAG, "*******************************\n*****************************");
     ESP_LOGI(TAG, "BitBang camera, build %s", build_id);
 
     /* Before anything reads the uid. On a blank device this generates an
