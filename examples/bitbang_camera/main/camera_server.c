@@ -447,14 +447,24 @@ static const char INDEX_HTML[] =
     "input[type=range]{width:110px}select{width:110px;background:#222;color:#ccc;"
     "border:1px solid #444}"
     "#s{margin-top:.6rem;color:#888}"
+    "button{background:#222;color:#ccc;border:1px solid #444;border-radius:3px;"
+    "padding:3px 10px;font:inherit;cursor:pointer}"
+    "button:hover:not(:disabled){border-color:#666}"
+    "button:disabled{opacity:.6;cursor:default}"
     "</style>"
-    "<div id=side></div>"
-    "<div id=main><canvas id=v width=640 height=480 data-bitbang-stream=cam/video></canvas>"
-    /* Subscription marker, not a sink. wireStreams subscribes to every name it
-       finds in this attribute, and nothing here renders audio yet -- step 1
-       counts it and plays nothing. When a renderer exists this becomes an
-       <audio> bound to the presentation rather than the component. */
+    /* The audio controls are markup rather than built by script, so they land
+       above the sensor groups the script appends. wireStreams subscribes to
+       every name it finds in data-bitbang-stream, wherever it sits; the button
+       is separate from that because a browser will not start an AudioContext
+       without a gesture. Video starts by itself, audio never does. */
+    "<div id=side>"
     "<span data-bitbang-stream=cam/audio hidden></span>"
+    "<h2>Audio</h2>"
+    "<label><span>listen</span><button id=listen>Listen</button></label>"
+    "<label id=vol style=display:none><span>volume</span>"
+    "<input id=gain type=range min=0 max=100 value=50></label>"
+    "</div>"
+    "<div id=main><canvas id=v width=640 height=480 data-bitbang-stream=cam/video></canvas>"
     "<img id=m style=display:none>"
     "<div id=s>waiting for frames</div></div>"
     "<script>"
@@ -548,18 +558,66 @@ static const char INDEX_HTML[] =
     "c.style.display='none';m.style.display='';m.src='/stream';"
     "m.onload=()=>{if(s){s.remove();s=null}};"
     "}else{"
-    /* Step 1 of bringing audio up: count what arrives, play nothing. The
-       question is whether audio costs video anything, and that is answerable
-       before a single line of playback code exists. Reported next to the
-       device's own send counter so the two can be compared directly. */
+    /* u-law, the inverse of what the device does. A 256 entry table, which is
+       the whole decoder -- no library on either side. */
+    "const UL=new Float32Array(256);"
+    "for(let u=0;u<256;u++){const v=~u&255;let t=((v&15)<<3)+132;"
+    "t<<=(v&112)>>4;UL[u]=((v&128)?(132-t):(t-132))/32768}"
+    /* Playback is off until asked for. The worklet is fetched rather than
+       embedded: addModule takes a URL, and a renderer belongs to the codec
+       rather than to any one device, so it is served from /__bitbang__/ with
+       the other browser-side assets. Changing it is a deploy, not a flash. */
+    "let an=null,ap=null,ast=null;"
+    "const lb=document.getElementById('listen'),gs=document.getElementById('gain');"
+    /* Quadratic, so the useful range is not crowded into the last few pixels.
+       The microphone sits about 45 dB below full scale, so a gain near 40 is
+       the starting point rather than the maximum -- at 1x the stream is
+       correct and inaudible. */
+    "const gval=v=>(v/100)**2*160;"
+    "lb.onclick=async()=>{"
+    "lb.disabled=true;lb.textContent='starting';"
+    "try{"
+    "const ac=new AudioContext({sampleRate:16000});"
+    "await ac.audioWorklet.addModule('/__bitbang__/pcm-ring.js');"
+    "await ac.resume();"
+    "an=new AudioWorkletNode(ac,'pcm-ring',{outputChannelCount:[1],"
+    "processorOptions:{step:16000/ac.sampleRate,deviceRate:16000,"
+    "capacity:Math.ceil(ac.sampleRate*3)}});"
+    "const g=ac.createGain();g.gain.value=gval(+gs.value);"
+    "gs.oninput=()=>{g.gain.value=gval(+gs.value)};"
+    /* Drains the worklet's stats port as well as reading it.
+       A MessagePort starts disabled and queues everything sent to it until
+       something calls start(), which assigning onmessage does. Without this
+       the ring's once-per-2048-samples report piles up unread at about eight
+       objects a second, forever -- the page slowly bogs down, and dragging a
+       slider goes sticky a few seconds into listening. */
+    "an.port.onmessage=e=>{ast=e.data};"
+    "an.connect(g).connect(ac.destination);"
+    "document.getElementById('vol').style.display='flex';"
+    "lb.textContent=ac.sampleRate===16000?'listening':'listening '+ac.sampleRate;"
+    "}catch(err){lb.disabled=false;lb.textContent='Listen';"
+    "console.error('[cam/audio] '+err.message)}"
+    "};"
     "let ab=0,af=0,at=performance.now();"
     "new BroadcastChannel('bitbang-video').onmessage=async e=>{"
     "if(e.data.type!=='frame')return;"
     "if(e.data.component==='audio'){"
     "af++;ab+=e.data.data.byteLength;"
+    "if(an){"
+    "const q=new Uint8Array(e.data.data);"
+    "if(!ap||ap.length!==q.length)ap=new Float32Array(q.length);"
+    "for(let i=0;i<q.length;i++)ap[i]=UL[q[i]];"
+    /* The timestamp rides along so the ring can report what moment is
+       audible. Nothing consumes that yet; video is drawn on arrival, which
+       is lower latency and indistinguishable unless you can see the source
+       of the sound. See av-streaming-api.md. */
+    "an.port.postMessage({pcm:ap,ptsMs:e.data.ptsMs});"
+    "}"
     "const secs=(performance.now()-at)/1000;"
     "if(secs>=5){console.log('[cam/audio] '+(af/secs).toFixed(1)+' frames/s, '"
-    "+(ab/secs/1024).toFixed(1)+' KB/s');af=0;ab=0;at=performance.now()}"
+    "+(ab/secs/1024).toFixed(1)+' KB/s'+(ast?', buffer '"
+    "+(ast.level/16).toFixed(0)+' ms, under '+ast.underruns:''));"
+    "af=0;ab=0;at=performance.now()}"
     "return}"
     "try{"
     "const b=await createImageBitmap(new Blob([e.data.data],{type:'image/jpeg'}));"
