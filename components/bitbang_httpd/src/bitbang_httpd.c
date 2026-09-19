@@ -23,6 +23,7 @@
 #include "bitbang_config.h"
 #include "bitbang_console.h"
 #include "esp_ota_ops.h"
+#include "esp_app_desc.h"
 #include "esp_image_format.h"
 #include "esp_system.h"
 
@@ -367,6 +368,79 @@ static void serve_console_backlog(stream_t *s, const char *query)
              (unsigned) s->stream, (unsigned) total, (unsigned long long) head);
 }
 
+static const char *ota_state_name(esp_ota_img_states_t st)
+{
+    switch (st) {
+    case ESP_OTA_IMG_NEW:            return "new";
+    case ESP_OTA_IMG_PENDING_VERIFY: return "pending-verify";
+    case ESP_OTA_IMG_VALID:          return "valid";
+    case ESP_OTA_IMG_INVALID:        return "invalid";
+    case ESP_OTA_IMG_ABORTED:        return "aborted";
+    default:                         return "undefined";
+    }
+}
+
+/* GET /__bitbang/ota -- what is running, and where an update would go.
+ *
+ * Worth answering separately from the write, because "pending-verify" is
+ * otherwise invisible: the only way to learn whether an image had been
+ * accepted was to reset the device and see which slot came back, which
+ * destroys the thing it was measuring when the answer is no. */
+static void serve_ota_status(stream_t *s)
+{
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    const esp_partition_t *target = esp_ota_get_next_update_partition(NULL);
+    const esp_app_desc_t *app = esp_app_get_description();
+
+    cJSON *o = cJSON_CreateObject();
+    if (o == NULL) {
+        send_error(s, 500, "bitbang: out of memory\n");
+        return;
+    }
+
+    if (running != NULL) {
+        esp_ota_img_states_t st;
+        cJSON_AddStringToObject(o, "running", running->label);
+        if (esp_ota_get_state_partition(running, &st) == ESP_OK) {
+            cJSON_AddStringToObject(o, "state", ota_state_name(st));
+        }
+    }
+
+    /* Absent when the table has one app slot. The page reads it as "this
+     * build cannot update itself" rather than offering a doomed upload. */
+    if (target != NULL) {
+        cJSON_AddStringToObject(o, "target", target->label);
+        cJSON_AddNumberToObject(o, "target_size", (double) target->size);
+    }
+
+    if (app != NULL) {
+        char sha[sizeof(app->app_elf_sha256) * 2 + 1];
+        for (size_t i = 0; i < sizeof(app->app_elf_sha256); i++) {
+            snprintf(sha + i * 2, 3, "%02x", app->app_elf_sha256[i]);
+        }
+        cJSON_AddStringToObject(o, "version", app->version);
+        cJSON_AddStringToObject(o, "project", app->project_name);
+        cJSON_AddStringToObject(o, "date", app->date);
+        cJSON_AddStringToObject(o, "time", app->time);
+        cJSON_AddStringToObject(o, "idf", app->idf_ver);
+        cJSON_AddStringToObject(o, "sha256", sha);
+    }
+
+    char *body = cJSON_PrintUnformatted(o);
+    cJSON_Delete(o);
+
+    cJSON *h = cJSON_CreateObject();
+    if (h != NULL) {
+        cJSON_AddStringToObject(h, "Content-Type", "application/json");
+    }
+    if (send_response_syn(s, 200, h) == 0 && body != NULL) {
+        bitbang_swsp_send_frame(s->peer_id, s->dc, s->stream, SWSP_FLAG_DAT,
+                                body, strlen(body));
+    }
+    bitbang_swsp_send_frame(s->peer_id, s->dc, s->stream, SWSP_FLAG_FIN, "", 0);
+    cJSON_free(body);
+}
+
 /* POST /__bitbang/ota -- write a firmware image to the inactive slot.
  *
  * Streamed into flash, never assembled. collect_body caps at 512 KB and an
@@ -380,8 +454,12 @@ static void serve_console_backlog(stream_t *s, const char *query)
  * mark_running_image_valid. */
 static void serve_ota(stream_t *s)
 {
+    if (strcasecmp(s->method, "GET") == 0) {
+        serve_ota_status(s);
+        return;
+    }
     if (strcasecmp(s->method, "POST") != 0) {
-        send_error(s, 405, "bitbang: POST a firmware image here\n");
+        send_error(s, 405, "bitbang: GET for status, POST a firmware image\n");
         return;
     }
     if (s->body_q == NULL) {
