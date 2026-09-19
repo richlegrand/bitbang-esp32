@@ -452,6 +452,13 @@ static void serve_ota_status(stream_t *s)
  * marks itself valid -- which the example does only once signaling registers,
  * so an image that cannot be reached undoes itself. See
  * mark_running_image_valid. */
+static volatile bool s_ota_active;
+
+bool bitbang_httpd_ota_active(void)
+{
+    return s_ota_active;
+}
+
 static void serve_ota(stream_t *s)
 {
     if (strcasecmp(s->method, "GET") == 0) {
@@ -480,6 +487,12 @@ static void serve_ota(stream_t *s)
     size_t written = 0;
     bool began = false;
     char detail[96] = "";
+
+    /* Raised before the first byte is read rather than at the first write, so
+     * anything standing down has done so by the time flash is being
+     * programmed. Cleared only if the update fails: a successful one restarts
+     * the device, and nothing should resume in the window before that. */
+    s_ota_active = true;
 
     for (;;) {
         struct body_chunk chunk;
@@ -574,6 +587,8 @@ static void serve_ota(stream_t *s)
     cJSON_free(body);
 
     if (err != ESP_OK) {
+        /* No restart is coming, so let whatever stood down pick back up. */
+        s_ota_active = false;
         ESP_LOGE(TAG, "ota: %s", detail[0] ? detail : esp_err_to_name(err));
         return;
     }

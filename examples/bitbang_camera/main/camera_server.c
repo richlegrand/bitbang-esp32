@@ -36,6 +36,8 @@
 #include "esp_camera.h"
 #include "cJSON.h"
 #include "bitbang_verify.h"
+#include "bitbang_httpd.h"
+#include "bitbang_config.h"
 #include "app_webrtc.h"
 #include "lwip/sockets.h"
 #include "esp_http_server.h"
@@ -605,10 +607,52 @@ static camera_fb_t *slot_take(void)
     return fb;
 }
 
+/* Stand down while a firmware image is being written.
+ *
+ * Two reasons, and the second is the one that matters. Programming flash stops
+ * every task running from it, long enough that the sensor DMA overruns and the
+ * driver hands back truncated JPEGs -- which it reports, once per frame, into
+ * the log. And the image shares one SCTP association with the video, where the
+ * two starve each other badly: an upload measured 33 KB/s on a link that had
+ * been carrying 258 KB/s of video moments before, while the video itself
+ * started failing sends outright.
+ *
+ * Giving the transport up for the duration costs a frozen picture for under a
+ * minute, on a device that is about to reboot anyway.
+ *
+ * Checked before esp_camera_fb_get rather than after, so no buffer is taken
+ * and nothing is displaced. The driver captures regardless -- grab_mode is
+ * CAMERA_GRAB_LATEST, so it keeps recycling its own buffers whether anyone
+ * collects them or not -- which is why the truncated frames have to be
+ * silenced rather than prevented.
+ *
+ * Returns true while standing down. */
+static bool paused_for_update(void)
+{
+    static bool was_updating;
+    bool updating = bitbang_httpd_ota_active();
+
+    if (updating != was_updating) {
+        was_updating = updating;
+        /* Pinned rather than set directly, so a log level chosen on the config
+         * page mid-update cannot undo it, and lifted with -1 afterwards so the
+         * tag follows the global level again instead of staying capped. */
+        bitbang_config_log_pin("cam_hal", updating ? ESP_LOG_NONE : -1);
+        ESP_LOGW(TAG, "%s", updating ? "firmware update: pausing video"
+                                     : "firmware update ended: resuming video");
+    }
+    return updating;
+}
+
 static void camera_task(void *arg)
 {
     (void) arg;
     for (;;) {
+        if (paused_for_update()) {
+            vTaskDelay(pdMS_TO_TICKS(100));
+            continue;
+        }
+
         int64_t t_get = esp_timer_get_time();
         camera_fb_t *fb = esp_camera_fb_get();
         if (fb == NULL) {
