@@ -41,6 +41,7 @@
 
 esp_err_t config_demo_register(void);
 #include "camera_server.h"
+#include "audio_probe.h"
 #include "app_webrtc.h"
 #include "kvs_peer_connection.h"
 
@@ -321,6 +322,11 @@ void app_main(void)
     /* The local server first: the bridge dials it, so it has to be
      * listening before a request can arrive. */
     ESP_ERROR_CHECK(camera_server_start());
+
+    /* Off unless asked for in menuconfig, and deliberately not checked: a
+     * microphone that will not start is worth a log line, not a device that
+     * refuses to be a camera. */
+    audio_probe_start();
 
     /* kvs_webrtc logs two INFO lines per data-channel message. At 115200
      * that is ~15ms of blocking UART per frame -- measured as a 14.2ms

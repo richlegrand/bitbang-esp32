@@ -104,4 +104,19 @@ config BITBANG_CAMERA_PIN_PCLK
     default 13
 endmenu
 
+config BITBANG_AUDIO_PROBE
+    bool "Log what the microphone hears"
+    default n
+    help
+        Capture from the onboard I2S microphone and log peak, RMS, min, max
+        and mean once a second. Nothing is sent anywhere.
+
+        This is the first step of bringing audio up, kept separate so that a
+        microphone that does not work fails on its own rather than inside
+        something larger. Turn it off again once the numbers move when you
+        speak at the board.
+
+        Needs a board whose microphone pins are declared in board_config.h.
+        Only the ESP32-S3-EYE has them so far.
+
 endmenu

@@ -51,6 +51,22 @@
 #define HREF_GPIO_NUM   7
 #define PCLK_GPIO_NUM  13
 
+/* The onboard MEMS microphone, taken from Espressif's own board support
+ * package (esp-bsp, bsp/esp32_s3_eye/include/bsp/esp32_s3_eye.h), which is
+ * the only place this board's schematic is written down as code.
+ *
+ * Standard I2S, not PDM. Three wires with a word select line, and esp-bsp
+ * configures it with i2s_std_config_t and Philips slots. Reaching for
+ * i2s_pdm_rx_config_t instead yields a channel that initializes cleanly and
+ * returns silence, which looks exactly like a dead microphone.
+ *
+ * No conflict with the camera on this part: esp32-camera drives LCD_CAM on
+ * the S3, so I2S0 is free. That is not true on the original ESP32, where the
+ * camera driver does use I2S0. */
+#define MIC_I2S_BCLK_GPIO  41
+#define MIC_I2S_WS_GPIO    42
+#define MIC_I2S_DIN_GPIO    2
+
 #elif defined(CAMERA_MODEL_AI_THINKER)
 /* AI-Thinker ESP32-CAM. The one most people have. GPIO 4 is the flash LED and
  * GPIO 33 the small red one; 4 is shared with the SD card in 4-bit mode. */
