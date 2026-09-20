@@ -84,6 +84,28 @@ static void wifi_start(void)
     strncpy((char *) wc.sta.ssid, CONFIG_BITBANG_WIFI_SSID, sizeof(wc.sta.ssid) - 1);
     strncpy((char *) wc.sta.password, CONFIG_BITBANG_WIFI_PASSWORD, sizeof(wc.sta.password) - 1);
 
+    /* Pick the strongest access point, not the first one found.
+     *
+     * Zeroing the config leaves scan_method at WIFI_FAST_SCAN, which stops at
+     * the first AP matching the SSID -- and it scans in channel order, so on
+     * a network with more than one node the choice comes down to which
+     * channel the weakest member happens to sit on.
+     *
+     * Measured: three "ladybaby" nodes, one at 80% on channel 5 and two near
+     * 30% on channel 1. The board took a channel 1 node at -81 dBm and stayed
+     * there, delivering not one video frame -- every viewer stalled and was
+     * dropped at the 5 s threshold, repeatedly, for half an hour. It had
+     * streamed over the strong node an hour earlier, when that one was on
+     * channel 3 and the weak two were not yet up. Nothing about the board
+     * changed; only the scan order did.
+     *
+     * Mesh and extender networks are the normal case in a house, so a station
+     * that attaches to whichever node answers first will eventually attach to
+     * a bad one and stay there -- it does not roam. ALL_CHANNEL costs a
+     * slower first connect, once per boot. */
+    wc.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+    wc.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
+
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wc));
     ESP_ERROR_CHECK(esp_wifi_start());
