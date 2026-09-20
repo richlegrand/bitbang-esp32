@@ -23,6 +23,7 @@
 #include "freertos/semphr.h"
 #include "esp_log.h"
 #include "esp_heap_caps.h"
+#include "esp_random.h"
 #include "esp_websocket_client.h"
 #include "esp_crt_bundle.h"
 #include "cJSON.h"
@@ -37,6 +38,29 @@ static const char *TAG = "bitbang_protocol";
  * before it is valid JSON. */
 #define BB_RX_MAX      (16 * 1024)
 #define BB_WS_TIMEOUT  pdMS_TO_TICKS(5000)
+
+/* How long to wait before trying the signaling server again.
+ *
+ * esp_websocket_client retries on a fixed interval -- wait_timeout_ms is set
+ * once at init and never changes -- and this was pinned at 5 s. That is wrong
+ * at both ends. A server restart left the device unreachable for five seconds
+ * when the socket would have been accepted almost immediately. And a fixed
+ * interval is the worse half: every device connected when the server went
+ * down starts its timer at the same instant and keeps the same period, so a
+ * fleet arrives in lockstep and stays there. If the server is still warming
+ * and refuses them, they all return together five seconds later, forever.
+ *
+ * Start short, so the common case -- a deploy, a brief drop -- is close to
+ * invisible. Double up to a cap, so a real outage costs the server nothing.
+ * Jitter every wait, which is the part that actually breaks the lockstep; a
+ * backoff without jitter just gives a fleet a longer shared period.
+ *
+ * The floor is restored on `registered` rather than on the socket opening. A
+ * server that accepts a connection and then drops it would otherwise reset
+ * the backoff on every attempt and hammer it at the floor indefinitely --
+ * which is the behavior this exists to prevent. */
+#define BB_RECONNECT_MIN_MS 500
+#define BB_RECONNECT_MAX_MS 30000
 
 static struct {
     esp_websocket_client_handle_t ws;
@@ -59,7 +83,40 @@ static struct {
 
     char     pairing_code[8];
     char    *ice_servers_json;   /* raw array from the last `request` */
+
+    /* Unjittered backoff, doubling per failed attempt. The wait actually
+       handed to the client is drawn from it; see reconnect_backoff. */
+    uint32_t reconnect_ms;
 } g;
+
+/* Widen the backoff and give the client the next jittered wait.
+ *
+ * Full jitter over the lower half rather than a fixed fraction: two devices
+ * that start together have to be able to end up anywhere in the interval, or
+ * they stay correlated at a coarser grain. */
+static void reconnect_backoff(void)
+{
+    uint32_t base = g.reconnect_ms ? g.reconnect_ms : BB_RECONNECT_MIN_MS;
+    uint32_t half = base / 2;
+    uint32_t wait = half + (half ? (esp_random() % half) : 0);
+
+    esp_websocket_client_set_reconnect_timeout(g.ws, (int) wait);
+
+    g.reconnect_ms = (base >= BB_RECONNECT_MAX_MS) ? BB_RECONNECT_MAX_MS
+                                                   : base * 2;
+    if (g.reconnect_ms > BB_RECONNECT_MAX_MS) {
+        g.reconnect_ms = BB_RECONNECT_MAX_MS;
+    }
+    ESP_LOGI(TAG, "reconnecting in %u ms (backoff now %u)",
+             (unsigned) wait, (unsigned) g.reconnect_ms);
+}
+
+/* Back to the floor, once the connection has proved itself. */
+static void reconnect_reset(void)
+{
+    g.reconnect_ms = BB_RECONNECT_MIN_MS;
+    esp_websocket_client_set_reconnect_timeout(g.ws, BB_RECONNECT_MIN_MS);
+}
 
 static void set_state(bitbang_protocol_state_t s)
 {
@@ -105,6 +162,10 @@ static bool consume_device_message(const char *json, size_t len)
         } else {
             ESP_LOGI(TAG, "registered (no pairing code issued)");
         }
+        /* Here rather than on WEBSOCKET_EVENT_CONNECTED: this is the point
+           the server has actually accepted the device, so it is the only
+           evidence that retrying quickly is warranted. */
+        reconnect_reset();
         set_state(BITBANG_PROTO_CONNECTED);
         swallow = true;
 
@@ -181,6 +242,9 @@ static void ws_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     case WEBSOCKET_EVENT_DISCONNECTED:
         ESP_LOGW(TAG, "websocket down");
         g.rx_len = 0;
+        /* Set before the client consults it: this runs on the websocket task
+           itself, ahead of the wait it is about to begin. */
+        reconnect_backoff();
         set_state(BITBANG_PROTO_DISCONNECTED);
         break;
 
@@ -259,8 +323,11 @@ int bitbang_protocol_init(const bitbang_signaling_config_t *cfg,
         .buffer_size         = 4096,
         .network_timeout_ms  = cfg->connect_timeout_ms ? cfg->connect_timeout_ms
                                                        : 10000,
-        .reconnect_timeout_ms = 5000,
+        /* The floor; every later wait is set at runtime. See
+           BB_RECONNECT_MIN_MS. */
+        .reconnect_timeout_ms = BB_RECONNECT_MIN_MS,
     };
+    g.reconnect_ms = BB_RECONNECT_MIN_MS;
     g.ws = esp_websocket_client_init(&ws_cfg);
     if (g.ws == NULL) {
         ESP_LOGE(TAG, "websocket init failed");
