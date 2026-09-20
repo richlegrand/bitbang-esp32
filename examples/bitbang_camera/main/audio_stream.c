@@ -35,7 +35,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
-#include "app_webrtc.h"
+#include "bitbang_stream.h"
 #include "bitbang_httpd.h"
 #include "board_config.h"
 
@@ -116,32 +116,24 @@ static const char *TAG = "audio";
  * 960 stereo pairs in and 320 mono samples out. */
 #define CAPTURE_SAMPLES (READ_SAMPLES * DECIMATE * 2)
 
-/* Same 16 byte header as video, same field order. One format and one parser
- * across both components is the point; see VIDEO_CHUNK_HEADER in
- * camera_server.c for the layout and why it is on every chunk. */
-#define AUDIO_CHUNK_HEADER  16
-#define AUDIO_FLAG_KEYFRAME 0x0001
-
 /* The capture task never touches the transport, so it needs only enough
  * for logging. The send task descends through SCTP, DTLS and mbedtls and
  * takes what the video sender takes. */
 #define CAPTURE_TASK_STACK (6 * 1024)
 #define SEND_TASK_STACK    (24 * 1024)
 
-#define MAX_LISTENERS CONFIG_KVS_MAX_CONCURRENT_STREAMS
-
+/* One encoded frame, ready to hand over. Passed by value through the queue:
+ * at FRAME_MS of u-law it is under a kilobyte, and copying it twice costs
+ * less than the bookkeeping that owning a pointer across two tasks would.
+ *
+ * Raw u-law and a timestamp, with no header on it. Framing belongs to
+ * bitbang_stream now -- this file used to carry its own copy of the layout
+ * and its own constants for it, which is two definitions of a format the
+ * browser parses in one place. */
 typedef struct {
-    void *dc;
-    char peer[64];
-    bool subscribed;
-} listener_t;
-
-/* One encoded frame, ready to send. Passed by value through the queue: at
- * FRAME_MS of u-law it is under a kilobyte, and copying it twice costs less
- * than the bookkeeping that owning a pointer across two tasks would. */
-typedef struct {
+    uint32_t pts_ms;
     uint16_t len;
-    uint8_t  buf[AUDIO_CHUNK_HEADER + FRAME_SAMPLES];
+    uint8_t  buf[FRAME_SAMPLES];
 } audio_frame_t;
 
 /* Queue depth as a duration, so changing FRAME_MS does not silently change
@@ -156,28 +148,15 @@ typedef struct {
 #define AUDIO_QUEUE_DEPTH (AUDIO_QUEUE_MS / FRAME_MS)
 
 static i2s_chan_handle_t s_rx;
-static listener_t s_listeners[MAX_LISTENERS];
-static SemaphoreHandle_t s_lock;
 static QueueHandle_t s_frames;
+/* Subscribers, framing and fan-out live in bitbang_stream; what is left here
+ * is the microphone. */
+static bb_stream_t *s_stream;
 
-/* Written by the send task, read by the capture task for its once-a-second
- * line. Plain counters: they are only ever reported, so a torn read costs a
- * wrong number in a log and nothing else. */
-static volatile uint32_t s_sent, s_failed, s_queue_dropped;
-
-static void put_le16(uint8_t *p, uint16_t v)
-{
-    p[0] = (uint8_t) v;
-    p[1] = (uint8_t) (v >> 8);
-}
-
-static void put_le32(uint8_t *p, uint32_t v)
-{
-    p[0] = (uint8_t) v;
-    p[1] = (uint8_t) (v >> 8);
-    p[2] = (uint8_t) (v >> 16);
-    p[3] = (uint8_t) (v >> 24);
-}
+/* The queue between capture and send is this file's own, so its overflow
+ * count is too. Delivery counters come from the stream. Plain counters: they
+ * are only ever reported, so a torn read costs a wrong number in a log. */
+static volatile uint32_t s_queue_dropped;
 
 /* -- u-law ------------------------------------------------------------ */
 
@@ -215,134 +194,6 @@ static uint8_t linear_to_ulaw(int16_t pcm)
     int exponent = 31 - __builtin_clz((uint32_t) v) - 7;
     int mantissa = (v >> (exponent + 3)) & 0x0F;
     return (uint8_t) ~(sign | (exponent << 4) | mantissa);
-}
-
-/* -- listeners -------------------------------------------------------- */
-
-/* Deliberately its own list rather than a share of the video one.
- *
- * This component exists first to answer whether audio costs video anything,
- * and reworking the path being measured is how a measurement acquires a
- * confound. When audio is more than a measurement the two should be one
- * mechanism; today keeping the video sender byte-identical is worth more. */
-void audio_stream_channel_open(void *dc, const char *label, const char *peer_id)
-{
-    if (label == NULL || strcmp(label, CAMERA_AUDIO_CHANNEL) != 0) {
-        return;
-    }
-
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    int slot = -1, idle = -1;
-    for (int i = 0; i < MAX_LISTENERS; i++) {
-        if (s_listeners[i].dc == dc) {
-            slot = i;                       /* re-opened on the same handle */
-            break;
-        }
-        if (s_listeners[i].dc == NULL && slot < 0) {
-            slot = i;
-        }
-        if (!s_listeners[i].subscribed && idle < 0) {
-            idle = i;
-        }
-    }
-    /* A slot is the sender's resource, so one held by a page that never asked
-     * for audio has no claim on it when somebody else needs it. The same
-     * reasoning as the video path, and the same failure without it: slots
-     * filled with handles nobody reclaimed and every later page refused. */
-    if (slot < 0 && idle >= 0) {
-        ESP_LOGW(TAG, "reclaiming listener %d, which never subscribed", idle);
-        slot = idle;
-    }
-    if (slot >= 0) {
-        s_listeners[slot].dc = dc;
-        strlcpy(s_listeners[slot].peer, peer_id ? peer_id : "",
-                sizeof(s_listeners[slot].peer));
-        /* Not subscribed by the channel existing. The device declares its
-         * components on every session, so a page that merely connected has
-         * this channel too and should not be sent to. */
-        s_listeners[slot].subscribed = false;
-    }
-    xSemaphoreGive(s_lock);
-
-    if (slot >= 0) {
-        ESP_LOGI(TAG, "listener %d has an audio channel", slot);
-    } else {
-        ESP_LOGW(TAG, "no free audio listener slot");
-    }
-}
-
-/* Give a slot back. Matched by handle rather than by peer, because the handle
- * is what the sender has when a send fails. */
-static void drop_listener(void *dc)
-{
-    int slot = -1;
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    for (int i = 0; i < MAX_LISTENERS; i++) {
-        if (s_listeners[i].dc == dc) {
-            s_listeners[i].dc = NULL;
-            s_listeners[i].peer[0] = '\0';
-            s_listeners[i].subscribed = false;
-            slot = i;
-            break;
-        }
-    }
-    xSemaphoreGive(s_lock);
-    if (slot >= 0) {
-        ESP_LOGI(TAG, "listener %d went away", slot);
-    }
-}
-
-/* Matched by peer rather than by handle: the caller learned the peer was gone
- * from a failed video send and has no audio handle to offer. */
-void audio_stream_peer_gone(const char *peer_id)
-{
-    if (peer_id == NULL || peer_id[0] == '\0') {
-        return;
-    }
-
-    int slot = -1;
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    for (int i = 0; i < MAX_LISTENERS; i++) {
-        if (s_listeners[i].dc != NULL &&
-            strcmp(s_listeners[i].peer, peer_id) == 0) {
-            s_listeners[i].dc = NULL;
-            s_listeners[i].peer[0] = '\0';
-            s_listeners[i].subscribed = false;
-            slot = i;
-            break;
-        }
-    }
-    xSemaphoreGive(s_lock);
-
-    if (slot >= 0) {
-        ESP_LOGI(TAG, "listener %d released, peer gone", slot);
-    }
-}
-
-bool audio_stream_on_control(const char *peer_id, const char *name, bool on)
-{
-    if (name == NULL || strcmp(name, CAMERA_AUDIO_CHANNEL) != 0) {
-        return false;
-    }
-
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    int slot = -1;
-    for (int i = 0; i < MAX_LISTENERS; i++) {
-        if (s_listeners[i].dc != NULL &&
-            strcmp(s_listeners[i].peer, peer_id ? peer_id : "") == 0) {
-            s_listeners[i].subscribed = on;
-            slot = i;
-            break;
-        }
-    }
-    xSemaphoreGive(s_lock);
-
-    if (slot >= 0) {
-        ESP_LOGI(TAG, "listener %d %s", slot, on ? "subscribed" : "left");
-    } else {
-        ESP_LOGW(TAG, "audio request from a peer with no audio channel yet");
-    }
-    return true;
 }
 
 /* -- capture and send -------------------------------------------------- */
@@ -394,7 +245,7 @@ static void audio_capture_task(void *arg)
     }
 
     bool dumped = false;
-    uint32_t frame_id = 0, frame_pts = 0;
+    uint32_t frame_pts = 0;
     /* The frame being filled, across as many reads as it takes. */
     audio_frame_t frame;
     size_t fill = 0;
@@ -483,7 +334,7 @@ static void audio_capture_task(void *arg)
             /* Encoded as it is captured, so the send task is handed bytes
              * that are ready to go and holds the association lock for no
              * longer than the write itself. */
-            frame.buf[AUDIO_CHUNK_HEADER + fill] = linear_to_ulaw(pcm[i]);
+            frame.buf[fill] = linear_to_ulaw(pcm[i]);
             if (fill == 0) {
                 /* Capture time of the frame's first sample, in the same
                  * monotonic-since-boot milliseconds the camera stamps with.
@@ -503,16 +354,12 @@ static void audio_capture_task(void *arg)
          * capture fell from 16000 Hz to between 7200 and 9500 the moment
          * sending began. */
         if (fill >= FRAME_SAMPLES) {
-            put_le32(frame.buf + 0, frame_id);
-            put_le16(frame.buf + 4, 0);      /* chunk index */
-            put_le16(frame.buf + 6, 1);      /* chunk count: one fragment */
-            /* Every u-law frame decodes on its own. */
-            put_le16(frame.buf + 8, AUDIO_FLAG_KEYFRAME);
-            put_le16(frame.buf + 10, 0);
-            put_le32(frame.buf + 12, frame_pts);
-            frame.len = (uint16_t) (AUDIO_CHUNK_HEADER + fill);
+            /* Raw u-law and when it was heard. The header, the frame id and
+               the chunk split are bitbang_stream's, which is what keeps one
+               definition of the format the browser parses. */
+            frame.pts_ms = frame_pts;
+            frame.len = (uint16_t) fill;
             fill = 0;
-            frame_id++;
 
             /* Never waits. When the sender is behind, the oldest frame goes
              * rather than the newest: dropping what is already stale keeps
@@ -549,6 +396,12 @@ static void audio_capture_task(void *arg)
          * rather than in a renderer. */
         double hz = (double) n / ((double) (now - win_t0) / 1000000.0);
 
+        /* Delivery counted per frame now rather than per listener, since the
+           stream fans out. "sent" is frames that reached somebody; "failed"
+           is chunks abandoned after a send error. */
+        bb_stream_stats_t tx;
+        bb_stream_take_stats(s_stream, &tx);
+
         /* The headroom is reported rather than assumed. A 4 KB stack here
          * overflowed into the I2S descriptors without faulting, and the only
          * symptom was reads timing out -- so the number that would have named
@@ -559,7 +412,7 @@ static void audio_capture_task(void *arg)
                  (unsigned) n, hz, (int) peak, rms, dbfs,
                  (int) lo, (int) hi, (double) sum / (double) n,
                  (unsigned) (100 * dups / n),
-                 (unsigned) s_sent, (unsigned) s_failed,
+                 (unsigned) tx.frames_sent, (unsigned) tx.chunks_dropped,
                  (unsigned) s_queue_dropped,
                  (unsigned) uxTaskGetStackHighWaterMark(NULL), CAPTURE_TASK_STACK);
 
@@ -601,7 +454,7 @@ static void audio_capture_task(void *arg)
         lo = INT16_MAX;
         hi = INT16_MIN;
         n = zeros = dups = 0;
-        s_sent = s_failed = s_queue_dropped = 0;
+        s_queue_dropped = 0;
         win_t0 = now;
     }
 }
@@ -629,67 +482,46 @@ static void audio_send_task(void *arg)
             continue;
         }
 
-        listener_t sending[MAX_LISTENERS];
-        int nsending = 0;
-        xSemaphoreTake(s_lock, portMAX_DELAY);
-        for (int i = 0; i < MAX_LISTENERS; i++) {
-            if (s_listeners[i].dc != NULL && s_listeners[i].subscribed) {
-                sending[nsending++] = s_listeners[i];
-            }
-        }
-        xSemaphoreGive(s_lock);
-
-        for (int v = 0; v < nsending; v++) {
-            WEBRTC_STATUS st = app_webrtc_send_data_channel_message(
-                sending[v].peer, sending[v].dc, true, f.buf, f.len);
-            if (st == WEBRTC_STATUS_SUCCESS) {
-                s_sent++;
-                continue;
-            }
-            s_failed++;
-
-            /* The peer no longer resolves to a session: the browser
-             * refreshed, navigated away, or closed the tab. Every later frame
-             * fails the same way, so the slot is gone unless it is taken
-             * back here.
-             *
-             * Without this a refresh leaks a slot. Three of them filled the
-             * list with dead handles, the sender spent its life failing
-             * against them at seventeen frames a second, and every new page
-             * was refused with "no free audio listener slot" until the device
-             * was power cycled. The video path has reclaimed slots from the
-             * start -- see viewer_drop -- and this list was given its own
-             * copy of the bookkeeping without its own copy of that. */
-            if (st == WEBRTC_STATUS_INVALID_ARG || st == WEBRTC_STATUS_NULL_ARG) {
-                drop_listener(sending[v].dc);
-            }
-        }
+        /* Every u-law frame decodes on its own, so each is a keyframe. The
+           fan-out, the slot reclaim on a dead handle and the stall detection
+           are all bitbang_stream's -- this file used to carry its own copy of
+           the first two and none of the third, which is exactly how a
+           refreshed page leaked an audio slot while its video slot was
+           reclaimed. */
+        bb_stream_send(s_stream, f.buf, f.len, f.pts_ms, BB_STREAM_FLAG_KEYFRAME);
     }
 }
 
-esp_err_t audio_stream_declare_channel(void)
+esp_err_t audio_stream_register_stream(void)
 {
-    static app_webrtc_data_channel_init_t init;
-    /* The same delivery policy as video, for the same reason: a late frame is
-     * worth less than the one behind it, and holding the transport for a
-     * retransmission costs every frame after it. A gap in audio is more
-     * audible than a dropped video frame is visible, which argues for
-     * dropping reluctantly -- not for making the channel reliable. */
-    init.ordered = false;
-    init.max_packet_lifetime_ms = 0;
-    init.max_retransmits = 0;
-    init.protocol = CAMERA_AUDIO_PROTOCOL;
-    return (app_webrtc_declare_data_channel(CAMERA_AUDIO_CHANNEL, &init)
-            == WEBRTC_STATUS_SUCCESS) ? ESP_OK : ESP_FAIL;
+    /* Unordered with no lifetime and no retransmit limit, for the reason
+     * video uses the same: a late frame is worth less than the one behind it,
+     * and holding the transport for a retransmission costs every frame after
+     * it. A gap in audio is more audible than a dropped video frame is
+     * visible, which argues for dropping reluctantly -- not for making the
+     * channel reliable.
+     *
+     * One frame is 976 bytes with the header, comfortably inside one SCTP
+     * fragment, so the chunk size only has to be at least a frame.
+     *
+     * stall_ms is the field this component did not have when it kept its own
+     * list. Without it a page that stops reading holds its audio slot until
+     * something else happens to notice, which is the leak that needed a
+     * cross-component call to patch. */
+    bb_stream_desc_t d = {
+        .name                   = CAMERA_AUDIO_CHANNEL,
+        .protocol               = CAMERA_AUDIO_PROTOCOL,
+        .chunk_payload          = FRAME_SAMPLES,
+        .stall_ms               = 5000,
+        .ordered                = false,
+        .max_packet_lifetime_ms = 0,
+        .max_retransmits        = 0,
+    };
+    return bb_stream_register(&d, &s_stream);
 }
 
 esp_err_t audio_stream_start(void)
 {
-    s_lock = xSemaphoreCreateMutex();
-    if (s_lock == NULL) {
-        return ESP_ERR_NO_MEM;
-    }
-
     i2s_chan_config_t chan = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
 
     esp_err_t err = i2s_new_channel(&chan, NULL, &s_rx);
@@ -783,20 +615,12 @@ esp_err_t audio_stream_start(void)
 #endif
 }
 
-esp_err_t audio_stream_declare_channel(void)
+/* Registering nothing is how a board without a microphone declines: no
+   stream, so no channel in the SDP and no events to ignore. The four stubs
+   that used to be here went with the per-component event handlers. */
+esp_err_t audio_stream_register_stream(void)
 {
     return ESP_OK;
-}
-
-void audio_stream_channel_open(void *dc, const char *label, const char *peer_id)
-{
-    (void) dc; (void) label; (void) peer_id;
-}
-
-bool audio_stream_on_control(const char *peer_id, const char *name, bool on)
-{
-    (void) peer_id; (void) name; (void) on;
-    return false;
 }
 
 #endif /* AUDIO_STREAM_SUPPORTED */

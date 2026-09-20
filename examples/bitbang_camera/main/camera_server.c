@@ -47,6 +47,7 @@
 #include "esp_timer.h"
 #include "camera_server.h"
 #include "audio_stream.h"
+#include "bitbang_stream.h"
 #include "board_config.h"
 
 static const char *TAG = "camera_server";
@@ -142,39 +143,7 @@ static const char *TAG = "camera_server";
 #define SCTP_FRAG_POINT     1172
 #define VIDEO_CHUNK_BYTES   (3 * SCTP_FRAG_POINT)   /* 3516 */
 
-static inline void put_le16(uint8_t *p, uint16_t v)
-{
-    p[0] = (uint8_t) v;
-    p[1] = (uint8_t) (v >> 8);
-}
-
-static inline void put_le32(uint8_t *p, uint32_t v)
-{
-    p[0] = (uint8_t) v;
-    p[1] = (uint8_t) (v >> 8);
-    p[2] = (uint8_t) (v >> 16);
-    p[3] = (uint8_t) (v >> 24);
-}
 #define VIDEO_CHUNK_PAYLOAD (VIDEO_CHUNK_BYTES - VIDEO_CHUNK_HEADER)
-
-/* Every viewer that has a video channel open, not just the most recent one.
- *
- * This was a single handle, and a second viewer silently replaced the first:
- * both browsers connected, both got the page, and only the one that arrived
- * last received frames. Nothing failed, so nothing said so.
- *
- * Sized to the session cap, since a viewer cannot have a channel without a
- * session. The send API looks a session up by peer id and rejects a NULL one,
- * so the handle alone is not enough to send on a channel -- the peer id has to
- * be kept alongside it. */
-#define MAX_VIEWERS CONFIG_KVS_MAX_CONCURRENT_STREAMS
-
-typedef struct {
-    void *dc;
-    char peer[64];
-    int64_t last_ok;   /* when this viewer last took a whole frame */
-    bool subscribed;   /* asked for frames; see on_control */
-} viewer_t;
 
 /* How long a viewer may deliver nothing before its slot is freed.
  *
@@ -189,10 +158,11 @@ typedef struct {
  * it has ever delivered rather than on how it started. Long enough for a slow
  * start on a relay, short enough that a viewer which has genuinely stopped
  * reading cannot pace the others for long. */
-#define VIEWER_STALL_US (5 * 1000 * 1000)
+#define VIEWER_STALL_MS 5000
 
-static viewer_t s_video_viewers[MAX_VIEWERS];
-static SemaphoreHandle_t s_viewers_lock;
+/* The slot table, the peer matching and the reclaim rules moved to
+ * bitbang_stream, which is also where audio's second copy of them went. */
+static bb_stream_t *s_video;
 
 /* {"type":"stream","name":"cam/video","on":true} on stream 0.
  *
@@ -217,137 +187,35 @@ static int on_control(const char *peer_id, void *dc, const char *type,
     const cJSON *on = cJSON_GetObjectItem(root, "on");
     bool want = !cJSON_IsFalse(on);     /* absent means subscribe */
 
-    /* The other component of this presentation keeps its own listeners. */
-    if (audio_stream_on_control(peer_id, cJSON_GetStringValue(name), want)) {
-        return 0;
-    }
-    if (strcmp(cJSON_GetStringValue(name), CAMERA_VIDEO_CHANNEL) != 0) {
-        return 0;
-    }
-
-    xSemaphoreTake(s_viewers_lock, portMAX_DELAY);
-    int slot = -1;
-    for (int i = 0; i < MAX_VIEWERS; i++) {
-        if (s_video_viewers[i].dc != NULL &&
-            strcmp(s_video_viewers[i].peer, peer_id ? peer_id : "") == 0) {
-            s_video_viewers[i].subscribed = want;
-            s_video_viewers[i].last_ok = esp_timer_get_time();
-            slot = i;
-            break;
-        }
-    }
-    xSemaphoreGive(s_viewers_lock);
-
-    if (slot >= 0) {
-        ESP_LOGI(TAG, "viewer %d %s %s", slot, want ? "subscribed to" : "left",
-                 CAMERA_VIDEO_CHANNEL);
-    } else {
-        ESP_LOGW(TAG, "stream request from %s with no video channel yet",
-                 peer_id ? peer_id : "");
-    }
+    /* Whichever stream the name belongs to, without this file knowing which
+       streams exist. It used to ask the audio component first by name and
+       then check for its own channel, which meant every new component
+       appeared here. */
+    bb_stream_on_control(peer_id, cJSON_GetStringValue(name), want);
     return 0;
 }
 
-/* A peer left. Give back everything held for it, in both components.
+/* A peer left, a channel opened. Both go straight to bitbang_stream, which
+ * holds the slots for every stream and releases them for all of them at
+ * once.
  *
- * This is what the reclaim heuristics below were standing in for. They exist
- * because the only departure notice either path had was a send that failed,
- * which never comes for a viewer nobody is sending to -- so a page that
- * merely connected held a slot until something else needed it badly enough
- * to take it, and "needed it badly enough" could not tell a page that had
- * gone from one that was waiting to be played.
- *
- * Told directly, neither path has to guess. The heuristics stay as a backstop
- * for a peer that departs without the SDK noticing, but they should now be
- * rare rather than routine -- "reusing viewer N, which never subscribed" in
- * the log used to be the normal way a slot was recycled.
+ * This file used to do the work for video and then call the audio component
+ * by name to do the same for audio -- six such calls in all. That is the
+ * arrangement where whichever component happens to own the callbacks
+ * accumulates knowledge of every other, and a third one means editing this
+ * file again.
  *
  * Runs on the SDK's event thread with its callback list locked, so it takes
- * two short mutexes and does nothing else. Anything slower added here stalls
- * every other event in the SDK behind it. Neither lock is ever held across a
- * send, and no path takes them before raising an event, so there is no way
- * round this cycle -- which is worth keeping true. */
+ * one short mutex per stream and does nothing else. Anything slower here
+ * stalls every other event behind it. */
 static void on_peer_gone(const char *peer_id)
 {
-    if (peer_id == NULL || peer_id[0] == '\0') {
-        return;
-    }
-
-    int slot = -1;
-    xSemaphoreTake(s_viewers_lock, portMAX_DELAY);
-    for (int i = 0; i < MAX_VIEWERS; i++) {
-        if (s_video_viewers[i].dc != NULL &&
-            strcmp(s_video_viewers[i].peer, peer_id) == 0) {
-            s_video_viewers[i].dc = NULL;
-            s_video_viewers[i].peer[0] = '\0';
-            s_video_viewers[i].subscribed = false;
-            slot = i;
-            break;
-        }
-    }
-    xSemaphoreGive(s_viewers_lock);
-
-    if (slot >= 0) {
-        ESP_LOGI(TAG, "viewer %d released, peer gone", slot);
-    }
-
-    audio_stream_peer_gone(peer_id);
+    bb_stream_on_peer_gone(peer_id);
 }
 
-/* Registered by the signaling task while video_task is iterating, so the list
- * is held under a lock. It is short and taken once per frame, not per chunk. */
 static void on_channel_open(void *dc, const char *label, const char *peer_id)
 {
-    audio_stream_channel_open(dc, label, peer_id);
-
-    if (label == NULL || strcmp(label, CAMERA_VIDEO_CHANNEL) != 0) {
-        return;
-    }
-
-    xSemaphoreTake(s_viewers_lock, portMAX_DELAY);
-    int slot = -1, idle = -1;
-    for (int i = 0; i < MAX_VIEWERS; i++) {
-        if (s_video_viewers[i].dc == dc) {
-            slot = i;   /* re-opened on the same handle */
-            break;
-        }
-        if (s_video_viewers[i].dc == NULL && slot < 0) {
-            slot = i;
-        }
-        if (!s_video_viewers[i].subscribed && idle < 0) {
-            idle = i;
-        }
-    }
-    /* A slot is a sender's resource, so a viewer that never asked for frames
-     * has no claim on one when somebody else needs it.
-     *
-     * Without this the slots leak: the two paths that reclaim one --
-     * viewer_drop and viewer_missed_frame -- are both reached from inside the
-     * send loop, and an unsubscribed viewer is never sent to, so it never
-     * fails, never stalls, and is never reclaimed. Three pages that merely
-     * connected were enough to refuse every viewer after them. */
-    if (slot < 0 && idle >= 0) {
-        ESP_LOGI(TAG, "reusing viewer %d from %s, which never subscribed",
-                 idle, s_video_viewers[idle].peer);
-        slot = idle;
-    }
-    if (slot >= 0) {
-        s_video_viewers[slot].subscribed = false;
-        s_video_viewers[slot].dc = dc;
-        s_video_viewers[slot].last_ok = esp_timer_get_time();
-        s_video_viewers[slot].peer[0] = '\0';
-        if (peer_id != NULL) {
-            strlcpy(s_video_viewers[slot].peer, peer_id, sizeof(s_video_viewers[slot].peer));
-        }
-    }
-    xSemaphoreGive(s_viewers_lock);
-
-    if (slot >= 0) {
-        ESP_LOGI(TAG, "video channel open for %s (viewer %d)", peer_id != NULL ? peer_id : "", slot);
-    } else {
-        ESP_LOGW(TAG, "video channel open for %s but all %d viewer slots are taken",
-                 peer_id != NULL ? peer_id : "", MAX_VIEWERS);
-    }
+    bb_stream_on_channel_open(dc, label, peer_id);
 }
 
 /* Subscribed, not merely connected.
@@ -363,83 +231,7 @@ static void on_channel_open(void *dc, const char *label, const char *peer_id)
  * silently blank. */
 static bool viewers_present(void)
 {
-    bool any = false;
-    xSemaphoreTake(s_viewers_lock, portMAX_DELAY);
-    for (int i = 0; i < MAX_VIEWERS; i++) {
-        if (s_video_viewers[i].dc != NULL && s_video_viewers[i].subscribed) {
-            any = true;
-            break;
-        }
-    }
-    xSemaphoreGive(s_viewers_lock);
-    return any;
-}
-
-static void viewer_took_frame(void *dc)
-{
-    xSemaphoreTake(s_viewers_lock, portMAX_DELAY);
-    for (int i = 0; i < MAX_VIEWERS; i++) {
-        if (s_video_viewers[i].dc == dc) {
-            s_video_viewers[i].last_ok = esp_timer_get_time();
-            break;
-        }
-    }
-    xSemaphoreGive(s_viewers_lock);
-}
-
-static void viewer_missed_frame(void *dc)
-{
-    char gone[64] = "";
-    int64_t stalled = 0;
-
-    xSemaphoreTake(s_viewers_lock, portMAX_DELAY);
-    for (int i = 0; i < MAX_VIEWERS; i++) {
-        if (s_video_viewers[i].dc == dc) {
-            stalled = esp_timer_get_time() - s_video_viewers[i].last_ok;
-            if (stalled > VIEWER_STALL_US) {
-                strlcpy(gone, s_video_viewers[i].peer, sizeof(gone));
-                s_video_viewers[i].dc = NULL;
-                s_video_viewers[i].peer[0] = '\0';
-            }
-            break;
-        }
-    }
-    xSemaphoreGive(s_viewers_lock);
-
-    if (gone[0] != '\0') {
-        ESP_LOGW(TAG, "viewer %s delivered nothing for %d ms; dropping it", gone, (int) (stalled / 1000));
-        audio_stream_peer_gone(gone);
-        /* Free the session too, not just the viewer slot. Left alone it holds
-         * one of the very few slots until ICE consent fails, which measured 30
-         * to 60 seconds -- long enough that reconnecting was refused with
-         * "Max streaming sessions reached". */
-        app_webrtc_close_peer(gone);
-    }
-}
-
-/* Drop one viewer, by handle so a slot that has already been reused is left
- * alone. Called when the send says the peer no longer resolves to a session. */
-static void viewer_drop(void *dc)
-{
-    char gone[64] = "";
-
-    xSemaphoreTake(s_viewers_lock, portMAX_DELAY);
-    for (int i = 0; i < MAX_VIEWERS; i++) {
-        if (s_video_viewers[i].dc == dc) {
-            ESP_LOGI(TAG, "video channel went away (peer %s); viewer %d free", s_video_viewers[i].peer, i);
-            strlcpy(gone, s_video_viewers[i].peer, sizeof(gone));
-            s_video_viewers[i].dc = NULL;
-            s_video_viewers[i].peer[0] = '\0';
-            break;
-        }
-    }
-    xSemaphoreGive(s_viewers_lock);
-
-    /* The audio component cannot see this for itself: it learns a peer is
-       gone only from a failed send, and it does not send to a listener that
-       has not subscribed. So a page that never pressed play holds its slot
-       forever, and the next page to connect takes someone else's instead. */
-    audio_stream_peer_gone(gone);
+    return bb_stream_has_subscribers(s_video);
 }
 
 httpd_handle_t camera_server_handle;
@@ -805,10 +597,8 @@ static void camera_task(void *arg)
 static void video_task(void *arg)
 {
     (void) arg;
-    int64_t win_t0 = esp_timer_get_time(), win_bytes = 0;
-    uint32_t frames = 0, win_frames = 0, failures = 0;
-    uint32_t frame_id = 0, win_chunks = 0, win_chunks_dropped = 0;
-    uint8_t stage[VIDEO_CHUNK_BYTES];   /* PSRAM: see VIDEO_TASK_STACK */
+    int64_t win_t0 = esp_timer_get_time();
+    uint32_t frames = 0, win_frames = 0;
 
     for (;;) {
         camera_fb_t *fb = slot_take();
@@ -817,114 +607,36 @@ static void video_task(void *arg)
             continue;
         }
 
-        /* Snapshot the viewers, so the send loop is not holding the lock
-         * across calls that can block for seconds on a slow link. */
-        viewer_t sending[MAX_VIEWERS];
-        int nsending = 0;
-        xSemaphoreTake(s_viewers_lock, portMAX_DELAY);
-        for (int i = 0; i < MAX_VIEWERS; i++) {
-            if (s_video_viewers[i].dc != NULL && s_video_viewers[i].subscribed) {
-                sending[nsending++] = s_video_viewers[i];
-            }
-        }
-        xSemaphoreGive(s_viewers_lock);
+        bool watching = bb_stream_has_subscribers(s_video);
 
         /* Nobody was watching until now, so start the window here. The
            elapsed time is wall clock and the frame count is deliveries, so a
            stretch with no subscriber is otherwise averaged in as if it were
            slow -- the first report after a boot read 4.2 fps over 48 s when
            30 of those seconds had no viewer at all. */
-        if (nsending > 0 && win_frames == 0) {
+        if (watching && win_frames == 0) {
             win_t0 = esp_timer_get_time();
         }
 
-        if (nsending > 0) {
-            /* Header and payload have to reach the send call as one buffer,
-             * so the chunk is staged. It lives on this task's stack, which is
-             * in PSRAM: internal RAM is the scarce pool here, and a static
-             * buffer would spend 4 KB of it permanently. The frame buffer it
-             * copies from is in PSRAM already. */
-            uint8_t *chunk = stage;
-            size_t count = (fb->len + VIDEO_CHUNK_PAYLOAD - 1) / VIDEO_CHUNK_PAYLOAD;
+        if (watching) {
             /* The driver stamps this when the frame's first DMA buffer lands,
              * so it is capture time rather than send time, and it is monotonic
-             * since boot -- which is the timebase audio would have to share. */
+             * since boot -- the timebase audio shares. */
             uint32_t pts_ms = (uint32_t) ((uint64_t) fb->timestamp.tv_sec * 1000u +
                                           (uint64_t) fb->timestamp.tv_usec / 1000u);
-            bool anyDelivered = false;
 
-            if (count == 0) {
-                count = 1;   /* an empty frame still gets one chunk */
-            }
-            for (size_t i = 0; i < count; i++) {
-                size_t off = i * VIDEO_CHUNK_PAYLOAD;
-                size_t n = fb->len - off;
-                if (n > VIDEO_CHUNK_PAYLOAD) {
-                    n = VIDEO_CHUNK_PAYLOAD;
-                }
-                put_le32(chunk + 0, frame_id);
-                put_le16(chunk + 4, (uint16_t) i);
-                put_le16(chunk + 6, (uint16_t) count);
-                /* Every MJPEG frame is independently decodable. H.264 will set
-                 * this only on an IDR. */
-                put_le16(chunk + 8, VIDEO_FLAG_KEYFRAME);
-                put_le16(chunk + 10, 0);
-                put_le32(chunk + 12, pts_ms);
-                memcpy(chunk + VIDEO_CHUNK_HEADER, fb->buf + off, n);
-
-                /* One staged chunk, sent to each viewer. Building it once and
-                 * sending it repeatedly is the only reason the copy is worth
-                 * doing at all. */
-                for (int v = 0; v < nsending; v++) {
-                    if (sending[v].dc == NULL) {
-                        continue;   /* dropped earlier in this frame */
-                    }
-                    WEBRTC_STATUS st = app_webrtc_send_data_channel_message(
-                        sending[v].peer, sending[v].dc, true, chunk, VIDEO_CHUNK_HEADER + n);
-                    if (st == WEBRTC_STATUS_SUCCESS) {
-                        win_chunks++;
-                        if (i + 1 == count) {
-                            anyDelivered = true;
-                            viewer_took_frame(sending[v].dc);
-                        }
-                        continue;
-                    }
-
-                    /* A failure belongs to one viewer, not to the frame. The
-                     * others still get the rest of it. */
-                    win_chunks_dropped += count - i;
-                    if (st == WEBRTC_STATUS_INVALID_ARG || st == WEBRTC_STATUS_NULL_ARG) {
-                        /* The peer no longer resolves to a session -- the
-                         * browser navigated away, refreshed, or closed the
-                         * tab. Every later frame would fail the same way, so
-                         * free the slot and stop sending to it. */
-                        viewer_drop(sending[v].dc);
-                    } else {
-                        if (failures++ == 0) {
-                            /* Once, not twenty-five times a second. A send
-                             * that fails on one frame fails on all of them,
-                             * and the repeat drowns out whatever else the log
-                             * was about to say. */
-                            ESP_LOGE(TAG, "video send failed: 0x%08x (silencing until it recovers)",
-                                     (unsigned) st);
-                        }
-                        /* Not "the peer is gone" -- the buffer stayed full.
-                         * That is indistinguishable from a viewer that has
-                         * stopped reading, and holding the slot open makes
-                         * every other viewer wait behind it on each frame. */
-                        viewer_missed_frame(sending[v].dc);
-                    }
-                    sending[v].dc = NULL;   /* skip for the rest of this frame */
-                }
-            }
-
-            if (anyDelivered) {
-                win_bytes += fb->len;
+            /* Every MJPEG frame is independently decodable. H.264 will set
+             * this only on an IDR.
+             *
+             * The chunking, the header, the staging buffer, the fan-out and
+             * what to do when one viewer fails while the others have not are
+             * all bitbang_stream's now. Ninety lines of it lived here, and
+             * audio had its own smaller copy of the same thing. */
+            if (bb_stream_send(s_video, fb->buf, fb->len, pts_ms,
+                               BB_STREAM_FLAG_KEYFRAME) > 0) {
                 frames++;
                 win_frames++;
-                failures = 0;
             }
-            frame_id++;
         }
         esp_camera_fb_return(fb);
 
@@ -944,17 +656,18 @@ static void video_task(void *arg)
                 rssi = ap.rssi;
                 phy = ap.phy_11n ? 'n' : (ap.phy_11g ? 'g' : 'b');
             }
+            /* Bytes and chunks come from the stream now; the frame rate and
+               the radio stay here, because they are the camera's. */
+            bb_stream_stats_t tx;
+            bb_stream_take_stats(s_video, &tx);
             ESP_LOGI(TAG, "%u frames | %.1f fps over %.0fs, %.0f KB/s, %.1f KB/frame, "
                           "%u chunks sent, %u abandoned | rssi %d, phy %c, ch %u",
                      (unsigned) frames, win_frames / secs, secs,
-                     win_bytes / 1024.0 / secs, win_bytes / 1024.0 / win_frames,
-                     (unsigned) win_chunks, (unsigned) win_chunks_dropped,
+                     tx.bytes_sent / 1024.0 / secs, tx.bytes_sent / 1024.0 / win_frames,
+                     (unsigned) tx.chunks_sent, (unsigned) tx.chunks_dropped,
                      rssi, phy ? phy : '?', (unsigned) ap.primary);
             win_t0 = now;
             win_frames = 0;
-            win_bytes = 0;
-            win_chunks = 0;
-            win_chunks_dropped = 0;
         }
     }
 }
@@ -1283,20 +996,30 @@ esp_err_t camera_server_declare_channels(void)
 
     app_webrtc_declare_data_channel(BITBANG_SWSP_CHANNEL, NULL);
 
-    static app_webrtc_data_channel_init_t video_init;
-    video_init.ordered = false;
-    video_init.max_packet_lifetime_ms = 0;
-    video_init.max_retransmits = 0;
-    video_init.protocol = CAMERA_VIDEO_PROTOCOL;
-    if (app_webrtc_declare_data_channel(CAMERA_VIDEO_CHANNEL, &video_init)
-            != WEBRTC_STATUS_SUCCESS) {
+    bb_stream_desc_t video = {
+        .name                   = CAMERA_VIDEO_CHANNEL,
+        .protocol               = CAMERA_VIDEO_PROTOCOL,
+        .chunk_payload          = VIDEO_CHUNK_PAYLOAD,
+        .stall_ms               = VIEWER_STALL_MS,
+        .ordered                = false,
+        .max_packet_lifetime_ms = 0,
+        .max_retransmits        = 0,
+    };
+    if (bb_stream_register(&video, &s_video) != ESP_OK) {
         return ESP_FAIL;
     }
 
-    /* The second component of the same presentation. Declaring it costs a
-     * channel per session whether or not anyone listens; sending is what the
-     * subscription gates. */
-    return audio_stream_declare_channel();
+    /* Every other component of this presentation says what it carries, and
+     * then they are all declared together. This file used to call the audio
+     * one's declare by name, which is how it ended up knowing about it. */
+    esp_err_t err = audio_stream_register_stream();
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    /* Declaring a channel costs one per session whether or not anyone
+     * listens; sending is what the subscription gates. */
+    return bb_stream_declare_all();
 }
 
 esp_err_t camera_server_start(void)
@@ -1314,7 +1037,6 @@ esp_err_t camera_server_start(void)
     config.open_fn = sock_nodelay;
 
     httpd_handle_t server = NULL;
-    s_viewers_lock = xSemaphoreCreateMutex();
     s_slot_lock = xSemaphoreCreateMutex();
     s_wake_camera = xSemaphoreCreateBinary();
     if (s_slot_lock == NULL || s_wake_camera == NULL) {

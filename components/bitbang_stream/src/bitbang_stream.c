@@ -1,0 +1,455 @@
+/*
+ * Subscriber slots, framing and fan-out, once instead of once per component.
+ *
+ * See bitbang_stream.h for why this exists. The short version: the camera and
+ * the microphone each had their own copy, the copies disagreed about when a
+ * peer was gone, and the disagreement leaked slots.
+ *
+ * Locking. One mutex per stream, covering its slot table. It is taken for the
+ * length of a scan and never across a send -- a send can block for the SCTP
+ * buffer timeout, and holding the table for that would stall every event the
+ * SDK wants to deliver. The send loop works from a snapshot taken under the
+ * lock, which is the same shape the camera used and for the same reason.
+ *
+ * No path takes this lock before raising an event, and the events arrive on
+ * the SDK's thread with its own callback list locked, so there is no cycle.
+ * Worth keeping true.
+ */
+
+#include "bitbang_stream.h"
+
+#include <string.h>
+
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "esp_heap_caps.h"
+#include "app_webrtc.h"
+
+static const char *TAG = "bb_stream";
+
+/* Sized to the session cap: a subscriber cannot have a channel without a
+   session, so more slots than sessions could never fill. */
+#define BB_STREAM_MAX_SUBS   CONFIG_KVS_MAX_CONCURRENT_STREAMS
+
+/* How many streams one device may register. Two today, video and audio. */
+#define BB_STREAM_MAX        4
+
+/* The wire header, in one place.
+ *
+ * frame_id u32 | chunk_index u16 | chunk_count u16 | flags u16 |
+ * reserved u16 | pts_ms u32
+ *
+ * It was written by hand in two files with two sets of constants, so the
+ * format the browser parses had two independent definitions on this side and
+ * nothing that would notice them drifting. av-streaming-api.md is the
+ * authority; this is its only implementation here. */
+#define BB_STREAM_HEADER 16
+
+typedef struct {
+    void   *dc;
+    char    peer[64];
+    bool    subscribed;
+    int64_t last_ok;     /* when this subscriber last took a whole frame */
+} bb_sub_t;
+
+struct bb_stream {
+    bb_stream_desc_t  desc;
+    bb_sub_t          subs[BB_STREAM_MAX_SUBS];
+    SemaphoreHandle_t lock;
+    uint32_t          frame_id;
+    bb_stream_stats_t stats;
+    /* Staging for header plus payload, so a chunk reaches the send as one
+       buffer. Allocated per stream at its own chunk size rather than sized
+       for the largest, and in PSRAM because internal RAM is the scarce pool
+       and this is kilobytes. */
+    uint8_t          *stage;
+    /* Logged once per run of failures rather than per frame: a send that
+       fails on one frame fails on all of them, and the repeat drowns out
+       whatever else the log was about to say. */
+    uint32_t          failures;
+};
+
+static struct bb_stream  s_streams[BB_STREAM_MAX];
+static int               s_count;
+
+static void put_le16(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t) v;
+    p[1] = (uint8_t) (v >> 8);
+}
+
+static void put_le32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t) v;
+    p[1] = (uint8_t) (v >> 8);
+    p[2] = (uint8_t) (v >> 16);
+    p[3] = (uint8_t) (v >> 24);
+}
+
+static bb_stream_t *by_label(const char *label)
+{
+    if (label == NULL) {
+        return NULL;
+    }
+    for (int i = 0; i < s_count; i++) {
+        if (strcmp(s_streams[i].desc.name, label) == 0) {
+            return &s_streams[i];
+        }
+    }
+    return NULL;
+}
+
+/* -- registration ------------------------------------------------------ */
+
+esp_err_t bb_stream_register(const bb_stream_desc_t *desc, bb_stream_t **out)
+{
+    if (desc == NULL || desc->name == NULL || desc->chunk_payload == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (s_count >= BB_STREAM_MAX) {
+        ESP_LOGE(TAG, "too many streams; raise BB_STREAM_MAX");
+        return ESP_ERR_NO_MEM;
+    }
+    if (by_label(desc->name) != NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    bb_stream_t *s = &s_streams[s_count];
+    memset(s, 0, sizeof(*s));
+    s->desc = *desc;
+    s->lock = xSemaphoreCreateMutex();
+    s->stage = heap_caps_malloc(BB_STREAM_HEADER + desc->chunk_payload,
+                                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (s->lock == NULL || s->stage == NULL) {
+        if (s->lock) vSemaphoreDelete(s->lock);
+        free(s->stage);
+        return ESP_ERR_NO_MEM;
+    }
+
+    s_count++;
+    if (out) {
+        *out = s;
+    }
+    ESP_LOGI(TAG, "registered '%s' (%s), %u byte chunks, stall %u ms",
+             desc->name, desc->protocol ? desc->protocol : "no protocol",
+             (unsigned) desc->chunk_payload, (unsigned) desc->stall_ms);
+    return ESP_OK;
+}
+
+esp_err_t bb_stream_declare_all(void)
+{
+    for (int i = 0; i < s_count; i++) {
+        bb_stream_desc_t *d = &s_streams[i].desc;
+        /* Static, because the SDK keeps the pointer rather than the value. */
+        static app_webrtc_data_channel_init_t init[BB_STREAM_MAX];
+        init[i].ordered = d->ordered;
+        init[i].max_packet_lifetime_ms = d->max_packet_lifetime_ms;
+        init[i].max_retransmits = d->max_retransmits;
+        init[i].protocol = d->protocol;
+        if (app_webrtc_declare_data_channel(d->name, &init[i]) != WEBRTC_STATUS_SUCCESS) {
+            ESP_LOGE(TAG, "could not declare '%s'", d->name);
+            return ESP_FAIL;
+        }
+    }
+    return ESP_OK;
+}
+
+/* -- slots ------------------------------------------------------------- */
+
+/* Give a slot back, matched by handle. The handle is what a sender has when
+   a send fails; the peer is what an event carries. Both are needed. */
+static void release_by_dc(bb_stream_t *s, void *dc)
+{
+    int slot = -1;
+    xSemaphoreTake(s->lock, portMAX_DELAY);
+    for (int i = 0; i < BB_STREAM_MAX_SUBS; i++) {
+        if (s->subs[i].dc == dc) {
+            memset(&s->subs[i], 0, sizeof(s->subs[i]));
+            slot = i;
+            break;
+        }
+    }
+    xSemaphoreGive(s->lock);
+    if (slot >= 0) {
+        ESP_LOGI(TAG, "%s: subscriber %d went away", s->desc.name, slot);
+    }
+}
+
+void bb_stream_on_channel_open(void *dc, const char *label, const char *peer_id)
+{
+    bb_stream_t *s = by_label(label);
+    if (s == NULL) {
+        return;
+    }
+
+    xSemaphoreTake(s->lock, portMAX_DELAY);
+    int slot = -1, idle = -1;
+    for (int i = 0; i < BB_STREAM_MAX_SUBS; i++) {
+        if (s->subs[i].dc == dc) {
+            slot = i;                  /* re-opened on the same handle */
+            break;
+        }
+        if (s->subs[i].dc == NULL && slot < 0) {
+            slot = i;
+        }
+        if (!s->subs[i].subscribed && idle < 0) {
+            idle = i;
+        }
+    }
+    /* A slot is the sender's resource, so one held by a page that never asked
+       for this stream has no claim on it when somebody else needs it. Without
+       this, slots fill with handles nobody reclaimed and every later page is
+       refused. */
+    if (slot < 0 && idle >= 0) {
+        ESP_LOGW(TAG, "%s: reclaiming subscriber %d, which never subscribed",
+                 s->desc.name, idle);
+        slot = idle;
+    }
+    if (slot >= 0) {
+        s->subs[slot].dc = dc;
+        strlcpy(s->subs[slot].peer, peer_id ? peer_id : "",
+                sizeof(s->subs[slot].peer));
+        /* Not subscribed by the channel existing. Every stream is declared on
+           every session, so a page that merely connected has this channel too
+           and should not be sent to. */
+        s->subs[slot].subscribed = false;
+        s->subs[slot].last_ok = esp_timer_get_time();
+    }
+    xSemaphoreGive(s->lock);
+
+    if (slot >= 0) {
+        ESP_LOGI(TAG, "%s: subscriber %d has a channel", s->desc.name, slot);
+    } else {
+        ESP_LOGW(TAG, "%s: no free subscriber slot", s->desc.name);
+    }
+}
+
+void bb_stream_on_peer_gone(const char *peer_id)
+{
+    if (peer_id == NULL || peer_id[0] == '\0') {
+        return;
+    }
+    /* Every stream, not just the one that noticed. This is the whole reason
+       the camera used to call into the audio component by hand. */
+    for (int i = 0; i < s_count; i++) {
+        bb_stream_t *s = &s_streams[i];
+        int slot = -1;
+        xSemaphoreTake(s->lock, portMAX_DELAY);
+        for (int j = 0; j < BB_STREAM_MAX_SUBS; j++) {
+            if (s->subs[j].dc != NULL && strcmp(s->subs[j].peer, peer_id) == 0) {
+                memset(&s->subs[j], 0, sizeof(s->subs[j]));
+                slot = j;
+                break;
+            }
+        }
+        xSemaphoreGive(s->lock);
+        if (slot >= 0) {
+            ESP_LOGI(TAG, "%s: subscriber %d released, peer gone",
+                     s->desc.name, slot);
+        }
+    }
+}
+
+bool bb_stream_on_control(const char *peer_id, const char *name, bool on)
+{
+    bb_stream_t *s = by_label(name);
+    if (s == NULL) {
+        return false;      /* not ours; the caller may still want it */
+    }
+
+    xSemaphoreTake(s->lock, portMAX_DELAY);
+    int slot = -1;
+    for (int i = 0; i < BB_STREAM_MAX_SUBS; i++) {
+        if (s->subs[i].dc != NULL &&
+            strcmp(s->subs[i].peer, peer_id ? peer_id : "") == 0) {
+            s->subs[i].subscribed = on;
+            /* Restarts the stall clock, so a subscriber is judged on what it
+               has taken since it asked rather than on an older silence. */
+            s->subs[i].last_ok = esp_timer_get_time();
+            slot = i;
+            break;
+        }
+    }
+    xSemaphoreGive(s->lock);
+
+    if (slot >= 0) {
+        ESP_LOGI(TAG, "%s: subscriber %d %s", s->desc.name, slot,
+                 on ? "subscribed" : "left");
+    } else {
+        ESP_LOGW(TAG, "%s: request from a peer with no channel yet", s->desc.name);
+    }
+    return true;
+}
+
+bool bb_stream_has_subscribers(bb_stream_t *s)
+{
+    if (s == NULL) {
+        return false;
+    }
+    bool any = false;
+    xSemaphoreTake(s->lock, portMAX_DELAY);
+    for (int i = 0; i < BB_STREAM_MAX_SUBS; i++) {
+        if (s->subs[i].dc != NULL && s->subs[i].subscribed) {
+            any = true;
+            break;
+        }
+    }
+    xSemaphoreGive(s->lock);
+    return any;
+}
+
+/* A subscriber took a whole frame. */
+static void took_frame(bb_stream_t *s, void *dc)
+{
+    xSemaphoreTake(s->lock, portMAX_DELAY);
+    for (int i = 0; i < BB_STREAM_MAX_SUBS; i++) {
+        if (s->subs[i].dc == dc) {
+            s->subs[i].last_ok = esp_timer_get_time();
+            break;
+        }
+    }
+    xSemaphoreGive(s->lock);
+}
+
+/* A send failed for reasons that are not "the peer is gone" -- the buffer
+   stayed full, which is indistinguishable from a subscriber that has stopped
+   reading. Hold the slot until it has delivered nothing for stall_ms, then
+   free it and close the session with it.
+ *
+ * Freeing the session matters as much as the slot: left alone it holds one of
+ * very few concurrent sessions until ICE consent fails, which measured 30 to
+ * 60 seconds -- long enough that reconnecting was refused. */
+static void missed_frame(bb_stream_t *s, void *dc)
+{
+    char    gone[64] = "";
+    int64_t stalled = 0;
+
+    if (s->desc.stall_ms == 0) {
+        return;
+    }
+
+    xSemaphoreTake(s->lock, portMAX_DELAY);
+    for (int i = 0; i < BB_STREAM_MAX_SUBS; i++) {
+        if (s->subs[i].dc == dc) {
+            stalled = esp_timer_get_time() - s->subs[i].last_ok;
+            if (stalled > (int64_t) s->desc.stall_ms * 1000) {
+                strlcpy(gone, s->subs[i].peer, sizeof(gone));
+                memset(&s->subs[i], 0, sizeof(s->subs[i]));
+            }
+            break;
+        }
+    }
+    xSemaphoreGive(s->lock);
+
+    if (gone[0] != '\0') {
+        ESP_LOGW(TAG, "%s: subscriber %s delivered nothing for %d ms; dropping it",
+                 s->desc.name, gone, (int) (stalled / 1000));
+        /* Releases this peer's slot on every other stream too, and then the
+           session. One call, where the camera used to make three. */
+        bb_stream_on_peer_gone(gone);
+        app_webrtc_close_peer(gone);
+    }
+}
+
+/* -- sending ----------------------------------------------------------- */
+
+int bb_stream_send(bb_stream_t *s, const void *bytes, size_t len,
+                   uint32_t pts_ms, uint16_t flags)
+{
+    if (s == NULL || (bytes == NULL && len > 0)) {
+        return -ESP_ERR_INVALID_ARG;
+    }
+
+    /* Snapshot, so the send loop is not holding the lock across calls that
+       can block for seconds on a slow link. */
+    bb_sub_t sending[BB_STREAM_MAX_SUBS];
+    int n = 0;
+    xSemaphoreTake(s->lock, portMAX_DELAY);
+    for (int i = 0; i < BB_STREAM_MAX_SUBS; i++) {
+        if (s->subs[i].dc != NULL && s->subs[i].subscribed) {
+            sending[n++] = s->subs[i];
+        }
+    }
+    xSemaphoreGive(s->lock);
+    if (n == 0) {
+        return 0;
+    }
+
+    const uint8_t *src = (const uint8_t *) bytes;
+    size_t count = (len + s->desc.chunk_payload - 1) / s->desc.chunk_payload;
+    if (count == 0) {
+        count = 1;          /* an empty frame still gets one chunk */
+    }
+    int delivered = 0;
+
+    for (size_t i = 0; i < count; i++) {
+        size_t off = i * s->desc.chunk_payload;
+        size_t part = len - off;
+        if (part > s->desc.chunk_payload) {
+            part = s->desc.chunk_payload;
+        }
+
+        put_le32(s->stage + 0, s->frame_id);
+        put_le16(s->stage + 4, (uint16_t) i);
+        put_le16(s->stage + 6, (uint16_t) count);
+        put_le16(s->stage + 8, flags);
+        put_le16(s->stage + 10, 0);
+        put_le32(s->stage + 12, pts_ms);
+        memcpy(s->stage + BB_STREAM_HEADER, src + off, part);
+
+        /* One staged chunk, sent to each subscriber. Building it once and
+           sending it repeatedly is the only reason the copy is worth doing. */
+        for (int v = 0; v < n; v++) {
+            if (sending[v].dc == NULL) {
+                continue;               /* dropped earlier in this frame */
+            }
+            WEBRTC_STATUS st = app_webrtc_send_data_channel_message(
+                sending[v].peer, sending[v].dc, true, s->stage,
+                BB_STREAM_HEADER + part);
+            if (st == WEBRTC_STATUS_SUCCESS) {
+                s->stats.chunks_sent++;
+                if (i + 1 == count) {
+                    delivered++;
+                    took_frame(s, sending[v].dc);
+                }
+                continue;
+            }
+
+            /* A failure belongs to one subscriber, not to the frame. The
+               others still get the rest of it. */
+            s->stats.chunks_dropped += count - i;
+            if (st == WEBRTC_STATUS_INVALID_ARG || st == WEBRTC_STATUS_NULL_ARG) {
+                /* The peer no longer resolves to a session -- the browser
+                   navigated away, refreshed, or closed the tab. Every later
+                   frame would fail the same way. */
+                release_by_dc(s, sending[v].dc);
+            } else {
+                if (s->failures++ == 0) {
+                    ESP_LOGE(TAG, "%s: send failed: 0x%08x (silencing until it recovers)",
+                             s->desc.name, (unsigned) st);
+                }
+                missed_frame(s, sending[v].dc);
+            }
+            sending[v].dc = NULL;       /* skip for the rest of this frame */
+        }
+    }
+
+    if (delivered > 0) {
+        s->stats.frames_sent++;
+        s->stats.bytes_sent += len;
+        s->failures = 0;
+    }
+    s->frame_id++;
+    return delivered;
+}
+
+void bb_stream_take_stats(bb_stream_t *s, bb_stream_stats_t *out)
+{
+    if (s == NULL || out == NULL) {
+        return;
+    }
+    *out = s->stats;
+    memset(&s->stats, 0, sizeof(s->stats));
+}
