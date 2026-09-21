@@ -474,7 +474,19 @@ static esp_err_t capture_handler(httpd_req_t *req)
  * current is worth less than the one behind it. */
 static SemaphoreHandle_t s_slot_lock;
 static camera_fb_t *s_slot;              /* newest frame not yet taken */
-static TaskHandle_t s_video_task;        /* woken when a frame is published */
+/* Who gets woken when a frame is published.
+ *
+ * One slot, because the hand-off holds one frame and two consumers would
+ * steal from each other. The LAN /stream handler borrows it for as long as a
+ * viewer is connected, which is why the WebRTC stream stops while a browser
+ * is watching over the LAN -- intended, and the reason it is one slot.
+ *
+ * s_webrtc_task is who it goes back to. It used to be cleared to NULL when
+ * the LAN viewer left, so nothing was ever notified again: video_task fell
+ * through to its own 1000 ms timeout and the remote stream sat at exactly
+ * 1 fps until the device was rebooted. Borrowing has to be symmetrical. */
+static TaskHandle_t s_video_task;
+static TaskHandle_t s_webrtc_task;
 static volatile int s_viewers;
 static SemaphoreHandle_t s_wake_camera;
 
@@ -895,7 +907,8 @@ static esp_err_t stream_handler(httpd_req_t *req)
         }
     }
     s_viewers--;
-    s_video_task = NULL;
+    /* Back to the WebRTC sender, not to nobody. */
+    s_video_task = s_webrtc_task;
     {
         /* Do not leave a frame held after the viewer is gone. */
         camera_fb_t *stale = slot_take();
@@ -1075,8 +1088,9 @@ esp_err_t camera_server_start(void)
         ESP_LOGE(TAG, "no PSRAM for the video task stack");
         return ESP_ERR_NO_MEM;
     }
-    s_video_task = xTaskCreateStatic(video_task, "video", VIDEO_TASK_STACK, NULL, 5,
-                                     video_stack, &video_tcb);
+    s_webrtc_task = xTaskCreateStatic(video_task, "video", VIDEO_TASK_STACK, NULL, 5,
+                                      video_stack, &video_tcb);
+    s_video_task = s_webrtc_task;
 
     /* The largest contiguous internal block, not just the total. KVS creates
      * pthreads with 32 to 48 KB stacks, so what matters is whether one of
