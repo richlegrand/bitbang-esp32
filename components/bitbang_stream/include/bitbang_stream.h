@@ -52,6 +52,17 @@ extern "C" {
    of MJPEG; only an IDR of H.264. */
 #define BB_STREAM_FLAG_KEYFRAME 0x0001
 
+/* Decoder configuration rather than a picture: H.264 parameter sets, or
+ * whatever a future codec needs before its first frame means anything.
+ *
+ * A receiver must hand this to its decoder and draw nothing for it. Nothing
+ * in MJPEG ever sets it -- every JPEG carries its own tables -- which is
+ * exactly why it has to be designed rather than discovered, since testing on
+ * the S3 will never produce one.
+ *
+ * Uses a bit the header already reserved. See av-streaming-api.md. */
+#define BB_STREAM_FLAG_CONFIG   0x0002
+
 typedef struct bb_stream bb_stream_t;
 
 typedef struct {
@@ -82,6 +93,22 @@ typedef struct {
     bool     ordered;
     uint16_t max_packet_lifetime_ms;
     uint16_t max_retransmits;
+
+    /* A subscriber just arrived and needs a frame it can start decoding at.
+     *
+     * With MJPEG this is free, because every frame is independently
+     * decodable and the next one along will do. With H.264 a viewer can
+     * decode nothing until the next IDR, so at a two second GOP a new tab
+     * shows blank for up to two seconds -- and with several viewers joining
+     * at different moments there is no arrival this is not true for.
+     *
+     * MUST BE CHEAP. This runs on the SDK's event thread with its callback
+     * list locked, so it may set a flag the capture task reads and nothing
+     * more. Encoding here would stall every other event behind it.
+     *
+     * Optional. A codec whose frames are all keyframes leaves it NULL. */
+    void (*want_keyframe)(void *user);
+    void  *user;
 } bb_stream_desc_t;
 
 typedef struct {
@@ -121,6 +148,24 @@ bool bb_stream_on_control(const char *peer_id, const char *name, bool on);
  * capture and a u-law pass.
  */
 bool bb_stream_has_subscribers(bb_stream_t *s);
+
+/*
+ * Bytes every subscriber needs before any frame will decode, replayed to each
+ * one as it arrives.
+ *
+ * For H.264 these are the parameter sets. A viewer that joins mid-stream has
+ * not seen them and cannot decode a thing without them -- and if the encoder
+ * emits them only once at startup, that viewer never will. Holding a copy is
+ * the only way a device that fans one stream out to several viewers can
+ * answer a late arrival at all.
+ *
+ * Copied, so the caller may reuse its buffer. Sent with
+ * BB_STREAM_FLAG_CONFIG, as its own message, ahead of frames. Set it again
+ * to replace it; pass NULL to clear.
+ *
+ * Nothing calls this for MJPEG, where every frame carries its own tables.
+ */
+int bb_stream_set_preamble(bb_stream_t *s, const void *bytes, size_t len);
 
 /*
  * Send one frame to every subscriber.

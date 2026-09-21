@@ -52,6 +52,10 @@ typedef struct {
     char    peer[64];
     bool    subscribed;
     int64_t last_ok;     /* when this subscriber last took a whole frame */
+    /* Owes the preamble. Set when it subscribes, cleared by the producer on
+       its next send -- not by the subscribe itself, which runs on the SDK's
+       event thread and must not touch the staging buffer or block. */
+    bool    needs_preamble;
 } bb_sub_t;
 
 struct bb_stream {
@@ -69,6 +73,10 @@ struct bb_stream {
        fails on one frame fails on all of them, and the repeat drowns out
        whatever else the log was about to say. */
     uint32_t          failures;
+    /* What a late joiner needs before any frame decodes. See
+       bb_stream_set_preamble. NULL for a codec that needs nothing. */
+    uint8_t          *preamble;
+    size_t            preamble_len;
 };
 
 static struct bb_stream  s_streams[BB_STREAM_MAX];
@@ -268,6 +276,9 @@ bool bb_stream_on_control(const char *peer_id, const char *name, bool on)
             /* Restarts the stall clock, so a subscriber is judged on what it
                has taken since it asked rather than on an older silence. */
             s->subs[i].last_ok = esp_timer_get_time();
+            /* It has seen nothing, so it is owed the preamble. The producer
+               sends it; this runs on the SDK's event thread. */
+            s->subs[i].needs_preamble = on;
             slot = i;
             break;
         }
@@ -277,6 +288,17 @@ bool bb_stream_on_control(const char *peer_id, const char *name, bool on)
     if (slot >= 0) {
         ESP_LOGI(TAG, "%s: subscriber %d %s", s->desc.name, slot,
                  on ? "subscribed" : "left");
+        /* Outside the lock, and only ever a flag set: this thread has the
+           SDK's callback list locked, so anything slower here stalls every
+           other event behind it. See want_keyframe.
+         *
+         * Asked for on every arrival rather than only the first, because the
+         * stream does not know what any one subscriber has already seen --
+         * and a redundant IDR costs one frame where a missing one costs a
+         * viewer the whole GOP. */
+        if (on && s->desc.want_keyframe != NULL) {
+            s->desc.want_keyframe(s->desc.user);
+        }
     } else {
         ESP_LOGW(TAG, "%s: request from a peer with no channel yet", s->desc.name);
     }
@@ -355,28 +377,18 @@ static void missed_frame(bb_stream_t *s, void *dc)
 
 /* -- sending ----------------------------------------------------------- */
 
-int bb_stream_send(bb_stream_t *s, const void *bytes, size_t len,
-                   uint32_t pts_ms, uint16_t flags)
+/* Chunk one message and fan it out to the subscribers handed in.
+ *
+ * Split from bb_stream_send so the preamble can go to a single subscriber by
+ * the same path -- same header, same chunking, same failure handling. The
+ * caller owns the snapshot; this may blank entries in it as they fail.
+ *
+ * Must run on the producer's task and nowhere else: it writes s->stage and
+ * consumes a frame id, and the sends inside it can block for the transport's
+ * timeout. */
+static int fan_out(bb_stream_t *s, bb_sub_t *sending, int n,
+                   const void *bytes, size_t len, uint32_t pts_ms, uint16_t flags)
 {
-    if (s == NULL || (bytes == NULL && len > 0)) {
-        return -ESP_ERR_INVALID_ARG;
-    }
-
-    /* Snapshot, so the send loop is not holding the lock across calls that
-       can block for seconds on a slow link. */
-    bb_sub_t sending[BB_STREAM_MAX_SUBS];
-    int n = 0;
-    xSemaphoreTake(s->lock, portMAX_DELAY);
-    for (int i = 0; i < BB_STREAM_MAX_SUBS; i++) {
-        if (s->subs[i].dc != NULL && s->subs[i].subscribed) {
-            sending[n++] = s->subs[i];
-        }
-    }
-    xSemaphoreGive(s->lock);
-    if (n == 0) {
-        return 0;
-    }
-
     const uint8_t *src = (const uint8_t *) bytes;
     size_t count = (len + s->desc.chunk_payload - 1) / s->desc.chunk_payload;
     if (count == 0) {
@@ -441,8 +453,100 @@ int bb_stream_send(bb_stream_t *s, const void *bytes, size_t len,
         s->stats.bytes_sent += len;
         s->failures = 0;
     }
+    /* Here rather than in the caller, because a preamble is its own message
+       and must not share a frame id with the frame behind it -- the receiver
+       reassembles by frame id and would splice the two together. */
     s->frame_id++;
     return delivered;
+}
+
+int bb_stream_send(bb_stream_t *s, const void *bytes, size_t len,
+                   uint32_t pts_ms, uint16_t flags)
+{
+    if (s == NULL || (bytes == NULL && len > 0)) {
+        return -ESP_ERR_INVALID_ARG;
+    }
+
+    /* Snapshot, so the send loop is not holding the lock across calls that
+       can block for seconds on a slow link.
+     *
+     * Subscribers owed the preamble are collected in the same pass and the
+     * debt is cleared here, under the lock, rather than after sending: a
+     * send that fails has still consumed the attempt, and replaying the
+     * preamble forever to a subscriber that cannot take it would be worse
+     * than a viewer that has to reconnect. */
+    bb_sub_t sending[BB_STREAM_MAX_SUBS];
+    bb_sub_t owed[BB_STREAM_MAX_SUBS];
+    int n = 0, nowed = 0;
+    uint8_t *preamble = NULL;
+    size_t preamble_len = 0;
+
+    xSemaphoreTake(s->lock, portMAX_DELAY);
+    for (int i = 0; i < BB_STREAM_MAX_SUBS; i++) {
+        if (s->subs[i].dc == NULL || !s->subs[i].subscribed) {
+            continue;
+        }
+        sending[n++] = s->subs[i];
+        if (s->subs[i].needs_preamble && s->preamble != NULL) {
+            owed[nowed++] = s->subs[i];
+        }
+        s->subs[i].needs_preamble = false;
+    }
+    preamble = s->preamble;
+    preamble_len = s->preamble_len;
+    xSemaphoreGive(s->lock);
+    if (n == 0) {
+        return 0;
+    }
+
+    /* Ahead of the frame, and to that subscriber alone -- everyone else
+       already has it. Its own message, marked as configuration, so a receiver
+       feeds it to the decoder rather than trying to draw it. */
+    for (int i = 0; i < nowed; i++) {
+        fan_out(s, &owed[i], 1, preamble, preamble_len, pts_ms,
+                BB_STREAM_FLAG_CONFIG);
+    }
+
+    return fan_out(s, sending, n, bytes, len, pts_ms, flags);
+}
+
+int bb_stream_set_preamble(bb_stream_t *s, const void *bytes, size_t len)
+{
+    if (s == NULL) {
+        return -1;
+    }
+    uint8_t *copy = NULL;
+    if (bytes != NULL && len > 0) {
+        if (len > s->desc.chunk_payload * 4) {
+            /* Parameter sets are tens of bytes. Anything this large is a
+               caller error, and it would be replayed to every arrival. */
+            ESP_LOGE(TAG, "%s: %u byte preamble refused", s->desc.name,
+                     (unsigned) len);
+            return -1;
+        }
+        copy = heap_caps_malloc(len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (copy == NULL) {
+            return -1;
+        }
+        memcpy(copy, bytes, len);
+    }
+
+    xSemaphoreTake(s->lock, portMAX_DELAY);
+    uint8_t *old = s->preamble;
+    s->preamble = copy;
+    s->preamble_len = copy ? len : 0;
+    /* Everyone currently subscribed has the old one, or none. Owe them the
+       new one, so a parameter-set change reaches viewers already watching. */
+    for (int i = 0; i < BB_STREAM_MAX_SUBS; i++) {
+        if (s->subs[i].dc != NULL) {
+            s->subs[i].needs_preamble = (copy != NULL);
+        }
+    }
+    xSemaphoreGive(s->lock);
+
+    free(old);
+    ESP_LOGI(TAG, "%s: preamble %u bytes", s->desc.name, (unsigned) len);
+    return 0;
 }
 
 void bb_stream_take_stats(bb_stream_t *s, bb_stream_stats_t *out)
