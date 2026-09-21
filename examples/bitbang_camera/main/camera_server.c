@@ -1111,6 +1111,13 @@ esp_err_t camera_server_start(void)
     httpd_register_uri_handler(server, &status_uri);
 
     camera_server_handle = server;
-    ESP_LOGI(TAG, "camera server listening on 127.0.0.1:%d", config.server_port);
+    /* Every interface, not loopback. The message said 127.0.0.1 from a time
+     * when the tunnel reached httpd by connecting to it over lwIP. That path
+     * is gone -- bitbang_httpd injects a session directly, with an eventfd
+     * and send/recv overrides -- and the port was always open to the LAN
+     * besides. Reading it as loopback-only makes LAN access look accidental
+     * when it is the same server answering both ways. */
+    ESP_LOGI(TAG, "camera server on port %d (LAN, and the tunnel by injection)",
+             config.server_port);
     return ESP_OK;
 }
