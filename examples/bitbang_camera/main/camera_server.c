@@ -418,16 +418,65 @@ static const char INDEX_HTML[] =
        binds nothing -- fall back to /stream. Multipart does not render in
        WebKit, which is why the canvas exists at all, but that only matters for
        the remote case, which is the one that has the data channel. */
+    /* The placeholder becomes the status line rather than being removed. It
+       is already under the video and already styled, and "18.2 fps, -47 dBm"
+       is a better use of that space than an empty gap. */
+    "let fps=0,rssi=null;"
+    "const draw=()=>{if(!s)return;"
+    "s.textContent=(fps?fps.toFixed(1)+' fps':'')+"
+    "((fps&&rssi!==null)?', ':'')+((rssi!==null)?rssi+' dBm':'');};"
+    /* Only the device knows the signal. Frame rate is counted where frames
+       are drawn, so it says what is on the screen rather than what was sent;
+       the two part company exactly when chunks are being abandoned. */
+    "setInterval(()=>fetch('/stats').then(r=>r.json())"
+    ".then(j=>{rssi=j.rssi;draw();}).catch(()=>{}),2000);"
     "if(window.self===window.top){"
     "const c=document.getElementById('v'),m=document.getElementById('m');"
     "c.style.display='none';m.style.display='';m.src='/stream';"
-    "m.onload=()=>{if(s){s.remove();s=null}};"
+    /* No shim on the LAN, so nothing reports a rate -- but the img fires one
+       load per frame, which is the same measurement by another route. */
+    "let n=0,t0=performance.now();"
+    "m.onload=()=>{n++;const d=performance.now()-t0;"
+    "if(d>=1000){fps=n*1000/d;n=0;t0=performance.now();draw();}};"
     "}else{"
-    /* The renderer says when it has something to show; only this page knows
-       what it put up in the meantime. */
-    "addEventListener('bitbang-stream-start',()=>{if(s){s.remove();s=null}});"
+    /* The renderer says when it has something to show, and how fast; only
+       this page knows what to do with either. */
+    "addEventListener('bitbang-stream-start',()=>draw());"
+    "addEventListener('bitbang-stream-stats',e=>{fps=e.detail.fps;draw();});"
     "}"
     "</script>";
+
+/* What only the device knows, for the page's status line.
+ *
+ * Separate from /status, which is the sensor's configuration: fetched once to
+ * populate the sidebar, written by /control, otherwise static. This is live
+ * and polled, and folding it in would mean re-sending 640 bytes of slider
+ * positions every couple of seconds.
+ *
+ * rssi only. Frame rate is measured in the browser, where it reflects what is
+ * actually being drawn rather than what was sent -- the two differ exactly
+ * when chunks are being abandoned, which is when the number is worth having.
+ *
+ * esp_wifi_sta_get_rssi rather than esp_wifi_sta_get_ap_info: the value is
+ * whatever the last beacon carried, already in memory, so nothing on this
+ * path waits on the radio. The heavier call fills a 40 byte record with
+ * country and phy information that does not change while associated, and
+ * video_task already makes it once per stats window for the log line. */
+static esp_err_t stats_handler(httpd_req_t *req)
+{
+    int rssi = 0;
+    esp_err_t err = esp_wifi_sta_get_rssi(&rssi);
+
+    char json[64];
+    int n = snprintf(json, sizeof(json), "{\"rssi\":%d}",
+                     err == ESP_OK ? rssi : 0);
+    if (n < 0 || n >= (int) sizeof(json)) {
+        return httpd_resp_send_500(req);
+    }
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+    return httpd_resp_send(req, json, n);
+}
 
 static esp_err_t index_handler(httpd_req_t *req)
 {
@@ -1118,11 +1167,13 @@ esp_err_t camera_server_start(void)
     httpd_uri_t stream_uri  = { .uri = "/stream",  .method = HTTP_GET, .handler = stream_handler };
     httpd_uri_t control_uri = { .uri = "/control", .method = HTTP_GET, .handler = control_handler };
     httpd_uri_t status_uri  = { .uri = "/status",  .method = HTTP_GET, .handler = status_handler };
+    httpd_uri_t stats_uri   = { .uri = "/stats",   .method = HTTP_GET, .handler = stats_handler };
     httpd_register_uri_handler(server, &index_uri);
     httpd_register_uri_handler(server, &capture_uri);
     httpd_register_uri_handler(server, &stream_uri);
     httpd_register_uri_handler(server, &control_uri);
     httpd_register_uri_handler(server, &status_uri);
+    httpd_register_uri_handler(server, &stats_uri);
 
     camera_server_handle = server;
     /* Every interface, not loopback. The message said 127.0.0.1 from a time
