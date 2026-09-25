@@ -417,9 +417,21 @@ static int fan_out(bb_stream_t *s, bb_sub_t *sending, int n,
             if (sending[v].dc == NULL) {
                 continue;               /* dropped earlier in this frame */
             }
+            /* The transport call by itself, apart from the staging above it
+               and the lock in the caller. When a send is slow, this is what
+               says whether the time is actually down there. */
+            int64_t send_t0 = esp_timer_get_time();
             WEBRTC_STATUS st = app_webrtc_send_data_channel_message(
                 sending[v].peer, sending[v].dc, true, s->stage,
                 BB_STREAM_HEADER + part);
+            {
+                uint32_t us = (uint32_t) (esp_timer_get_time() - send_t0);
+                s->stats.transport_us += us;
+                s->stats.sends++;
+                if (us > s->stats.transport_worst_us) {
+                    s->stats.transport_worst_us = us;
+                }
+            }
             if (st == WEBRTC_STATUS_SUCCESS) {
                 s->stats.chunks_sent++;
                 if (i + 1 == count) {
@@ -481,7 +493,13 @@ int bb_stream_send(bb_stream_t *s, const void *bytes, size_t len,
     uint8_t *preamble = NULL;
     size_t preamble_len = 0;
 
+    /* Timed because a producer that only sees the whole call cannot tell
+       waiting here from waiting in the transport, and the two want opposite
+       fixes. Every other holder of this lock is short, so a large number
+       means contention rather than work. */
+    int64_t lock_t0 = esp_timer_get_time();
     xSemaphoreTake(s->lock, portMAX_DELAY);
+    s->stats.lock_us += (uint32_t) (esp_timer_get_time() - lock_t0);
     for (int i = 0; i < BB_STREAM_MAX_SUBS; i++) {
         if (s->subs[i].dc == NULL || !s->subs[i].subscribed) {
             continue;

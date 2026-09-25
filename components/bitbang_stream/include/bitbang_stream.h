@@ -116,6 +116,20 @@ typedef struct {
     uint32_t chunks_sent;
     uint32_t chunks_dropped;   /* abandoned mid-frame after a send failed */
     uint32_t bytes_sent;       /* payload of delivered frames, not per peer */
+
+    /* Where a slow bb_stream_send spent its time, split three ways so the
+     * answer stops being a guess.
+     *
+     * A producer timing the whole call learns only that it was slow. These
+     * say whether it waited on this stream's own lock -- another producer,
+     * or a subscriber arriving -- or inside the transport, or neither, which
+     * would leave the chunking and staging done here.
+     *
+     * Microseconds, summed over the window, cleared with the rest. */
+    uint32_t lock_us;          /* acquiring s->lock for the snapshot */
+    uint32_t transport_us;     /* inside app_webrtc_send_data_channel_message */
+    uint32_t transport_worst_us;
+    uint32_t sends;            /* transport calls, so the averages divide */
 } bb_stream_stats_t;
 
 /*

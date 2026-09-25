@@ -139,11 +139,20 @@ typedef struct {
 /* Queue depth as a duration, so changing FRAME_MS does not silently change
  * how much audio is buffered or how much memory the queue costs.
  *
- * 240 ms is deep enough to ride out a send that blocks for the 250 ms
- * timeout without losing the capture, and shallow enough that what comes out
- * the far side is still live rather than a recording. No depth saves a sender
- * that is slower than real time on average; this absorbs bursts, which is
- * what the contention actually produces. */
+ * 240 ms absorbs a burst and is still live rather than a recording at the
+ * far end.
+ *
+ * Raised to 600 ms once, chasing audio that dropped half its frames with two
+ * viewers, and put back. It fixed nothing, because that was not a burst --
+ * it was the send task starving on usrsctp's association lock at priority 3,
+ * and no depth saves a sender that is slower than real time on average. What
+ * it did do was cost 150 to 200 ms of visible A/V skew, since a queue that
+ * is actually full is latency, and the clock the video renderer draws
+ * against is audio's playback position. Anything that delays audio moves the
+ * picture with it.
+ *
+ * So: depth is for bursts. If audio is losing frames, read the send timing
+ * below before reaching for this. */
 #define AUDIO_QUEUE_MS    240
 #define AUDIO_QUEUE_DEPTH (AUDIO_QUEUE_MS / FRAME_MS)
 
@@ -157,6 +166,22 @@ static bb_stream_t *s_stream;
  * count is too. Delivery counters come from the stream. Plain counters: they
  * are only ever reported, so a torn read costs a wrong number in a log. */
 static volatile uint32_t s_queue_dropped;
+
+/* How long bb_stream_send actually takes, which is the one number that says
+ * whether audio is losing frames in the transport or somewhere else.
+ *
+ * Worth measuring rather than deriving. The two-viewer drops were explained
+ * confidently from srtt, buffer size, packet rates and congestion window in
+ * turn, and every one of those explanations was wrong. This counter and the
+ * split beside it found the answer in one run: the time was all inside the
+ * transport, waiting on a lock this task was too low-priority to win.
+ *
+ * A budget of one frame every FRAME_MS makes the reading easy -- an average
+ * near that, or a worst case above it, is the transport. Well under it, with
+ * frames still dropping, is not. */
+static volatile uint32_t s_send_us_total;
+static volatile uint32_t s_send_us_worst;
+static volatile uint32_t s_send_count;
 
 /* -- u-law ------------------------------------------------------------ */
 
@@ -402,18 +427,33 @@ static void audio_capture_task(void *arg)
         bb_stream_stats_t tx;
         bb_stream_take_stats(s_stream, &tx);
 
+        /* Snapshot before printing: the send task keeps running, and an
+           average taken across a count read at a different moment is worse
+           than no average at all. */
+        uint32_t send_n = s_send_count;
+        uint32_t send_total = s_send_us_total;
+        uint32_t send_worst = s_send_us_worst;
+
         /* The headroom is reported rather than assumed. A 4 KB stack here
          * overflowed into the I2S descriptors without faulting, and the only
          * symptom was reads timing out -- so the number that would have named
          * it immediately is worth printing. */
         ESP_LOGW(TAG, "%u samples at %.0f Hz: peak %d, rms %.0f (%.1f dBFS), "
                       "min %d, max %d, mean %.1f, %u%% repeats | %u sent, %u failed, "
-                      "%u queue-dropped, stack %u of %u free",
+                      "%u queue-dropped, send avg %.1f ms worst %u ms "
+                      "[lock %u ms, transport %.1f ms avg / %u ms worst over %u], "
+                      "stack %u of %u free",
                  (unsigned) n, hz, (int) peak, rms, dbfs,
                  (int) lo, (int) hi, (double) sum / (double) n,
                  (unsigned) (100 * dups / n),
                  (unsigned) tx.frames_sent, (unsigned) tx.chunks_dropped,
                  (unsigned) s_queue_dropped,
+                 send_n ? (double) send_total / send_n / 1000.0 : 0.0,
+                 (unsigned) (send_worst / 1000),
+                 (unsigned) (tx.lock_us / 1000),
+                 tx.sends ? (double) tx.transport_us / tx.sends / 1000.0 : 0.0,
+                 (unsigned) (tx.transport_worst_us / 1000),
+                 (unsigned) tx.sends,
                  (unsigned) uxTaskGetStackHighWaterMark(NULL), CAPTURE_TASK_STACK);
 
         /* Half the samples being exactly zero is the signature of reading two
@@ -455,6 +495,14 @@ static void audio_capture_task(void *arg)
         hi = INT16_MIN;
         n = zeros = dups = 0;
         s_queue_dropped = 0;
+        /* Subtracting what was printed rather than zeroing, so sends that
+           landed between the snapshot and here are counted in the next
+           window instead of vanishing. The worst case has no such trick --
+           zeroing it can discard one reading, which is the right way round
+           for a number that only matters when it is large. */
+        s_send_count -= send_n;
+        s_send_us_total -= send_total;
+        s_send_us_worst = 0;
         win_t0 = now;
     }
 }
@@ -488,7 +536,19 @@ static void audio_send_task(void *arg)
            the first two and none of the third, which is exactly how a
            refreshed page leaked an audio slot while its video slot was
            reclaimed. */
+        int64_t t0 = esp_timer_get_time();
         bb_stream_send(s_stream, f.buf, f.len, f.pts_ms, BB_STREAM_FLAG_KEYFRAME);
+        {
+            /* Whole call, so a fan-out to two subscribers counts both sends --
+               the case where a frame's cost doubles but its deadline does
+               not. */
+            uint32_t us = (uint32_t) (esp_timer_get_time() - t0);
+            s_send_us_total += us;
+            s_send_count++;
+            if (us > s_send_us_worst) {
+                s_send_us_worst = us;
+            }
+        }
     }
 }
 
@@ -582,8 +642,26 @@ esp_err_t audio_stream_start(void)
      * Priorities are the whole point of the split. Capture sits above the
      * video sender because it has a hard deadline and almost no work to do:
      * a read, a decimation and 320 table lookups, then it is asleep again.
-     * Sending sits below everything, because it has no deadline at all --
-     * what it waits for costs a frame of audio, not a second of it. */
+     *
+     * Sending sat at 3, below everything, on the reasoning that it has no
+     * deadline -- that what it waits for costs a frame of audio rather than a
+     * second of it. That was wrong, and measurably so. What it waits for is
+     * usrsctp's association lock, and at 3 it was the lowest-priority
+     * contender in the system: below usrsctp's own threads at
+     * CONFIG_PTHREAD_TASK_PRIO_DEFAULT, below the video sender, below
+     * capture. Every one of them preempted it, and when the lock came free a
+     * higher-priority thread took it first.
+     *
+     * With one viewer usrsctp has slack and the wait is 6 to 8 ms. With two
+     * it is busy almost continuously, the wait becomes 76 to 120 ms against a
+     * 60 ms frame interval, and half the audio is dropped at the queue --
+     * measured as 200 to 316 ms/s of tx-side contention on that lock, against
+     * 11 ms/s with one viewer. Starvation has no natural bound, which is what
+     * "no deadline" missed.
+     *
+     * 5 rather than 6: it matches the video sender, which is the thing in
+     * this same system that demonstrably does not starve. Audio is not owed
+     * more than video, only the same. */
     static StaticTask_t capture_tcb, send_tcb;
     StackType_t *capture_stack = heap_caps_malloc(CAPTURE_TASK_STACK,
                                                   MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -593,7 +671,7 @@ esp_err_t audio_stream_start(void)
         ESP_LOGE(TAG, "no PSRAM for the audio task stacks");
         return ESP_ERR_NO_MEM;
     }
-    if (xTaskCreateStatic(audio_send_task, "audio_tx", SEND_TASK_STACK, NULL, 3,
+    if (xTaskCreateStatic(audio_send_task, "audio_tx", SEND_TASK_STACK, NULL, 5,
                           send_stack, &send_tcb) == NULL ||
         xTaskCreateStatic(audio_capture_task, "audio_rx", CAPTURE_TASK_STACK, NULL, 6,
                           capture_stack, &capture_tcb) == NULL) {
