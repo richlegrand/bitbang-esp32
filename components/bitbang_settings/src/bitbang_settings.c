@@ -8,7 +8,7 @@
 #include "bitbang_settings.h"
 #include "bitbang_identity.h"
 
-static const char *TAG = "bb_config";
+static const char *TAG = "bb_settings";
 
 /* Tables are kept by reference, so this is a list of tables rather than one
  * flat array. Eight is well past what a device has: BitBang's own, the
@@ -195,6 +195,36 @@ static char *fail(int *status, int code, const char *key, const char *msg)
 /* The reply carries the value the device holds now, which is not always the
  * value that was sent: a setter may quantize within the range. A caller
  * displays what comes back rather than what it sent, or the two drift. */
+/* The current value, in its own type. NULL for an ACTION, which has none,
+ * and for a secret, whose value never leaves the device -- callers get the
+ * same view the page does, because there is no reason for a second one. */
+static cJSON *value_of(const bitbang_setting_t *s)
+{
+    switch (s->type) {
+    case BITBANG_SETTING_BOOL:
+        return s->get_bool ? cJSON_CreateBool(s->get_bool()) : NULL;
+    case BITBANG_SETTING_INT:
+        return s->get_int ? cJSON_CreateNumber((double) s->get_int()) : NULL;
+    case BITBANG_SETTING_ENUM:
+    case BITBANG_SETTING_STR: {
+        if (s->secret || s->get_str == NULL) {
+            return NULL;
+        }
+        const char *v = s->get_str();
+        return v ? cJSON_CreateString(v) : NULL;
+    }
+    case BITBANG_SETTING_ACTION:
+    default:
+        return NULL;
+    }
+}
+
+cJSON *bitbang_settings_get(const char *key)
+{
+    const bitbang_setting_t *s = key ? find(key) : NULL;
+    return s ? value_of(s) : NULL;
+}
+
 static char *ok_value(int *status, const bitbang_setting_t *s)
 {
     cJSON *o = cJSON_CreateObject();
@@ -203,29 +233,134 @@ static char *ok_value(int *status, const bitbang_setting_t *s)
         return NULL;
     }
     cJSON_AddStringToObject(o, "k", s->key);
-    switch (s->type) {
-    case BITBANG_SETTING_BOOL:
-        if (s->get_bool) cJSON_AddBoolToObject(o, "v", s->get_bool());
-        break;
-    case BITBANG_SETTING_INT:
-        if (s->get_int) cJSON_AddNumberToObject(o, "v", (double) s->get_int());
-        break;
-    case BITBANG_SETTING_ENUM:
-    case BITBANG_SETTING_STR:
-        if (s->secret) {
-            const char *v = s->get_str ? s->get_str() : NULL;
-            cJSON_AddBoolToObject(o, "set", v != NULL && v[0] != '\0');
-        } else if (s->get_str) {
-            const char *v = s->get_str();
-            if (v) cJSON_AddStringToObject(o, "v", v);
+
+    /* A secret reports whether it is set rather than what it is. */
+    if (s->secret && (s->type == BITBANG_SETTING_ENUM || s->type == BITBANG_SETTING_STR)) {
+        const char *v = s->get_str ? s->get_str() : NULL;
+        cJSON_AddBoolToObject(o, "set", v != NULL && v[0] != '\0');
+    } else {
+        cJSON *v = value_of(s);
+        if (v != NULL) {
+            cJSON_AddItemToObject(o, "v", v);
         }
-        break;
-    case BITBANG_SETTING_ACTION:
-        break;
     }
+
     if (s->reload_group)  cJSON_AddStringToObject(o, "reload", s->reload_group);
     else if (s->reload)   cJSON_AddBoolToObject(o, "reload", true);
     return reply(status, 200, o);
+}
+
+/* Validate a value against its declaration and hand it to the setter.
+ *
+ * The one place a value is checked, whichever door it came in. Everything
+ * here used to live in the POST path, which meant a programmatic setter
+ * added beside it would have skipped the read-only check and the range --
+ * two authorities on the same question from the first day.
+ *
+ * The message is the whole guidance a caller gets: there is no pattern in
+ * the declaration for anyone to have checked first, so the range goes in the
+ * text rather than in structured fields only the page could read. */
+static esp_err_t apply_value(const bitbang_setting_t *s, const cJSON *v,
+                             char *err, size_t errlen)
+{
+    /* Re-checked here, never trusted from the caller: the declaration is a
+     * rendering hint and the request arrives from whatever asked. */
+    if (!writable(s)) {
+        snprintf(err, errlen, "%s", s->ro_reason ? s->ro_reason : "read-only");
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+
+    switch (s->type) {
+    case BITBANG_SETTING_ACTION:
+        /* A verb takes no value, and v is ignored rather than rejected --
+         * the wire has always sent {k} alone and never read it here. */
+        return s->run(err, errlen);
+
+    case BITBANG_SETTING_BOOL:
+        if (!cJSON_IsBool(v)) {
+            snprintf(err, errlen, "expected true or false");
+            return ESP_ERR_INVALID_ARG;
+        }
+        return s->set_bool(cJSON_IsTrue(v), err, errlen);
+
+    case BITBANG_SETTING_INT: {
+        if (!cJSON_IsNumber(v)) {
+            snprintf(err, errlen, "expected a number");
+            return ESP_ERR_INVALID_ARG;
+        }
+        long n = (long) v->valuedouble;
+        if (s->min != s->max && (n < s->min || n > s->max)) {
+            snprintf(err, errlen, "out of range, %ld to %ld", s->min, s->max);
+            return ESP_ERR_INVALID_ARG;
+        }
+        return s->set_int(n, err, errlen);
+    }
+
+    case BITBANG_SETTING_ENUM: {
+        if (!cJSON_IsString(v)) {
+            snprintf(err, errlen, "expected one of the choices");
+            return ESP_ERR_INVALID_ARG;
+        }
+        const char *sv = cJSON_GetStringValue(v);
+        for (const char *const *c = s->choices; c && *c; c++) {
+            if (strcmp(*c, sv) == 0) {
+                return s->set_str(sv, err, errlen);
+            }
+        }
+        snprintf(err, errlen, "not one of the choices");
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    case BITBANG_SETTING_STR: {
+        if (!cJSON_IsString(v)) {
+            snprintf(err, errlen, "expected a string");
+            return ESP_ERR_INVALID_ARG;
+        }
+        const char *sv = cJSON_GetStringValue(v);
+        if (s->maxlen && (int) strlen(sv) > s->maxlen) {
+            snprintf(err, errlen, "too long, %d characters at most", s->maxlen);
+            return ESP_ERR_INVALID_ARG;
+        }
+        return s->set_str(sv, err, errlen);
+    }
+
+    default:
+        snprintf(err, errlen, "unhandled type");
+        return ESP_ERR_INVALID_STATE;
+    }
+}
+
+esp_err_t bitbang_settings_set(const char *key, const cJSON *value,
+                               char *err, size_t errlen)
+{
+    if (err != NULL && errlen > 0) {
+        err[0] = '\0';
+    }
+    if (key == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    const bitbang_setting_t *s = find(key);
+    if (s == NULL) {
+        snprintf(err, errlen, "unknown");
+        return ESP_ERR_NOT_FOUND;
+    }
+    esp_err_t rc = apply_value(s, value, err, errlen);
+    if (rc == ESP_OK) {
+        ESP_LOGI(TAG, "set %s", key);
+    }
+    return rc;
+}
+
+/* Status for a failure from apply_value, so the two doors agree on which
+ * refusals are the caller's fault. */
+static int status_for(esp_err_t rc, const char *err)
+{
+    switch (rc) {
+    case ESP_ERR_NOT_FOUND:     return 404;
+    case ESP_ERR_NOT_SUPPORTED: return 403;
+    case ESP_ERR_INVALID_ARG:   return 400;
+    default:                    return err && err[0] ? 400 : 500;
+    }
 }
 
 static char *apply(const cJSON *req, int *status)
@@ -235,72 +370,14 @@ static char *apply(const cJSON *req, int *status)
         return fail(status, 400, NULL, "no key");
     }
     const char *key = cJSON_GetStringValue(k);
-    const bitbang_setting_t *s = find(key);
-    if (s == NULL) {
-        return fail(status, 404, key, "unknown");
-    }
-    /* Re-checked here, never trusted from the caller: the declaration is a
-     * rendering hint and the request arrives from whatever asked. */
-    if (!writable(s)) {
-        return fail(status, 403, key, s->ro_reason ? s->ro_reason : "read-only");
-    }
 
     char err[BITBANG_SETTINGS_ERR_MAX] = "";
-    const cJSON *v = cJSON_GetObjectItem(req, "v");
-    esp_err_t rc;
-
-    switch (s->type) {
-    case BITBANG_SETTING_ACTION:
-        rc = s->run(err, sizeof(err));
-        break;
-    case BITBANG_SETTING_BOOL:
-        if (!cJSON_IsBool(v)) return fail(status, 400, key, "expected bool");
-        rc = s->set_bool(cJSON_IsTrue(v), err, sizeof(err));
-        break;
-    case BITBANG_SETTING_INT: {
-        if (!cJSON_IsNumber(v)) return fail(status, 400, key, "expected int");
-        long n = (long) v->valuedouble;
-        if (s->min != s->max && (n < s->min || n > s->max)) {
-            cJSON *o = cJSON_CreateObject();
-            if (o == NULL) { *status = 500; return NULL; }
-            cJSON_AddStringToObject(o, "k", key);
-            cJSON_AddStringToObject(o, "error", "out of range");
-            cJSON_AddNumberToObject(o, "min", (double) s->min);
-            cJSON_AddNumberToObject(o, "max", (double) s->max);
-            return reply(status, 400, o);
-        }
-        rc = s->set_int(n, err, sizeof(err));
-        break;
-    }
-    case BITBANG_SETTING_ENUM: {
-        if (!cJSON_IsString(v)) return fail(status, 400, key, "expected a choice");
-        const char *sv = cJSON_GetStringValue(v);
-        bool found = false;
-        for (const char *const *c = s->choices; c && *c; c++) {
-            if (strcmp(*c, sv) == 0) { found = true; break; }
-        }
-        if (!found) return fail(status, 400, key, "not one of the choices");
-        rc = s->set_str(sv, err, sizeof(err));
-        break;
-    }
-    case BITBANG_SETTING_STR: {
-        if (!cJSON_IsString(v)) return fail(status, 400, key, "expected a string");
-        const char *sv = cJSON_GetStringValue(v);
-        if (s->maxlen && (int) strlen(sv) > s->maxlen) {
-            return fail(status, 400, key, "too long");
-        }
-        rc = s->set_str(sv, err, sizeof(err));
-        break;
-    }
-    default:
-        return fail(status, 500, key, "unhandled type");
-    }
-
+    esp_err_t rc = bitbang_settings_set(key, cJSON_GetObjectItem(req, "v"),
+                                        err, sizeof(err));
     if (rc != ESP_OK) {
-        return fail(status, err[0] ? 400 : 500, key, err[0] ? err : "refused");
+        return fail(status, status_for(rc, err), key, err[0] ? err : "refused");
     }
-    ESP_LOGI(TAG, "set %s", key);
-    return ok_value(status, s);
+    return ok_value(status, find(key));
 }
 
 /* -- the entry point -- */

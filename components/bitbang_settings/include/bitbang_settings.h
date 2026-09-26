@@ -19,6 +19,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include "esp_err.h"
+#include "cJSON.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -101,6 +102,55 @@ esp_err_t bitbang_settings_log_pin(const char *tag, int ceiling);
 
 /* BitBang's own: log level, identity, signaling server. Call once at init. */
 esp_err_t bitbang_settings_register_builtins(void);
+
+/* -- reading and writing a setting from code -- */
+
+/*
+ * Set one setting. The whole write surface, whatever the type.
+ *
+ * cJSON rather than a value type of our own, because it already is one: a
+ * struct with a type tag and a union of exactly these cases, already linked,
+ * already what the dispatch switches on, and already familiar. A superset of
+ * what settings need, which is fine -- growing into an existing vocabulary
+ * beats maintaining a private one that has to be explained.
+ *
+ * One function rather than set_int / set_bool / set_str, because choosing a
+ * function is a type assertion the module cannot answer with anything better
+ * than "wrong function". Here the type is data, checked against the
+ * declaration, and a mismatch comes back as "expected a number" -- the same
+ * answer the browser gets, which is the point. `log_level` is an ENUM, and
+ * nothing in the name would have told a caller to reach for set_str.
+ *
+ * An ACTION takes no value: pass NULL and the verb runs.
+ *
+ * `err` receives the reason on failure and is the whole guidance a caller
+ * gets, since the declaration carries no pattern to have checked first.
+ * BITBANG_SETTINGS_ERR_MAX is a good size for it. Returns ESP_OK,
+ * ESP_ERR_NOT_FOUND for an unknown key, ESP_ERR_NOT_SUPPORTED for a
+ * read-only one, ESP_ERR_INVALID_ARG when the value does not fit its
+ * declaration, or whatever the setter returned.
+ *
+ * Works whether or not the settings page is served: the registry is not the
+ * optional part.
+ */
+esp_err_t bitbang_settings_set(const char *key, const cJSON *value,
+                               char *err, size_t errlen);
+
+/*
+ * The current value, in its own type. The caller owns it and frees it with
+ * cJSON_Delete.
+ *
+ * NULL for an unknown key, for an ACTION, which has no value, and for a
+ * secret, whose value never leaves the device -- code gets the same view the
+ * page does, because there is no reason for a second one.
+ *
+ * If you own the value you already have it in a variable and do not need
+ * this. It is for reading a setting you did not declare, which is exactly
+ * when you know its type least.
+ */
+cJSON *bitbang_settings_get(const char *key);
+
+/* -- the HTTP door onto the same dispatch -- */
 
 /* Answer a request. `query` is what followed '?', or NULL. `body` is the
  * request body for POST. On return *status is the HTTP status and the value
