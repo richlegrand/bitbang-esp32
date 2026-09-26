@@ -13,8 +13,8 @@
  *
  * See device-config.md for the wire format and the reasoning.
  */
-#ifndef BITBANG_CONFIG_H
-#define BITBANG_CONFIG_H
+#ifndef BITBANG_SETTINGS_H
+#define BITBANG_SETTINGS_H
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -26,25 +26,25 @@ extern "C" {
 
 /* The path this answers on. Everything under /__bitbang/ belongs to BitBang;
  * every other path goes to the application untouched. */
-#define BITBANG_CONFIG_PATH "/__bitbang/config"
+#define BITBANG_SETTINGS_PATH "/__bitbang/settings"
 
 typedef enum {
-    BITBANG_CFG_BOOL,
-    BITBANG_CFG_INT,
-    BITBANG_CFG_ENUM,   /* values are strings, never the underlying number */
-    BITBANG_CFG_STR,
-    BITBANG_CFG_ACTION, /* a verb: no value, no range */
-} bitbang_config_type_t;
+    BITBANG_SETTING_BOOL,
+    BITBANG_SETTING_INT,
+    BITBANG_SETTING_ENUM,   /* values are strings, never the underlying number */
+    BITBANG_SETTING_STR,
+    BITBANG_SETTING_ACTION, /* a verb: no value, no range */
+} bitbang_setting_type_t;
 
 /* Setters report why they refused, because for a string that message is the
  * only guidance a caller gets -- there is no pattern in the declaration to
  * check against first. "expected a hostname, no spaces or scheme" earns its
  * bytes; "invalid" sends someone back to guess again. */
-#define BITBANG_CONFIG_ERR_MAX 96
+#define BITBANG_SETTINGS_ERR_MAX 96
 
-typedef struct bitbang_config_setting {
+typedef struct bitbang_setting {
     const char *key;            /* names the setting in requests; never shown */
-    bitbang_config_type_t type;
+    bitbang_setting_type_t type;
     const char *group;          /* tab label, used verbatim */
     const char *name;           /* NULL: derived from key, '_' to ' ', capitalized */
     const char *unit;           /* "bytes", "hours" -- shown beside the value */
@@ -77,13 +77,13 @@ typedef struct bitbang_config_setting {
      * between tabs or a tab appeared. */
     const char *reload_group;
     bool reload;
-} bitbang_config_setting_t;
+} bitbang_setting_t;
 
 /* Register a table. The table must outlive the call -- it is kept by
  * reference, not copied, because these are static in practice and copying
  * would put a second authority on the heap. Tables register in order and
  * render in order, which is how tab order is decided. */
-esp_err_t bitbang_config_register(const bitbang_config_setting_t *settings,
+esp_err_t bitbang_settings_register(const bitbang_setting_t *settings,
                                   size_t count);
 
 /* Hold a tag at or below `ceiling`, and keep it there when the log level
@@ -97,18 +97,18 @@ esp_err_t bitbang_config_register(const bitbang_config_setting_t *settings,
  * to send.
  *
  * Applied immediately, and re-applied after every later change. */
-esp_err_t bitbang_config_log_pin(const char *tag, int ceiling);
+esp_err_t bitbang_settings_log_pin(const char *tag, int ceiling);
 
 /* BitBang's own: log level, identity, signaling server. Call once at init. */
-esp_err_t bitbang_config_register_builtins(void);
+esp_err_t bitbang_settings_register_builtins(void);
 
 /* Answer a request. `query` is what followed '?', or NULL. `body` is the
  * request body for POST. On return *status is the HTTP status and the value
  * is a malloc'd JSON document the caller frees; NULL means out of memory. */
-char *bitbang_config_handle(const char *method, const char *query,
+char *bitbang_settings_handle(const char *method, const char *query,
                             const char *body, size_t body_len, int *status);
 
 #ifdef __cplusplus
 }
 #endif
-#endif /* BITBANG_CONFIG_H */
+#endif /* BITBANG_SETTINGS_H */

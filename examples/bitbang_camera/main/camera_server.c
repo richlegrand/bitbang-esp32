@@ -40,7 +40,7 @@
 #include "cJSON.h"
 #include "bitbang_verify.h"
 #include "bitbang_httpd.h"
-#include "bitbang_config.h"
+#include "bitbang_settings.h"
 #include "app_webrtc.h"
 #include "lwip/sockets.h"
 #include "esp_http_server.h"
@@ -580,7 +580,7 @@ static bool paused_for_update(void)
         /* Pinned rather than set directly, so a log level chosen on the config
          * page mid-update cannot undo it, and lifted with -1 afterwards so the
          * tag follows the global level again instead of staying capped. */
-        bitbang_config_log_pin("cam_hal", updating ? ESP_LOG_NONE : -1);
+        bitbang_settings_log_pin("cam_hal", updating ? ESP_LOG_NONE : -1);
         ESP_LOGW(TAG, "%s", updating ? "firmware update: pausing video"
                                      : "firmware update ended: resuming video");
     }

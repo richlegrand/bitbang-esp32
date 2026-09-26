@@ -5,7 +5,7 @@
  */
 #include <string.h>
 #include "esp_log.h"
-#include "bitbang_config.h"
+#include "bitbang_settings.h"
 #include "bitbang_identity.h"
 
 /* -- log level -- */
@@ -68,7 +68,7 @@ static void apply_pins(esp_log_level_t global)
     }
 }
 
-esp_err_t bitbang_config_log_pin(const char *tag, int ceiling)
+esp_err_t bitbang_settings_log_pin(const char *tag, int ceiling)
 {
     if (tag == NULL) {
         return ESP_ERR_INVALID_ARG;
@@ -135,28 +135,28 @@ static esp_err_t log_level_set(const char *v, char *err, size_t errlen)
 static const char *uid_get(void)    { return bitbang_identity_uid(); }
 static const char *server_get(void) { return CONFIG_BITBANG_SERVER; }
 
-static const bitbang_config_setting_t BUILTINS[] = {
+static const bitbang_setting_t BUILTINS[] = {
     {
-        .key = "uid", .type = BITBANG_CFG_STR, .group = "Device",
+        .key = "uid", .type = BITBANG_SETTING_STR, .group = "Device",
         .name = "Identity", .get_str = uid_get,
         .readonly = true,
         .ro_reason = "derived from the device's key",
     },
     {
-        .key = "log_level", .type = BITBANG_CFG_ENUM, .group = "Logging",
+        .key = "log_level", .type = BITBANG_SETTING_ENUM, .group = "Logging",
         .choices = LOG_LEVELS,
         .get_str = log_level_get, .set_str = log_level_set,
     },
     {
-        .key = "server", .type = BITBANG_CFG_STR, .group = "Network",
+        .key = "server", .type = BITBANG_SETTING_STR, .group = "Network",
         .name = "Signaling server", .get_str = server_get,
         .readonly = true,
         .ro_reason = "set at build time",
     },
 };
 
-esp_err_t bitbang_config_register_builtins(void)
+esp_err_t bitbang_settings_register_builtins(void)
 {
-    return bitbang_config_register(BUILTINS,
+    return bitbang_settings_register(BUILTINS,
                                    sizeof(BUILTINS) / sizeof(BUILTINS[0]));
 }

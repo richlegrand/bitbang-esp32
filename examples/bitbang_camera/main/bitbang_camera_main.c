@@ -36,10 +36,10 @@
 #include "bitbang_protocol.h"
 #include "bitbang_identity.h"
 #include "bitbang_httpd.h"
-#include "bitbang_config.h"
+#include "bitbang_settings.h"
 #include "bitbang_console.h"
 
-esp_err_t config_demo_register(void);
+esp_err_t settings_demo_register(void);
 #include "camera_server.h"
 #include "audio_stream.h"
 #include "app_webrtc.h"
@@ -403,7 +403,7 @@ void app_main(void)
        calls esp_log_level_set("*", ...), which overwrites every per-tag level.
        Registering the ceiling means choosing "info" there raises everything
        except this, instead of quietly restoring the frame gap. */
-    bitbang_config_log_pin("kvs_webrtc", ESP_LOG_WARN);
+    bitbang_settings_log_pin("kvs_webrtc", ESP_LOG_WARN);
 #endif
 
     /* Before anything else worth reading is logged, so the backlog starts at
@@ -412,8 +412,8 @@ void app_main(void)
 
     /* Before the bridge starts, so a request arriving immediately after has
        something to describe. */
-    ESP_ERROR_CHECK(bitbang_config_register_builtins());
-    ESP_ERROR_CHECK(config_demo_register());   /* config_demo.c */
+    ESP_ERROR_CHECK(bitbang_settings_register_builtins());
+    ESP_ERROR_CHECK(settings_demo_register());   /* settings_demo.c */
 
     ESP_ERROR_CHECK(bitbang_httpd_bridge_start(&(bitbang_httpd_config_t){
 #if CONFIG_BITBANG_HTTPD_DIRECT

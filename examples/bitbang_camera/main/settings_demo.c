@@ -19,9 +19,9 @@
  */
 #include <string.h>
 #include "esp_log.h"
-#include "bitbang_config.h"
+#include "bitbang_settings.h"
 
-static const char *TAG = "config_demo";
+static const char *TAG = "settings_demo";
 
 /* -- str with a length cap -- */
 
@@ -99,31 +99,31 @@ static esp_err_t log_test_run(char *err, size_t errlen)
 /* Groups are tab labels used verbatim. Device and Logging already exist from
  * the builtins, so these merge into those tabs rather than making new ones --
  * which is the other thing worth confirming on a screen. */
-static const bitbang_config_setting_t DEMO[] = {
+static const bitbang_setting_t DEMO[] = {
     {
-        .key = "name", .type = BITBANG_CFG_STR, .group = "Demo",
+        .key = "name", .type = BITBANG_SETTING_STR, .group = "Demo",
         .name = "Device name", .maxlen = 31,
         .get_str = name_get, .set_str = name_set,
     },
     {
-        .key = "console_backlog", .type = BITBANG_CFG_INT, .group = "Demo",
+        .key = "console_backlog", .type = BITBANG_SETTING_INT, .group = "Demo",
         .name = "Backlog", .unit = "bytes", .render = "slider",
         .min = 4096, .max = 262144, .step = 4096,
         .get_int = backlog_get, .set_int = backlog_set,
     },
     {
-        .key = "console_input", .type = BITBANG_CFG_BOOL, .group = "Demo",
+        .key = "console_input", .type = BITBANG_SETTING_BOOL, .group = "Demo",
         .name = "Allow typing",
         .get_bool = console_input_get, .set_bool = console_input_set,
     },
     {
-        .key = "log_test", .type = BITBANG_CFG_ACTION, .group = "Demo",
+        .key = "log_test", .type = BITBANG_SETTING_ACTION, .group = "Demo",
         .name = "Write one log line per level",
         .run = log_test_run,
     },
 };
 
-esp_err_t config_demo_register(void)
+esp_err_t settings_demo_register(void)
 {
-    return bitbang_config_register(DEMO, sizeof(DEMO) / sizeof(DEMO[0]));
+    return bitbang_settings_register(DEMO, sizeof(DEMO) / sizeof(DEMO[0]));
 }

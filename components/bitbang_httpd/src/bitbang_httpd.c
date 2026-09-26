@@ -20,7 +20,7 @@
 #include "bitbang_httpd.h"
 #include "bitbang_verify.h"
 #include "bitbang_httpd_direct.h"
-#include "bitbang_config.h"
+#include "bitbang_settings.h"
 #include "bitbang_console.h"
 #include "esp_ota_ops.h"
 #include "esp_app_desc.h"
@@ -627,7 +627,7 @@ static void serve_ota(stream_t *s)
  * The check is here rather than in either bridge mode because both converge
  * on do_request -- loopback dials the sketch's server below, direct injection
  * hands httpd a session, and neither should ever see a reserved path. A
- * sketch that registers /__bitbang/config would otherwise shadow this, and
+ * sketch that registers /__bitbang/settings would otherwise shadow this, and
  * the failure would look like the device not supporting config at all.
  *
  * Returns true when it answered. */
@@ -638,7 +638,7 @@ static bool serve_reserved(stream_t *s)
         return false;
     }
 
-    /* Split the query off before matching: /__bitbang/config?g=Console is the
+    /* Split the query off before matching: /__bitbang/settings?g=Console is the
      * config path with a query, not an unknown path. */
     const char *q = strchr(path, '?');
     size_t plen = q ? (size_t)(q - path) : strlen(path);
@@ -655,8 +655,8 @@ static bool serve_reserved(stream_t *s)
         return true;
     }
 
-    if (plen != strlen(BITBANG_CONFIG_PATH) ||
-        strncmp(path, BITBANG_CONFIG_PATH, plen) != 0) {
+    if (plen != strlen(BITBANG_SETTINGS_PATH) ||
+        strncmp(path, BITBANG_SETTINGS_PATH, plen) != 0) {
         send_error(s, 404, "bitbang: no such reserved path\n");
         return true;
     }
@@ -672,7 +672,7 @@ static bool serve_reserved(stream_t *s)
     }
 
     int status = 500;
-    char *out = bitbang_config_handle(s->method, q ? q + 1 : NULL,
+    char *out = bitbang_settings_handle(s->method, q ? q + 1 : NULL,
                                       (const char *) body, body_len, &status);
     free(body);
 

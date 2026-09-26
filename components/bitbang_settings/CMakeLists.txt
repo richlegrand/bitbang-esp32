@@ -1,5 +1,5 @@
 idf_component_register(
-    SRCS "src/bitbang_config.c" "src/builtins.c"
+    SRCS "src/bitbang_settings.c" "src/builtins.c"
     INCLUDE_DIRS "include"
     REQUIRES bitbang_signaling json
 )

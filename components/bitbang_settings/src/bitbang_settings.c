@@ -5,7 +5,7 @@
 #include "cJSON.h"
 #include "esp_log.h"
 #include "esp_system.h"
-#include "bitbang_config.h"
+#include "bitbang_settings.h"
 #include "bitbang_identity.h"
 
 static const char *TAG = "bb_config";
@@ -16,12 +16,12 @@ static const char *TAG = "bb_config";
 #define MAX_TABLES 8
 
 static struct {
-    const bitbang_config_setting_t *settings;
+    const bitbang_setting_t *settings;
     size_t count;
 } s_tables[MAX_TABLES];
 static size_t s_table_count;
 
-esp_err_t bitbang_config_register(const bitbang_config_setting_t *settings,
+esp_err_t bitbang_settings_register(const bitbang_setting_t *settings,
                                   size_t count)
 {
     if (settings == NULL || count == 0) {
@@ -37,7 +37,7 @@ esp_err_t bitbang_config_register(const bitbang_config_setting_t *settings,
     return ESP_OK;
 }
 
-static const bitbang_config_setting_t *find(const char *key)
+static const bitbang_setting_t *find(const char *key)
 {
     for (size_t t = 0; t < s_table_count; t++) {
         for (size_t i = 0; i < s_tables[t].count; i++) {
@@ -51,36 +51,36 @@ static const bitbang_config_setting_t *find(const char *key)
 
 /* -- the declaration -- */
 
-static bool writable(const bitbang_config_setting_t *s)
+static bool writable(const bitbang_setting_t *s)
 {
     if (s->readonly) {
         return false;
     }
     switch (s->type) {
-    case BITBANG_CFG_BOOL:   return s->set_bool != NULL;
-    case BITBANG_CFG_INT:    return s->set_int  != NULL;
-    case BITBANG_CFG_ENUM:
-    case BITBANG_CFG_STR:    return s->set_str  != NULL;
-    case BITBANG_CFG_ACTION: return s->run      != NULL;
+    case BITBANG_SETTING_BOOL:   return s->set_bool != NULL;
+    case BITBANG_SETTING_INT:    return s->set_int  != NULL;
+    case BITBANG_SETTING_ENUM:
+    case BITBANG_SETTING_STR:    return s->set_str  != NULL;
+    case BITBANG_SETTING_ACTION: return s->run      != NULL;
     }
     return false;
 }
 
-static const char *type_name(bitbang_config_type_t t)
+static const char *type_name(bitbang_setting_type_t t)
 {
     switch (t) {
-    case BITBANG_CFG_BOOL:   return "bool";
-    case BITBANG_CFG_INT:    return "int";
-    case BITBANG_CFG_ENUM:   return "enum";
-    case BITBANG_CFG_STR:    return "str";
-    case BITBANG_CFG_ACTION: return "action";
+    case BITBANG_SETTING_BOOL:   return "bool";
+    case BITBANG_SETTING_INT:    return "int";
+    case BITBANG_SETTING_ENUM:   return "enum";
+    case BITBANG_SETTING_STR:    return "str";
+    case BITBANG_SETTING_ACTION: return "action";
     }
     return "str";
 }
 
 /* One entry. Only what this setting actually has: a renderer needs every
  * value it uses to be here, and nothing it does not use costs bytes. */
-static cJSON *describe(const bitbang_config_setting_t *s)
+static cJSON *describe(const bitbang_setting_t *s)
 {
     cJSON *o = cJSON_CreateObject();
     if (o == NULL) {
@@ -94,10 +94,10 @@ static cJSON *describe(const bitbang_config_setting_t *s)
     if (s->render != NULL) cJSON_AddStringToObject(o, "r", s->render);
 
     switch (s->type) {
-    case BITBANG_CFG_BOOL:
+    case BITBANG_SETTING_BOOL:
         if (s->get_bool) cJSON_AddBoolToObject(o, "v", s->get_bool());
         break;
-    case BITBANG_CFG_INT:
+    case BITBANG_SETTING_INT:
         if (s->get_int) cJSON_AddNumberToObject(o, "v", (double) s->get_int());
         if (s->min != s->max) {
             cJSON_AddNumberToObject(o, "min", (double) s->min);
@@ -105,7 +105,7 @@ static cJSON *describe(const bitbang_config_setting_t *s)
         }
         if (s->step) cJSON_AddNumberToObject(o, "step", (double) s->step);
         break;
-    case BITBANG_CFG_ENUM: {
+    case BITBANG_SETTING_ENUM: {
         if (s->get_str) {
             const char *v = s->get_str();
             if (v) cJSON_AddStringToObject(o, "v", v);
@@ -116,7 +116,7 @@ static cJSON *describe(const bitbang_config_setting_t *s)
         }
         break;
     }
-    case BITBANG_CFG_STR:
+    case BITBANG_SETTING_STR:
         if (s->secret) {
             /* Never the value. `set` is the whole state a caller gets, which
              * is what lets a page say "leave blank to keep" rather than show
@@ -130,7 +130,7 @@ static cJSON *describe(const bitbang_config_setting_t *s)
         }
         if (s->maxlen) cJSON_AddNumberToObject(o, "maxlen", s->maxlen);
         break;
-    case BITBANG_CFG_ACTION:
+    case BITBANG_SETTING_ACTION:
         if (s->confirm) cJSON_AddStringToObject(o, "confirm", s->confirm);
         break;
     }
@@ -154,7 +154,7 @@ static char *build_declaration(const char *group)
     cJSON *arr = cJSON_AddArrayToObject(doc, "settings");
     for (size_t t = 0; t < s_table_count; t++) {
         for (size_t i = 0; i < s_tables[t].count; i++) {
-            const bitbang_config_setting_t *s = &s_tables[t].settings[i];
+            const bitbang_setting_t *s = &s_tables[t].settings[i];
             if (group != NULL &&
                 (s->group == NULL || strcmp(s->group, group) != 0)) {
                 continue;
@@ -195,7 +195,7 @@ static char *fail(int *status, int code, const char *key, const char *msg)
 /* The reply carries the value the device holds now, which is not always the
  * value that was sent: a setter may quantize within the range. A caller
  * displays what comes back rather than what it sent, or the two drift. */
-static char *ok_value(int *status, const bitbang_config_setting_t *s)
+static char *ok_value(int *status, const bitbang_setting_t *s)
 {
     cJSON *o = cJSON_CreateObject();
     if (o == NULL) {
@@ -204,14 +204,14 @@ static char *ok_value(int *status, const bitbang_config_setting_t *s)
     }
     cJSON_AddStringToObject(o, "k", s->key);
     switch (s->type) {
-    case BITBANG_CFG_BOOL:
+    case BITBANG_SETTING_BOOL:
         if (s->get_bool) cJSON_AddBoolToObject(o, "v", s->get_bool());
         break;
-    case BITBANG_CFG_INT:
+    case BITBANG_SETTING_INT:
         if (s->get_int) cJSON_AddNumberToObject(o, "v", (double) s->get_int());
         break;
-    case BITBANG_CFG_ENUM:
-    case BITBANG_CFG_STR:
+    case BITBANG_SETTING_ENUM:
+    case BITBANG_SETTING_STR:
         if (s->secret) {
             const char *v = s->get_str ? s->get_str() : NULL;
             cJSON_AddBoolToObject(o, "set", v != NULL && v[0] != '\0');
@@ -220,7 +220,7 @@ static char *ok_value(int *status, const bitbang_config_setting_t *s)
             if (v) cJSON_AddStringToObject(o, "v", v);
         }
         break;
-    case BITBANG_CFG_ACTION:
+    case BITBANG_SETTING_ACTION:
         break;
     }
     if (s->reload_group)  cJSON_AddStringToObject(o, "reload", s->reload_group);
@@ -235,7 +235,7 @@ static char *apply(const cJSON *req, int *status)
         return fail(status, 400, NULL, "no key");
     }
     const char *key = cJSON_GetStringValue(k);
-    const bitbang_config_setting_t *s = find(key);
+    const bitbang_setting_t *s = find(key);
     if (s == NULL) {
         return fail(status, 404, key, "unknown");
     }
@@ -245,19 +245,19 @@ static char *apply(const cJSON *req, int *status)
         return fail(status, 403, key, s->ro_reason ? s->ro_reason : "read-only");
     }
 
-    char err[BITBANG_CONFIG_ERR_MAX] = "";
+    char err[BITBANG_SETTINGS_ERR_MAX] = "";
     const cJSON *v = cJSON_GetObjectItem(req, "v");
     esp_err_t rc;
 
     switch (s->type) {
-    case BITBANG_CFG_ACTION:
+    case BITBANG_SETTING_ACTION:
         rc = s->run(err, sizeof(err));
         break;
-    case BITBANG_CFG_BOOL:
+    case BITBANG_SETTING_BOOL:
         if (!cJSON_IsBool(v)) return fail(status, 400, key, "expected bool");
         rc = s->set_bool(cJSON_IsTrue(v), err, sizeof(err));
         break;
-    case BITBANG_CFG_INT: {
+    case BITBANG_SETTING_INT: {
         if (!cJSON_IsNumber(v)) return fail(status, 400, key, "expected int");
         long n = (long) v->valuedouble;
         if (s->min != s->max && (n < s->min || n > s->max)) {
@@ -272,7 +272,7 @@ static char *apply(const cJSON *req, int *status)
         rc = s->set_int(n, err, sizeof(err));
         break;
     }
-    case BITBANG_CFG_ENUM: {
+    case BITBANG_SETTING_ENUM: {
         if (!cJSON_IsString(v)) return fail(status, 400, key, "expected a choice");
         const char *sv = cJSON_GetStringValue(v);
         bool found = false;
@@ -283,7 +283,7 @@ static char *apply(const cJSON *req, int *status)
         rc = s->set_str(sv, err, sizeof(err));
         break;
     }
-    case BITBANG_CFG_STR: {
+    case BITBANG_SETTING_STR: {
         if (!cJSON_IsString(v)) return fail(status, 400, key, "expected a string");
         const char *sv = cJSON_GetStringValue(v);
         if (s->maxlen && (int) strlen(sv) > s->maxlen) {
@@ -336,7 +336,7 @@ static const char *group_from_query(const char *query, char *buf, size_t len)
     return (i > 0) ? buf : NULL;
 }
 
-char *bitbang_config_handle(const char *method, const char *query,
+char *bitbang_settings_handle(const char *method, const char *query,
                             const char *body, size_t body_len, int *status)
 {
     char gbuf[48];
