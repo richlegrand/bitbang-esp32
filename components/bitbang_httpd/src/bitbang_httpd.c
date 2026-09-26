@@ -40,7 +40,26 @@ static const char *TAG = "bitbang_httpd";
  * were discarded, which looked like a concurrency bug and was not. Sends
  * are serialised through the sender task regardless, which is what the
  * shared spa struct in sctpSessionWriteMessage actually requires. */
-#define DEFAULT_WORKERS    4
+/* Sized per mode, because a worker is held for very different spans in each.
+ *
+ * LOOPBACK runs the whole request through esp_http_client on the worker, and
+ * a streaming response does not end until the client goes away -- so one
+ * worker is occupied for the life of each stream. Four allows three
+ * concurrent streams with one still free, which is what the pool was built
+ * for.
+ *
+ * DIRECT hands the request to httpd and returns; the response is written by
+ * httpd's own task. A worker is held only while a request body arrives, so
+ * the count has to cover concurrent uploads and nothing else. Two, because an
+ * OTA POST holds one for the whole image and something else should still be
+ * able to reach the settings page while that runs.
+ *
+ * Four in DIRECT was 32 KB of internal RAM reserved at init, held whether or
+ * not anything ever connected, for a requirement that mode does not have --
+ * the largest single claim on the scarce pool. Measured peak concurrency in
+ * DIRECT was 1. */
+#define DEFAULT_WORKERS_DIRECT    2
+#define DEFAULT_WORKERS_LOOPBACK  4
 #define DEFAULT_STACK      (8 * 1024)
 #define MAX_STREAMS        16
 /* Bytes read from the local server, and so the SWSP payload size. Each
@@ -849,13 +868,52 @@ done:
     xSemaphoreGive(g.lock);
 }
 
+/* What the worker pool actually uses, as opposed to what it reserves.
+ *
+ * It reserves four tasks of DEFAULT_STACK from internal RAM, created at init
+ * and held whether or not anything ever connects. That is the largest single
+ * claim on the scarce pool -- ahead of the 16 KB of head[] in direct_t, which
+ * is the one that had been noticed.
+ *
+ * Two numbers decide whether four by eight is right, and neither has ever
+ * been measured: the worst stack headroom any worker reached, and how many
+ * were ever busy at once.
+ *
+ * Moving these stacks to PSRAM would be the easy answer and is not available.
+ * Workers reach esp_ota_write through serve_ota, and nvs_set_* through the
+ * settings handlers; both disable the cache while flash is erased, and a task
+ * whose stack is in external RAM faults the moment it touches that stack with
+ * the cache off. That is why the video and offer tasks could be moved there
+ * and these cannot.
+ *
+ * Logged only when a number worsens, since each matters once and a line per
+ * request would bury everything else. The updates race across four workers,
+ * which costs an occasional duplicate line and never a wrong decision. */
+static volatile uint32_t s_worker_stack_min = UINT32_MAX;
+static volatile uint32_t s_workers_busy, s_workers_busy_peak;
+
 static void worker_task(void *arg)
 {
     (void) arg;
     for (;;) {
         stream_t *s = NULL;
         if (xQueueReceive(g.work_q, &s, portMAX_DELAY) == pdTRUE && s != NULL) {
+            uint32_t busy = ++s_workers_busy;
+            if (busy > s_workers_busy_peak) {
+                s_workers_busy_peak = busy;
+                ESP_LOGW(TAG, "workers busy at once: %u of %u",
+                         (unsigned) busy, (unsigned) g.cfg.workers);
+            }
+
             do_request(s);
+            s_workers_busy--;
+
+            uint32_t headroom = uxTaskGetStackHighWaterMark(NULL);
+            if (headroom < s_worker_stack_min) {
+                s_worker_stack_min = headroom;
+                ESP_LOGW(TAG, "worker stack: %u of %u bytes free at worst",
+                         (unsigned) headroom, (unsigned) g.cfg.worker_stack);
+            }
         }
     }
 }
@@ -1023,7 +1081,10 @@ esp_err_t bitbang_httpd_bridge_start(const bitbang_httpd_config_t *cfg)
     g.cfg = cfg ? *cfg : (bitbang_httpd_config_t){ 0 };
     if (g.cfg.host == NULL)    g.cfg.host = "127.0.0.1";
     if (g.cfg.port == 0)       g.cfg.port = 80;
-    if (g.cfg.workers == 0)    g.cfg.workers = DEFAULT_WORKERS;
+    if (g.cfg.workers == 0) {
+        g.cfg.workers = (g.cfg.mode == BITBANG_HTTPD_DIRECT)
+                        ? DEFAULT_WORKERS_DIRECT : DEFAULT_WORKERS_LOOPBACK;
+    }
     if (g.cfg.mode == BITBANG_HTTPD_DIRECT) {
         if (g.cfg.server == NULL) {
             ESP_LOGE(TAG, "DIRECT mode needs the httpd handle");

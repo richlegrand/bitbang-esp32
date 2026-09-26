@@ -43,7 +43,10 @@ typedef struct {
     void       *server;      /* httpd_handle_t; required for DIRECT */
     const char *host;        /* where the user's server listens; "127.0.0.1" */
     uint16_t    port;        /* and on what port; 80 */
-    uint8_t     workers;     /* concurrent bridged requests, 0 for the default */
+    /* Concurrent bridged requests. 0 takes the default, which follows the
+     * mode: a LOOPBACK worker is held for the life of a streaming response,
+     * a DIRECT one only while a request body arrives. */
+    uint8_t     workers;
     uint32_t    worker_stack;/* bytes, 0 for the default */
 } bitbang_httpd_config_t;
 
