@@ -185,6 +185,55 @@ cJSON *bitbang_settings_get(const char *key);
  */
 esp_err_t bitbang_settings_reset(const char *key);
 
+/* -- carrying settings off the device and back -- */
+
+/*
+ * Every setting's current value, as a flat JSON object. The caller owns it
+ * and frees it with cJSON_Delete.
+ *
+ *   { "framesize": "VGA", "quality": 12, "hflip": false }
+ *
+ * Values only, never the declaration: the declaration belongs to the
+ * firmware and a stale copy would fight it on restore. Each value keeps its
+ * own type, which is what makes an export exactly what import feeds back.
+ *
+ * cJSON rather than serialized text, because a caller that wants text calls
+ * cJSON_Print, while one that wants to merge two documents, drop a group or
+ * embed settings in a larger backup would have to parse the text straight
+ * back. Serializing belongs to whoever is writing a file.
+ *
+ * Only what import can use: no actions, nothing readonly, and **never a
+ * secret**. A secret's value does not leave the device, which means an
+ * export cannot fully restore one and those have to be re-entered. That is
+ * a stated limitation rather than something to paper over with a flag --
+ * an include_secrets option is how a credential ends up in a backup file.
+ */
+cJSON *bitbang_settings_export(void);
+
+/*
+ * Apply a document from export. Never fails wholesale.
+ *
+ * Atomicity is not available: a setter touches hardware, so a key that
+ * refuses partway through cannot be rolled back. Import applies what it can
+ * and reports the rest, with `applied` and `skipped` counts if you want them
+ * (either may be NULL). Skipped covers keys that are unknown here, readonly,
+ * or refused -- a range that narrowed between firmwares makes a once-valid
+ * value invalid, which is information rather than a reason to discard the
+ * document.
+ *
+ * Applied in declaration order rather than document order, so a table author
+ * controls the sequence where one setting affects what another accepts.
+ *
+ * Actions are skipped explicitly rather than by absence. An export carries
+ * none, since a verb has no value -- but a hand-edited or hostile document
+ * can name one, and an import that ran a factory reset because it appeared
+ * as a key would be indefensible.
+ *
+ * "Reset, then import" is the way to a deterministic state, since a key the
+ * document does not mention is left as it was.
+ */
+esp_err_t bitbang_settings_import(const cJSON *doc, int *applied, int *skipped);
+
 /* -- the HTTP door onto the same dispatch -- */
 
 /* Answer a request. `query` is what followed '?', or NULL. `body` is the

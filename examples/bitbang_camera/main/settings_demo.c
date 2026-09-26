@@ -112,6 +112,35 @@ static esp_err_t reset_run(char *err, size_t errlen)
     return ESP_OK;
 }
 
+/* -- action: the export/import round trip, on real hardware -- */
+
+/* Exports everything, logs it, and feeds it straight back.
+ *
+ * A no-op when both halves agree, which is exactly the point: the counts say
+ * how many keys made the trip, and the logged document is what a backup would
+ * hold -- including what is missing from it. Secrets are absent by design,
+ * and so is anything readonly, so a skipped count above zero here means a
+ * value was refused rather than that something was left out. */
+static esp_err_t roundtrip_run(char *err, size_t errlen)
+{
+    cJSON *doc = bitbang_settings_export();
+    if (doc == NULL) {
+        snprintf(err, errlen, "out of memory");
+        return ESP_FAIL;
+    }
+
+    char *text = cJSON_PrintUnformatted(doc);
+    ESP_LOGW(TAG, "export: %s", text ? text : "(could not print)");
+    cJSON_free(text);
+
+    int applied = 0, skipped = 0;
+    bitbang_settings_import(doc, &applied, &skipped);
+    cJSON_Delete(doc);
+
+    ESP_LOGW(TAG, "round trip: %d applied, %d skipped", applied, skipped);
+    return ESP_OK;
+}
+
 /* Groups are tab labels used verbatim. Device and Logging already exist from
  * the builtins, so these merge into those tabs rather than making new ones --
  * which is the other thing worth confirming on a screen.
@@ -142,6 +171,11 @@ static const bitbang_setting_t DEMO[] = {
         .key = "log_test", .type = BITBANG_SETTING_ACTION, .group = "Demo",
         .name = "Write one log line per level",
         .run = log_test_run,
+    },
+    {
+        .key = "demo_roundtrip", .type = BITBANG_SETTING_ACTION, .group = "Demo",
+        .name = "Export every setting and import it back",
+        .run = roundtrip_run,
     },
     {
         .key = "demo_reset", .type = BITBANG_SETTING_ACTION, .group = "Demo",

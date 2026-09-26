@@ -335,6 +335,92 @@ static esp_err_t apply_value(const bitbang_setting_t *s, const cJSON *v,
     }
 }
 
+cJSON *bitbang_settings_export(void)
+{
+    cJSON *o = cJSON_CreateObject();
+    if (o == NULL) {
+        return NULL;
+    }
+    for (size_t t = 0; t < s_table_count; t++) {
+        for (size_t i = 0; i < s_tables[t].count; i++) {
+            const bitbang_setting_t *s = &s_tables[t].settings[i];
+
+            /* Only what import can use. A readonly identity or a verb would
+               produce a skip on every restore, and the declaration from GET
+               already carries everything for anyone wanting to look rather
+               than to restore. */
+            if (s->type == BITBANG_SETTING_ACTION || !writable(s)) {
+                continue;
+            }
+            /* Never a secret. value_of also declines to return one, and this
+               is here anyway: "an export cannot carry a credential" is a
+               property worth stating where it is relied on, not one to
+               inherit from a helper's behavior. */
+            if (s->secret) {
+                continue;
+            }
+            cJSON *v = value_of(s);
+            if (v != NULL) {
+                cJSON_AddItemToObject(o, s->key, v);
+            }
+        }
+    }
+    return o;
+}
+
+esp_err_t bitbang_settings_import(const cJSON *doc, int *applied, int *skipped)
+{
+    if (!cJSON_IsObject(doc)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    int ok = 0;
+    char err[BITBANG_SETTINGS_ERR_MAX] = "";
+
+    /* Declaration order, not document order, so a table author controls the
+       sequence where one setting affects what another will accept. Walking
+       the declaration also means an unknown key in the document is never
+       reached, which is the skip it should be. */
+    for (size_t t = 0; t < s_table_count; t++) {
+        for (size_t i = 0; i < s_tables[t].count; i++) {
+            const bitbang_setting_t *s = &s_tables[t].settings[i];
+
+            /* Explicitly, not by absence. A round-tripped export carries no
+               actions, but a hand-edited or hostile document can name one,
+               and an import that ran factory_reset because it appeared as a
+               key would be indefensible. */
+            if (s->type == BITBANG_SETTING_ACTION) {
+                continue;
+            }
+
+            const cJSON *v = cJSON_GetObjectItem(doc, s->key);
+            if (v == NULL) {
+                continue;               /* absent: left as it is */
+            }
+
+            /* Refusals are skips, not failures. A range that narrowed
+               between firmwares makes a once-valid value invalid, which is
+               information rather than a reason to discard the rest of the
+               document -- and nothing can be rolled back once a setter has
+               touched hardware. */
+            esp_err_t rc = apply_value(s, v, err, sizeof(err));
+            if (rc == ESP_OK) {
+                ok++;
+            } else {
+                ESP_LOGW(TAG, "import %s: %s", s->key,
+                         err[0] ? err : esp_err_to_name(rc));
+            }
+        }
+    }
+
+    int members = cJSON_GetArraySize(doc);
+    if (applied != NULL) *applied = ok;
+    if (skipped != NULL) *skipped = members > ok ? members - ok : 0;
+    ESP_LOGI(TAG, "import: %d applied, %d skipped", ok,
+             members > ok ? members - ok : 0);
+    return ESP_OK;
+}
+
 /* A declared default as a value of the setting's own type.
  *
  * The same text a caller would have sent, so it goes through apply_value
