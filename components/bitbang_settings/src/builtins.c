@@ -7,6 +7,9 @@
 #include "esp_log.h"
 #include "bitbang_settings.h"
 #include "bitbang_identity.h"
+#include "esp_heap_caps.h"
+#include "esp_netif.h"
+#include <stdio.h>
 
 /* -- log level -- */
 
@@ -130,28 +133,94 @@ static esp_err_t log_level_set(const char *v, char *err, size_t errlen)
     return ESP_OK;
 }
 
-/* -- identity, which is read-only by construction -- */
+/* -- what the device is and where it is, read-only by construction -- */
 
-static const char *uid_get(void)    { return bitbang_identity_uid(); }
 static const char *server_get(void) { return CONFIG_BITBANG_SERVER; }
 
+/* The whole URL rather than the uid, because that is the thing anyone
+ * actually wants to copy. Same form the boot log prints.
+ *
+ * Named "url" and not "identity" because there will eventually be more than
+ * one -- a viewer's and an admin's -- and "the identity" would then name the
+ * wrong idea. */
+static const char *url_get(void)
+{
+    static char url[160];
+    snprintf(url, sizeof(url), "https://%s/%s#%s",
+             CONFIG_BITBANG_SERVER, bitbang_identity_uid(),
+             bitbang_identity_access_code());
+    return url;
+}
+
+/* Empty rather than "0.0.0.0" before there is one: a blank field reads as
+ * "not yet", where an address that is not an address reads as a fault. */
+static const char *ip_get(void)
+{
+    static char ip[16];
+    esp_netif_t *sta = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    esp_netif_ip_info_t info;
+    if (sta == NULL || esp_netif_get_ip_info(sta, &info) != ESP_OK ||
+        info.ip.addr == 0) {
+        return "";
+    }
+    snprintf(ip, sizeof(ip), IPSTR, IP2STR(&info.ip));
+    return ip;
+}
+
+/* Free of total, for the two pools that behave differently: internal is the
+ * scarce one and is where a connection fails, PSRAM is megabytes and mostly
+ * beside the point. Seeing them side by side is what says which is which.
+ *
+ * Two buffers alternated, because the declaration asks every getter for its
+ * value while building one document, and a single static would have the
+ * second row overwrite the first before either was read. */
+static const char *mem_str(uint32_t caps)
+{
+    static char both[2][40];
+    static int  which;
+    which = !which;
+    snprintf(both[which], sizeof(both[0]), "%u KB free of %u KB",
+             (unsigned) (heap_caps_get_free_size(caps) / 1024),
+             (unsigned) (heap_caps_get_total_size(caps) / 1024));
+    return both[which];
+}
+
+static const char *mem_internal_get(void) { return mem_str(MALLOC_CAP_INTERNAL); }
+static const char *mem_psram_get(void)    { return mem_str(MALLOC_CAP_SPIRAM); }
+
+/* One tab. Logging and Network were tabs of their own holding a single row
+ * each, which is a tab bar describing how the code is organized rather than
+ * anything a reader came for. */
 static const bitbang_setting_t BUILTINS[] = {
     {
-        .key = "uid", .type = BITBANG_SETTING_STR, .group = "Device",
-        .name = "Identity", .get_str = uid_get,
+        .key = "url", .type = BITBANG_SETTING_STR, .group = "Device",
+        .name = "URL", .get_str = url_get,
         .readonly = true,
-        .ro_reason = "derived from the device's key",
     },
     {
-        .key = "log_level", .type = BITBANG_SETTING_ENUM, .group = "Logging",
-        .choices = LOG_LEVELS,
-        .get_str = log_level_get, .set_str = log_level_set,
+        .key = "ip", .type = BITBANG_SETTING_STR, .group = "Device",
+        .name = "IP address", .get_str = ip_get,
+        .readonly = true,
     },
     {
-        .key = "server", .type = BITBANG_SETTING_STR, .group = "Network",
+        .key = "server", .type = BITBANG_SETTING_STR, .group = "Device",
         .name = "Signaling server", .get_str = server_get,
         .readonly = true,
-        .ro_reason = "set at build time",
+    },
+    {
+        .key = "mem_internal", .type = BITBANG_SETTING_STR, .group = "Device",
+        .name = "Internal RAM", .get_str = mem_internal_get,
+        .readonly = true,
+    },
+    {
+        .key = "mem_psram", .type = BITBANG_SETTING_STR, .group = "Device",
+        .name = "PSRAM", .get_str = mem_psram_get,
+        .readonly = true,
+    },
+    {
+        .key = "log_level", .type = BITBANG_SETTING_ENUM, .group = "Device",
+        .name = "Log level", .choices = LOG_LEVELS,
+        .get_str = log_level_get, .set_str = log_level_set,
     },
 };
 
