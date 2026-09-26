@@ -1,5 +1,5 @@
 /*
- * A settings table that exercises every type and rendering in the config
+ * A settings table that exercises every type and rendering in the settings
  * vocabulary, so the wire format and the renderer can be tested before the
  * features these stand for exist.
  *
@@ -11,6 +11,11 @@
  * What this covers that the builtins do not: int with a range and a slider,
  * bool, str with maxlen, and an action. Those are the four with widget
  * behavior and none of them had any coverage.
+ *
+ * It also exercises what has no widget at all. The two actions here put the
+ * tab back to its declared defaults and round-trip every setting through
+ * export and import, which are the only way to try either on hardware
+ * without writing code to do it.
  *
  * They live in their own "Demo" tab for the same reason. On screen an inert
  * console_backlog is indistinguishable from a setting that does something, and

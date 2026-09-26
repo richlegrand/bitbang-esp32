@@ -1,17 +1,24 @@
 /*
- * BitBang's own settings on a device -- log level, console, OTA -- declared by
- * the device and rendered by whatever is asking.
+ * Settings a device declares and something else renders -- BitBang's own,
+ * such as log level and identity, and the application's alongside them.
  *
  * The device sends what it has. Nothing on the other end remembers a key
  * between requests, so a firmware that adds a choice, widens a range, renames
  * a label or drops a setting entirely just sends its current declaration and
  * the renderer follows. There is no version negotiation and no migration.
  *
- * This is BitBang's settings, not the application's. A sketch's own
- * parameters -- a camera's framesize, a motor's trim -- stay on the sketch's
- * own page, because only the sketch knows they exist.
+ * An application registers its own table and gets its own tab. This used to
+ * say the opposite -- that a sketch's own parameters belonged on the sketch's
+ * own page -- which asked an application to reimplement the wire format and
+ * the JSON and gave it no renderer in return, while `group` already keeps the
+ * tabs apart and the mechanism was public the whole time. The camera example
+ * has registered its own table since the day it was written.
  *
- * See device-config.md for the wire format and the reasoning.
+ * Tab order is registration order, and nothing enforces more than that.
+ * BitBang's own go in during init, so they come first by construction rather
+ * than by anyone remembering to.
+ *
+ * See device-settings.md for the wire format and the reasoning.
  */
 #ifndef BITBANG_SETTINGS_H
 #define BITBANG_SETTINGS_H
