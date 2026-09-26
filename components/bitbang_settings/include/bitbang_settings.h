@@ -88,12 +88,6 @@ typedef struct bitbang_setting {
     esp_err_t   (*set_str)(const char *v, char *err, size_t errlen);
     esp_err_t   (*run)(char *err, size_t errlen);  /* ACTION */
 
-    /* Set by a setter that changed what other settings are, so the reply
-     * carries "reload". Naming a group re-renders only that tab; use NULL for
-     * the whole declaration, and NULL is also right whenever a setting moved
-     * between tabs or a tab appeared. */
-    const char *reload_group;
-    bool reload;
 } bitbang_setting_t;
 
 /* Register a table. The table must outlive the call -- it is kept by
@@ -184,6 +178,30 @@ cJSON *bitbang_settings_get(const char *key);
  * second mechanism: register, then call this when its NVS namespace is empty.
  */
 esp_err_t bitbang_settings_reset(const char *key);
+
+/*
+ * Say, from inside a setter, that other settings changed with this one.
+ *
+ * The reply then tells the page to re-read: a group name re-reads that tab,
+ * NULL re-reads the whole declaration, which is also what you want when a
+ * setting moved between tabs or a tab appeared.
+ *
+ * A call rather than a field on the declaration, because only the setter
+ * knows. This was `reload` and `reload_group`, which could not work as
+ * documented -- their comment said "set by a setter", but every table is
+ * static const, so they were a fixed property that fired on every write.
+ * A framesize that narrows another setting's range at one resolution and
+ * narrows nothing at another had to declare the reload unconditionally.
+ *
+ * Worth knowing what this is worth: the page already re-reads everything
+ * when the window regains focus, and a full fetch is always correct. This
+ * makes the refresh immediate for someone watching a tab while a sibling
+ * changes under them. It is an optimization on that, not the mechanism
+ * holding the page together -- which is also why two settings writes running
+ * at once may attribute one invalidation to the other. The cost is a
+ * spurious refetch or a missed one, and the focus refetch covers both.
+ */
+void bitbang_settings_invalidate(const char *group);
 
 /* -- carrying settings off the device and back -- */
 

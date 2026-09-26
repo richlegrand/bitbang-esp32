@@ -21,6 +21,23 @@ static struct {
 } s_tables[MAX_TABLES];
 static size_t s_table_count;
 
+/* What a setter asked to have re-read, belonging to the write in progress.
+ *
+ * Cleared before the setter runs and read after it, so an invalidation is
+ * attributed to the write that caused it. A single pair rather than
+ * something per-caller: two writes running at once on different workers
+ * could cross. The cost is a spurious refetch or a missed one, and the page
+ * re-reads everything on focus regardless -- see bitbang_settings_invalidate
+ * in the header. */
+static const char *s_invalidate_group;
+static bool        s_invalidate_asked;
+
+void bitbang_settings_invalidate(const char *group)
+{
+    s_invalidate_group = group;
+    s_invalidate_asked = true;
+}
+
 esp_err_t bitbang_settings_register(const bitbang_setting_t *settings,
                                   size_t count)
 {
@@ -250,8 +267,15 @@ static char *ok_value(int *status, const bitbang_setting_t *s)
         }
     }
 
-    if (s->reload_group)  cJSON_AddStringToObject(o, "reload", s->reload_group);
-    else if (s->reload)   cJSON_AddBoolToObject(o, "reload", true);
+    /* Whatever the setter asked for, if it asked. The wire is unchanged: a
+       string names a tab, true means the whole declaration. */
+    if (s_invalidate_asked) {
+        if (s_invalidate_group != NULL) {
+            cJSON_AddStringToObject(o, "reload", s_invalidate_group);
+        } else {
+            cJSON_AddBoolToObject(o, "reload", true);
+        }
+    }
     return reply(status, 200, o);
 }
 
@@ -502,6 +526,8 @@ esp_err_t bitbang_settings_set(const char *key, const cJSON *value,
     if (err != NULL && errlen > 0) {
         err[0] = '\0';
     }
+    s_invalidate_group = NULL;
+    s_invalidate_asked = false;
     if (key == NULL) {
         return ESP_ERR_INVALID_ARG;
     }

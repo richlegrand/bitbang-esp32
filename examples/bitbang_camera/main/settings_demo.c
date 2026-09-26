@@ -109,6 +109,9 @@ static esp_err_t reset_run(char *err, size_t errlen)
     for (size_t i = 0; i < sizeof MINE / sizeof MINE[0]; i++) {
         bitbang_settings_reset(MINE[i]);
     }
+    /* Three values on this tab just changed, and this is the only code that
+       knows it. Naming the group re-reads that tab alone. */
+    bitbang_settings_invalidate("Demo");
     return ESP_OK;
 }
 
@@ -182,9 +185,6 @@ static const bitbang_setting_t DEMO[] = {
         .name = "Put these back to their defaults",
         .confirm = "Reset the demo settings?",
         .run = reset_run,
-        /* Every value on this tab just changed and only this setter knows it.
-           Naming the group re-reads that tab alone. */
-        .reload_group = "Demo",
     },
 };
 
