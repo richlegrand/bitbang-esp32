@@ -34,6 +34,7 @@
 #include "esp_netif.h"
 #include "bitbang_signaling.h"
 #include "bitbang_protocol.h"
+#include "bitbang.h"
 #include "bitbang_identity.h"
 #include "bitbang_httpd.h"
 #include "bitbang_settings.h"
@@ -51,108 +52,11 @@ static const char *TAG = "bitbang_register";
 #define BB_UID      bitbang_identity_uid()
 #define BB_PUBKEY   bitbang_identity_public_b64()
 
-static EventGroupHandle_t s_wifi_events;
-#define WIFI_UP BIT0
+/* Wi-Fi, the event group and the AP-selection policy moved to
+ * components/bitbang: bitbang_init brings the network up and returns once
+ * there is an address. The scan settings in particular are why it is worth
+ * the library owning that path -- see the comment on `netif` in bitbang.h. */
 
-static void wifi_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
-{
-    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
-        esp_wifi_connect();
-    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
-        ESP_LOGW(TAG, "wifi dropped, retrying");
-        esp_wifi_connect();
-    } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
-        ip_event_got_ip_t *e = data;
-        ESP_LOGI(TAG, "got ip " IPSTR, IP2STR(&e->ip_info.ip));
-        xEventGroupSetBits(s_wifi_events, WIFI_UP);
-    }
-}
-
-static void wifi_start(void)
-{
-    s_wifi_events = xEventGroupCreate();
-    ESP_ERROR_CHECK(esp_netif_init());
-    ESP_ERROR_CHECK(esp_event_loop_create_default());
-    esp_netif_create_default_wifi_sta();
-
-    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
-    ESP_ERROR_CHECK(esp_wifi_init(&cfg));
-    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_handler, NULL));
-    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_handler, NULL));
-
-    wifi_config_t wc = { 0 };
-    strncpy((char *) wc.sta.ssid, CONFIG_BITBANG_WIFI_SSID, sizeof(wc.sta.ssid) - 1);
-    strncpy((char *) wc.sta.password, CONFIG_BITBANG_WIFI_PASSWORD, sizeof(wc.sta.password) - 1);
-
-    /* Pick the strongest access point, not the first one found.
-     *
-     * Zeroing the config leaves scan_method at WIFI_FAST_SCAN, which stops at
-     * the first AP matching the SSID -- and it scans in channel order, so on
-     * a network with more than one node the choice comes down to which
-     * channel the weakest member happens to sit on.
-     *
-     * Measured: three "ladybaby" nodes, one at 80% on channel 5 and two near
-     * 30% on channel 1. The board took a channel 1 node at -81 dBm and stayed
-     * there, delivering not one video frame -- every viewer stalled and was
-     * dropped at the 5 s threshold, repeatedly, for half an hour. It had
-     * streamed over the strong node an hour earlier, when that one was on
-     * channel 3 and the weak two were not yet up. Nothing about the board
-     * changed; only the scan order did.
-     *
-     * Mesh and extender networks are the normal case in a house, so a station
-     * that attaches to whichever node answers first will eventually attach to
-     * a bad one and stay there -- it does not roam. ALL_CHANNEL costs a
-     * slower first connect, once per boot. */
-    wc.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
-    wc.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
-
-    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wc));
-    ESP_ERROR_CHECK(esp_wifi_start());
-
-    /* Keep the radio awake.
-     *
-     * The default is WIFI_PS_MIN_MODEM: the station sleeps between DTIM
-     * beacons and the access point holds inbound traffic until it wakes. On a
-     * 100 ms beacon at DTIM 3 that is a 300 ms gap in everything arriving,
-     * including the acknowledgements the transport runs on.
-     *
-     * Measured with a stream running, as the gap between inbound packets:
-     * 289, 369 and 734 ms with the default, against 1, 119, 205 and 217 ms
-     * with it off. Delayed acknowledgements are what drives the congestion
-     * window to one MTU, which is a retransmit timeout and looks from every
-     * other angle like a bad network.
-     *
-     * Judged on that gap rather than on frame rate, deliberately. Frame rate
-     * on this link swings between 8 and 17 fps on a roughly hundred second
-     * cycle with nothing changed at all, so a short sample of it cannot tell
-     * one configuration from another -- which is how this change came to be
-     * reverted once already.
-     *
-     * Measured both ways on the same build, minutes each, with rssi flat at
-     * -44 to -47 throughout so the radio link itself was not the variable:
-     *
-     *                      power save off      default (MIN_MODEM)
-     *   cwnd spread        46963-51483 (5%)    26756-59109
-     *   standing queue     up to 88 ms         up to 148 ms
-     *   send failures      0 in 130 s          3 in 84 s
-     *   slowest window     15.8 fps            12.9 fps
-     *
-     * The queue is the mechanism: srtt sits at a 71 ms baseline and climbs to
-     * 219 under load with power saving on, which is the access point holding
-     * traffic until the station wakes rather than anything on the path. One
-     * of those failures caught a 370 ms gap between inbound packets, which is
-     * a DTIM interval.
-     *
-     * A second reason not to leave it on, found the same way: the send buffer
-     * sizes itself from srtt, so sleep-inflated round trips read as a slow
-     * path and it grows -- 49 KB to 59 KB here -- adding real queue on top of
-     * the sleep. The two mechanisms compound.
-     *
-     * The power saving is the wrong trade here regardless: a mains powered
-     * camera whose whole job is a continuous upstream. */
-    ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
-}
 
 static void on_message(const char *json, size_t len, void *user)
 {
@@ -313,12 +217,15 @@ static void heap_report(const char *tag)
 
 void app_main(void)
 {
+    /* bitbang_init initializes NVS but will not erase it -- that would take
+     * a sketch's own data with it, which is not a library's call to make.
+     * This sketch keeps nothing in NVS but its identity, so it makes that
+     * call here. */
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_ERROR_CHECK(nvs_flash_erase());
-        err = nvs_flash_init();
+        ESP_ERROR_CHECK(nvs_flash_init());
     }
-    ESP_ERROR_CHECK(err);
 
     /* The build's ELF hash, not its compile time. IDF only recompiles the
      * app descriptor when its own source changes, so the "Compile time" in
@@ -336,100 +243,64 @@ void app_main(void)
      * hang. Arms nothing unless this image arrived by OTA and is unaccepted. */
     watch_probation();
 
-    /* Before anything reads the uid. On a blank device this generates an
-     * RSA-2048 key, which is slow enough to be worth the log line it
-     * prints. */
-    ESP_ERROR_CHECK(bitbang_identity_init());
-    ESP_LOGI(TAG, "uid %s -> %s", BB_UID, BB_SERVER);
-
-    wifi_start();
-    ESP_LOGI(TAG, "waiting for wifi");
-    xEventGroupWaitBits(s_wifi_events, WIFI_UP, pdFALSE, pdTRUE, portMAX_DELAY);
-
-    static bitbang_signaling_config_t cfg;
-    cfg.server             = BB_SERVER;
-    cfg.uid                = BB_UID;
-    cfg.public_key_b64     = BB_PUBKEY;
-    cfg.protocol_version   = CONFIG_BITBANG_PROTOCOL_VERSION;
-    cfg.want_code          = true;
-    cfg.connect_timeout_ms = 10000;
-
-    app_webrtc_config_t wcfg = APP_WEBRTC_CONFIG_DEFAULT();
-    wcfg.signaling_client_if = bitbang_signaling_client_if_get();
-    wcfg.signaling_cfg       = &cfg;
-    wcfg.peer_connection_if  = kvs_peer_connection_if_get();
-    /* No video_capture and no audio_capture: data channel only. */
-
-    /* Before init: channels reach the SDP only in the pre-offer window, and a
-     * browser can connect as soon as signaling is up. */
-    ESP_ERROR_CHECK(camera_server_declare_channels());
-
-    if (app_webrtc_init(&wcfg) != WEBRTC_STATUS_SUCCESS) {
-        ESP_LOGE(TAG, "app_webrtc_init failed");
-        return;
-    }
-
-#if CONFIG_BITBANG_KVS_DEBUG_LOG
-    /* After app_webrtc_init, never before: init calls SET_LOGGER_LOG_LEVEL
-     * itself and silently discards anything set earlier. The DLOG macros
-     * dispatch through a function pointer, so this needs no SDK rebuild. */
-    app_webrtc_set_log_level(LOG_LEVEL_DEBUG);
-    ESP_LOGW(TAG, "KVS debug logging on -- noisy, and it logs from the ICE task");
+    bitbang_config_t cfg = BITBANG_CONFIG_DEFAULT();
+    cfg.on_state       = on_state;      /* to print the URL and pairing code */
+    cfg.on_message     = on_message;
+#if !CONFIG_BITBANG_HTTPD_DIRECT
+    cfg.bridge_host    = "127.0.0.1";
+    cfg.bridge_port    = 80;
 #endif
-    ESP_LOGI(TAG, "webrtc initialized, data-channel only");
-    heap_report("after init");
 
-    /* After app_webrtc_init, not before: init runs bitbang_protocol_init,
-     * which zeroes the protocol state and would drop an observer set
-     * earlier. app_webrtc owns the callbacks; we only watch. */
-    bitbang_protocol_set_observer(on_state, on_message, NULL);
+    /* nvs, identity, and the network. Returns with an address. */
+    ESP_ERROR_CHECK(bitbang_init(&cfg));
 
-    /* The local server first: the bridge dials it, so it has to be
-     * listening before a request can arrive. */
+    /* This sketch's own server and camera. After bitbang_init, because
+     * esp_http_server needs lwIP and lwIP came up in there; before
+     * bitbang_start, because the bridge injects into this handle. */
     ESP_ERROR_CHECK(camera_server_start());
 
-    /* Off unless asked for in menuconfig, and deliberately not checked: a
-     * microphone that will not start is worth a log line, not a device that
-     * refuses to be a camera. */
-    audio_stream_start();
+    /* Between init and start: a channel reaches the SDP only in the
+     * pre-offer window, and bitbang_start is where the offer is made. */
+    ESP_ERROR_CHECK(camera_server_declare_channels());
+    ESP_ERROR_CHECK(settings_demo_register());   /* settings_demo.c */
 
     /* kvs_webrtc logs two INFO lines per data-channel message. At 115200
      * that is ~15ms of blocking UART per frame -- measured as a 14.2ms
      * average gap between frames, which is most of the time a 40KB image
      * took to send. The bytes were never the bottleneck; describing them
-     * was. Raise it back with CONFIG_BITBANG_KVS_DEBUG_LOG when tracing. */
+     * was. Raise it back with CONFIG_BITBANG_KVS_DEBUG_LOG when tracing.
+     *
+     * Pinned rather than simply set: the log level setting on the settings
+     * page calls esp_log_level_set("*", ...), which overwrites every per-tag
+     * level. Registering the ceiling means choosing "info" there raises
+     * everything except this, instead of quietly restoring the frame gap. */
 #if !CONFIG_BITBANG_KVS_DEBUG_LOG
-    /* Pinned rather than simply set: the log level setting on the config page
-       calls esp_log_level_set("*", ...), which overwrites every per-tag level.
-       Registering the ceiling means choosing "info" there raises everything
-       except this, instead of quietly restoring the frame gap. */
     bitbang_settings_log_pin("kvs_webrtc", ESP_LOG_WARN);
 #endif
 
-    /* Before anything else worth reading is logged, so the backlog starts at
-       the top of the boot rather than wherever init happened to reach. */
-    ESP_ERROR_CHECK(bitbang_console_init());
-
-    /* Before the bridge starts, so a request arriving immediately after has
-       something to describe. */
-    ESP_ERROR_CHECK(bitbang_settings_register_builtins());
-    ESP_ERROR_CHECK(settings_demo_register());   /* settings_demo.c */
-
-    ESP_ERROR_CHECK(bitbang_httpd_bridge_start(&(bitbang_httpd_config_t){
+    /* Declares the streams, connects, and starts serving. The handle makes
+     * it inject straight into the server above; NULL would bridge over
+     * loopback instead. */
 #if CONFIG_BITBANG_HTTPD_DIRECT
-        .mode   = BITBANG_HTTPD_DIRECT,
-        .server = camera_server_handle,
+    ESP_ERROR_CHECK(bitbang_start(camera_server_handle));
 #else
-        .mode   = BITBANG_HTTPD_LOOPBACK,
-        .host   = "127.0.0.1",
-        .port   = 80,
+    ESP_ERROR_CHECK(bitbang_start(NULL));
 #endif
-    }));
 
-    if (app_webrtc_run() != WEBRTC_STATUS_SUCCESS) {
-        ESP_LOGE(TAG, "app_webrtc_run failed");
-        return;
-    }
+#if CONFIG_BITBANG_KVS_DEBUG_LOG
+    /* After bitbang_start, never before: app_webrtc_init calls
+     * SET_LOGGER_LOG_LEVEL itself and silently discards anything set
+     * earlier. The DLOG macros dispatch through a function pointer, so this
+     * needs no SDK rebuild. */
+    app_webrtc_set_log_level(LOG_LEVEL_DEBUG);
+    ESP_LOGW(TAG, "KVS debug logging on -- noisy, and it logs from the ICE task");
+#endif
+    heap_report("after start");
+
+    /* Off unless asked for in menuconfig, and deliberately not checked: a
+     * microphone that will not start is worth a log line, not a device that
+     * refuses to be a camera. */
+    audio_stream_start();
 
     /* PSRAM holds no static sections, so its use is invisible to the linker
      * and only a runtime probe can answer for it. Low-water marks matter
