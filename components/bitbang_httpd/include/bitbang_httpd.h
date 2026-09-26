@@ -64,24 +64,12 @@ int bitbang_httpd_on_frame(const char *peer_id, void *dc, uint32_t stream,
 /* Drop any streams belonging to a peer that has gone away. */
 void bitbang_httpd_forget_peer(const char *peer_id);
 
-/* POST a firmware image here to update the device.
+/* Updates live in bitbang_ota.h -- BITBANG_OTA_PATH and bitbang_ota_active().
  *
- * Reserved like the rest of /__bitbang/: a sketch that registered this path
- * would otherwise shadow the only way to fix that sketch remotely. */
-#define BITBANG_OTA_PATH "/__bitbang/ota"
-
-/* True while a firmware image is being written to flash.
+ * This component serves that path, the way it serves the settings and console
+ * paths, but it does not own what happens there. An application that stands
+ * down during an update was including this header to read a bool about
+ * firmware, which said nothing true about either module.
  *
- * An update arrives from outside, so nothing in the application knows one is
- * happening unless it asks. That matters because a firmware write is unusually
- * disruptive twice over: programming flash stops every task running from it
- * for the duration, and the image shares one SCTP association with whatever
- * else the device is sending, where the two starve each other.
- *
- * An application that streams should stand down while this is true. Measured
- * on the camera example, an upload competing with video ran at 33 KB/s on a
- * link doing 258 KB/s of video a moment earlier.
- *
- * A poll rather than a callback: the caller is a loop already, and a flag
- * cannot be missed the way a notification can. */
-bool bitbang_httpd_ota_active(void);
+ * The path is reserved like the rest of /__bitbang/: a sketch that registered
+ * it would otherwise shadow the only way to fix that sketch remotely. */

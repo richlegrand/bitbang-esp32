@@ -37,6 +37,7 @@
 #include "esp_heap_caps.h"
 #include "bitbang_stream.h"
 #include "bitbang_httpd.h"
+#include "bitbang_ota.h"
 #include "board_config.h"
 
 #if defined(CONFIG_BITBANG_AUDIO_STREAM) && defined(MIC_I2S_DIN_GPIO)
@@ -526,7 +527,7 @@ static void audio_send_task(void *arg)
          * programming flash stops every task running from flash. Frames are
          * dropped rather than held, since by the time the write finishes they
          * are long stale. */
-        if (bitbang_httpd_ota_active()) {
+        if (bitbang_ota_active()) {
             continue;
         }
 

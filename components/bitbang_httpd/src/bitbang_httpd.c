@@ -21,10 +21,8 @@
 #include "bitbang_verify.h"
 #include "bitbang_httpd_direct.h"
 #include "bitbang_settings.h"
+#include "bitbang_ota.h"
 #include "bitbang_console.h"
-#include "esp_ota_ops.h"
-#include "esp_app_desc.h"
-#include "esp_image_format.h"
 #include "esp_system.h"
 
 static const char *TAG = "bitbang_httpd";
@@ -387,18 +385,6 @@ static void serve_console_backlog(stream_t *s, const char *query)
              (unsigned) s->stream, (unsigned) total, (unsigned long long) head);
 }
 
-static const char *ota_state_name(esp_ota_img_states_t st)
-{
-    switch (st) {
-    case ESP_OTA_IMG_NEW:            return "new";
-    case ESP_OTA_IMG_PENDING_VERIFY: return "pending-verify";
-    case ESP_OTA_IMG_VALID:          return "valid";
-    case ESP_OTA_IMG_INVALID:        return "invalid";
-    case ESP_OTA_IMG_ABORTED:        return "aborted";
-    default:                         return "undefined";
-    }
-}
-
 /* GET /__bitbang/ota -- what is running, and where an update would go.
  *
  * Worth answering separately from the write, because "pending-verify" is
@@ -407,46 +393,11 @@ static const char *ota_state_name(esp_ota_img_states_t st)
  * destroys the thing it was measuring when the answer is no. */
 static void serve_ota_status(stream_t *s)
 {
-    const esp_partition_t *running = esp_ota_get_running_partition();
-    const esp_partition_t *target = esp_ota_get_next_update_partition(NULL);
-    const esp_app_desc_t *app = esp_app_get_description();
-
-    cJSON *o = cJSON_CreateObject();
-    if (o == NULL) {
+    char *body = bitbang_ota_status_json();
+    if (body == NULL) {
         send_error(s, 500, "bitbang: out of memory\n");
         return;
     }
-
-    if (running != NULL) {
-        esp_ota_img_states_t st;
-        cJSON_AddStringToObject(o, "running", running->label);
-        if (esp_ota_get_state_partition(running, &st) == ESP_OK) {
-            cJSON_AddStringToObject(o, "state", ota_state_name(st));
-        }
-    }
-
-    /* Absent when the table has one app slot. The page reads it as "this
-     * build cannot update itself" rather than offering a doomed upload. */
-    if (target != NULL) {
-        cJSON_AddStringToObject(o, "target", target->label);
-        cJSON_AddNumberToObject(o, "target_size", (double) target->size);
-    }
-
-    if (app != NULL) {
-        char sha[sizeof(app->app_elf_sha256) * 2 + 1];
-        for (size_t i = 0; i < sizeof(app->app_elf_sha256); i++) {
-            snprintf(sha + i * 2, 3, "%02x", app->app_elf_sha256[i]);
-        }
-        cJSON_AddStringToObject(o, "version", app->version);
-        cJSON_AddStringToObject(o, "project", app->project_name);
-        cJSON_AddStringToObject(o, "date", app->date);
-        cJSON_AddStringToObject(o, "time", app->time);
-        cJSON_AddStringToObject(o, "idf", app->idf_ver);
-        cJSON_AddStringToObject(o, "sha256", sha);
-    }
-
-    char *body = cJSON_PrintUnformatted(o);
-    cJSON_Delete(o);
 
     cJSON *h = cJSON_CreateObject();
     if (h != NULL) {
@@ -460,24 +411,14 @@ static void serve_ota_status(stream_t *s)
     cJSON_free(body);
 }
 
-/* POST /__bitbang/ota -- write a firmware image to the inactive slot.
- *
- * Streamed into flash, never assembled. collect_body caps at 512 KB and an
- * image is several times that, so buffering is not merely wasteful here, it
- * cannot work.
+/* POST /__bitbang/ota -- take a firmware image off the wire and hand it to
+ * bitbang_ota a chunk at a time.
  *
  * The new image is not trusted yet when this returns. It boots on probation
  * and the bootloader puts the old one back on the next reset unless the app
  * marks itself valid -- which the example does only once signaling registers,
  * so an image that cannot be reached undoes itself. See
  * mark_running_image_valid. */
-static volatile bool s_ota_active;
-
-bool bitbang_httpd_ota_active(void)
-{
-    return s_ota_active;
-}
-
 static void serve_ota(stream_t *s)
 {
     if (strcasecmp(s->method, "GET") == 0) {
@@ -493,98 +434,50 @@ static void serve_ota(stream_t *s)
         return;
     }
 
-    const esp_partition_t *target = esp_ota_get_next_update_partition(NULL);
-    if (target == NULL) {
-        /* A single-slot partition table. Worth saying plainly: the fix is a
-         * table with two app slots, not a retry. */
-        send_error(s, 501, "bitbang: no OTA partition; this build cannot update itself\n");
+    char detail[96] = "";
+    esp_err_t err = bitbang_ota_begin(detail, sizeof(detail));
+    if (err != ESP_OK) {
+        char msg[128];
+        snprintf(msg, sizeof(msg), "bitbang: %s\n", detail);
+        send_error(s, err == ESP_ERR_NOT_SUPPORTED ? 501 : 500, msg);
         return;
     }
 
-    esp_ota_handle_t handle = 0;
-    esp_err_t err = ESP_OK;
-    size_t written = 0;
-    bool began = false;
-    char detail[96] = "";
-
-    /* Raised before the first byte is read rather than at the first write, so
-     * anything standing down has done so by the time flash is being
-     * programmed. Cleared only if the update fails: a successful one restarts
-     * the device, and nothing should resume in the window before that. */
-    s_ota_active = true;
-
+    /* Streamed into flash a chunk at a time, never assembled: the partition
+     * and the image are both several times what collect_body would cap at.
+     * What each chunk means is bitbang_ota's business; getting them off the
+     * queue is this one's. */
     for (;;) {
         struct body_chunk chunk;
         if (xQueueReceive(s->body_q, &chunk, pdMS_TO_TICKS(30000)) != pdTRUE) {
             snprintf(detail, sizeof(detail), "timed out after %u bytes",
-                     (unsigned) written);
+                     (unsigned) bitbang_ota_written());
             err = ESP_ERR_TIMEOUT;
             break;
         }
         if (chunk.data == NULL) {
             break;                              /* end of body */
         }
-
-        /* Check the header before erasing anything. esp_ota_begin wipes the
-         * inactive slot, so beginning on a stream that turns out to be a JPEG
-         * costs the fallback image for no reason. The magic byte is the first
-         * thing in an esp_image_header_t. */
-        if (!began) {
-            if (chunk.len < 1 || chunk.data[0] != ESP_IMAGE_HEADER_MAGIC) {
-                free(chunk.data);
-                snprintf(detail, sizeof(detail), "not a firmware image");
-                err = ESP_ERR_INVALID_ARG;
-                break;
-            }
-            err = esp_ota_begin(target, OTA_WITH_SEQUENTIAL_WRITES, &handle);
-            if (err != ESP_OK) {
-                free(chunk.data);
-                snprintf(detail, sizeof(detail), "could not open %s", target->label);
-                break;
-            }
-            began = true;
-            ESP_LOGI(TAG, "ota: writing to %s", target->label);
-        }
-
-        err = esp_ota_write(handle, chunk.data, chunk.len);
+        err = bitbang_ota_feed(chunk.data, chunk.len, detail, sizeof(detail));
         free(chunk.data);
         if (err != ESP_OK) {
-            snprintf(detail, sizeof(detail), "write failed at %u bytes",
-                     (unsigned) written);
             break;
         }
-        written += chunk.len;
     }
 
-    if (err == ESP_OK && !began) {
-        snprintf(detail, sizeof(detail), "empty image");
-        err = ESP_ERR_INVALID_SIZE;
-    }
     if (err == ESP_OK) {
-        /* Validates the image it just wrote, including its checksum, so a
-         * truncated upload is refused here rather than at the next boot. */
-        err = esp_ota_end(handle);
-        began = false;
-        if (err != ESP_OK) {
-            snprintf(detail, sizeof(detail), "image is not valid (%s)",
-                     esp_err_to_name(err));
-        }
+        err = bitbang_ota_commit(detail, sizeof(detail));
+    } else {
+        bitbang_ota_cancel();
     }
-    if (began) {
-        esp_ota_abort(handle);
-    }
-    if (err == ESP_OK) {
-        err = esp_ota_set_boot_partition(target);
-        if (err != ESP_OK) {
-            snprintf(detail, sizeof(detail), "could not select %s", target->label);
-        }
-    }
+
+    size_t written = bitbang_ota_written();
 
     cJSON *o = cJSON_CreateObject();
     if (o != NULL) {
         cJSON_AddBoolToObject(o, "ok", err == ESP_OK);
         cJSON_AddNumberToObject(o, "bytes", (double) written);
-        cJSON_AddStringToObject(o, "partition", target->label);
+        cJSON_AddStringToObject(o, "partition", bitbang_ota_partition());
         if (err == ESP_OK) {
             cJSON_AddStringToObject(o, "next", "rebooting");
         } else {
@@ -606,17 +499,17 @@ static void serve_ota(stream_t *s)
     cJSON_free(body);
 
     if (err != ESP_OK) {
-        /* No restart is coming, so let whatever stood down pick back up. */
-        s_ota_active = false;
         ESP_LOGE(TAG, "ota: %s", detail[0] ? detail : esp_err_to_name(err));
         return;
     }
 
     /* Reboot after the reply, not before it. The response and its FIN have to
      * reach the browser through SCTP first, or the page is left guessing
-     * whether the update it just sent was accepted. */
+     * whether the update it just sent was accepted. That timing is why
+     * bitbang_ota_commit does not restart on its own -- only this side knows
+     * there is still something to deliver. */
     ESP_LOGW(TAG, "ota: %u bytes accepted, restarting into %s",
-             (unsigned) written, target->label);
+             (unsigned) written, bitbang_ota_partition());
     vTaskDelay(pdMS_TO_TICKS(1500));
     esp_restart();
 }
@@ -880,11 +773,13 @@ done:
  * were ever busy at once.
  *
  * Moving these stacks to PSRAM would be the easy answer and is not available.
- * Workers reach esp_ota_write through serve_ota, and nvs_set_* through the
- * settings handlers; both disable the cache while flash is erased, and a task
- * whose stack is in external RAM faults the moment it touches that stack with
- * the cache off. That is why the video and offer tasks could be moved there
- * and these cannot.
+ * Workers reach flash on the reserved paths -- bitbang_ota_feed writes an
+ * image, and a settings setter writes NVS -- and both disable the cache while
+ * they erase. A task whose stack is in external RAM faults the moment it
+ * touches that stack with the cache off. Moving the write out to bitbang_ota
+ * did not change that: the call is indirect now, but it still runs here, on
+ * this stack. That is why the video and offer tasks could go to PSRAM and
+ * these cannot.
  *
  * Logged only when a number worsens, since each matters once and a line per
  * request would bury everything else. The updates race across four workers,

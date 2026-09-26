@@ -40,6 +40,7 @@
 #include "cJSON.h"
 #include "bitbang_verify.h"
 #include "bitbang_httpd.h"
+#include "bitbang_ota.h"
 #include "bitbang_settings.h"
 #include "app_webrtc.h"
 #include "lwip/sockets.h"
@@ -573,7 +574,7 @@ static camera_fb_t *slot_take(void)
 static bool paused_for_update(void)
 {
     static bool was_updating;
-    bool updating = bitbang_httpd_ota_active();
+    bool updating = bitbang_ota_active();
 
     if (updating != was_updating) {
         was_updating = updating;
