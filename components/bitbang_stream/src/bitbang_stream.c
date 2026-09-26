@@ -148,6 +148,19 @@ esp_err_t bb_stream_register(const bb_stream_desc_t *desc, bb_stream_t **out)
 
 esp_err_t bb_stream_declare_all(void)
 {
+    /* Once. bitbang_start owns this call, and a sketch that also makes it --
+     * as every sketch did before bitbang_start existed -- would otherwise
+     * declare each channel twice, fill the SDK's channel table, and lose the
+     * last stream to "too many declared data channels" with nothing pointing
+     * at the cause. A warning rather than an error, so a sketch written
+     * against the old arrangement still comes up. */
+    static bool declared;
+    if (declared) {
+        ESP_LOGW(TAG, "already declared; bitbang_start does this now");
+        return ESP_OK;
+    }
+    declared = true;
+
     for (int i = 0; i < s_count; i++) {
         bb_stream_desc_t *d = &s_streams[i].desc;
         /* Static, because the SDK keeps the pointer rather than the value. */

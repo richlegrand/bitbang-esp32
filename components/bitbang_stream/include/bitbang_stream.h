@@ -139,8 +139,13 @@ typedef struct {
 esp_err_t bb_stream_register(const bb_stream_desc_t *desc, bb_stream_t **out);
 
 /*
- * Declare every registered stream as a data channel. Called once, by whoever
- * owns the signaling setup, in place of each component declaring its own.
+ * Declare every registered stream as a data channel.
+ *
+ * bitbang_start calls this, and a sketch should not: registration goes
+ * between bitbang_init and bitbang_start, and this is what closes that
+ * window. Calling it again logs a warning and does nothing, because a second
+ * declaration would fill the SDK's channel table and cost the last stream
+ * its slot.
  */
 esp_err_t bb_stream_declare_all(void);
 

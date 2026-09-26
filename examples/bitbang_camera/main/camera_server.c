@@ -1053,7 +1053,7 @@ static esp_err_t camera_init(void)
  * response. Video is unordered so a retransmit of a stale frame cannot hold up
  * a fresh one behind it. No lifetime: measured, it abandons nothing, and
  * backpressure is what bounds staleness here. */
-esp_err_t camera_server_declare_channels(void)
+esp_err_t camera_server_register_streams(void)
 {
     bitbang_swsp_set_control_handler(on_control, NULL);
 
@@ -1080,9 +1080,10 @@ esp_err_t camera_server_declare_channels(void)
         return err;
     }
 
-    /* Declaring a channel costs one per session whether or not anyone
-     * listens; sending is what the subscription gates. */
-    return bb_stream_declare_all();
+    /* Registration only. bitbang_start declares them, which is what closes
+     * the pre-offer window -- declaring here as well cost the audio channel
+     * its slot in the SDK's table. */
+    return ESP_OK;
 }
 
 esp_err_t camera_server_start(void)

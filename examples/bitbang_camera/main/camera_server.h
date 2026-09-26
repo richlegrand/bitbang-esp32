@@ -10,7 +10,8 @@ esp_err_t camera_server_start(void);
  * rather than going through a loopback socket. Valid after start. */
 extern httpd_handle_t camera_server_handle;
 
-/* Declare the data channels. Must run before app_webrtc_init: a channel can
- * only reach the SDP in the pre-offer window, and a browser may connect as
- * soon as signaling is up. */
-esp_err_t camera_server_declare_channels(void);
+/* Register this presentation's streams -- video here, audio through
+ * audio_stream. Between bitbang_init and bitbang_start, which is where they
+ * get declared: a channel reaches the SDP only in the pre-offer window, and a
+ * browser may connect as soon as signaling is up. */
+esp_err_t camera_server_register_streams(void);

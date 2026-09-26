@@ -261,7 +261,7 @@ void app_main(void)
 
     /* Between init and start: a channel reaches the SDP only in the
      * pre-offer window, and bitbang_start is where the offer is made. */
-    ESP_ERROR_CHECK(camera_server_declare_channels());
+    ESP_ERROR_CHECK(camera_server_register_streams());
     ESP_ERROR_CHECK(settings_demo_register());   /* settings_demo.c */
 
     /* kvs_webrtc logs two INFO lines per data-channel message. At 115200
