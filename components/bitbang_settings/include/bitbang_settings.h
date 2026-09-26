@@ -56,6 +56,22 @@ typedef struct bitbang_setting {
     const char *const *choices; /* ENUM, NULL-terminated */
     int maxlen;                 /* STR */
 
+    /* What this setting goes back to, written the way a caller would send it:
+     * "12", "true", "VGA". A string because a static table cannot hold a heap
+     * cJSON, and it is parsed per the declared type at reset, by the same
+     * dispatch everything else goes through -- so a default that does not fit
+     * its own declaration is refused like any other bad value, which is the
+     * right way to find out.
+     *
+     * NULL means there is no default, and reset skips the setting rather than
+     * inventing one. That is the honest answer for a readonly identity, or a
+     * server address whose default is a build-time constant this module has
+     * no business restating. An ACTION has no value and so no default.
+     *
+     * This is what reset means, not what the value is at boot: an owner loads
+     * from NVS in its own init, so at boot the value is usually a saved one. */
+    const char *defval;
+
     bool secret;                /* STR: never send the value back */
     bool reboot;                /* takes effect after a restart */
     bool readonly;              /* not editable; ro_reason says why */
@@ -149,6 +165,25 @@ esp_err_t bitbang_settings_set(const char *key, const cJSON *value,
  * when you know its type least.
  */
 cJSON *bitbang_settings_get(const char *key);
+
+/*
+ * Put a setting back to its declared default, or every setting with one when
+ * `key` is NULL.
+ *
+ * Generic, so a table does not hand-roll its own reset and get it subtly
+ * different from the declaration the page is rendering. The value goes
+ * through the same dispatch as any other write, so the setter runs and the
+ * hardware and any persistence follow without this knowing how either works.
+ *
+ * For one key: ESP_OK, ESP_ERR_NOT_FOUND if there is no such setting,
+ * ESP_ERR_INVALID_STATE if it declares no default, or whatever refused it.
+ * For all of them: always ESP_OK. One setting refusing is not a reason to
+ * leave the rest as they were, and the refusals are logged.
+ *
+ * An owner that wants defaults applied at first boot can have them without a
+ * second mechanism: register, then call this when its NVS namespace is empty.
+ */
+esp_err_t bitbang_settings_reset(const char *key);
 
 /* -- the HTTP door onto the same dispatch -- */
 

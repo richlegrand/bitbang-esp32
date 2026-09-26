@@ -92,6 +92,11 @@ static cJSON *describe(const bitbang_setting_t *s)
     if (s->name  != NULL)  cJSON_AddStringToObject(o, "n", s->name);
     if (s->unit  != NULL)  cJSON_AddStringToObject(o, "u", s->unit);
     if (s->render != NULL) cJSON_AddStringToObject(o, "r", s->render);
+    /* Sent as the declared text rather than a typed value: the page shows it
+     * and may offer a revert, and both want the same string the table wrote.
+     * Absent when there is no default, which is how a page knows not to
+     * offer one. */
+    if (s->defval != NULL) cJSON_AddStringToObject(o, "d", s->defval);
 
     switch (s->type) {
     case BITBANG_SETTING_BOOL:
@@ -328,6 +333,81 @@ static esp_err_t apply_value(const bitbang_setting_t *s, const cJSON *v,
         snprintf(err, errlen, "unhandled type");
         return ESP_ERR_INVALID_STATE;
     }
+}
+
+/* A declared default as a value of the setting's own type.
+ *
+ * The same text a caller would have sent, so it goes through apply_value
+ * like anything else -- which means a default outside its own declared range
+ * is refused rather than quietly applied, and the table author hears about
+ * it the first time anyone resets. */
+static cJSON *defval_of(const bitbang_setting_t *s)
+{
+    if (s->defval == NULL) {
+        return NULL;
+    }
+    switch (s->type) {
+    case BITBANG_SETTING_BOOL:
+        return cJSON_CreateBool(strcmp(s->defval, "true") == 0 ||
+                                strcmp(s->defval, "1") == 0);
+    case BITBANG_SETTING_INT:
+        return cJSON_CreateNumber((double) strtol(s->defval, NULL, 10));
+    case BITBANG_SETTING_ENUM:
+    case BITBANG_SETTING_STR:
+        return cJSON_CreateString(s->defval);
+    case BITBANG_SETTING_ACTION:
+    default:
+        return NULL;            /* a verb has no value to go back to */
+    }
+}
+
+static esp_err_t reset_one(const bitbang_setting_t *s, char *err, size_t errlen)
+{
+    cJSON *v = defval_of(s);
+    if (v == NULL) {
+        snprintf(err, errlen, "no default");
+        return ESP_ERR_INVALID_STATE;
+    }
+    esp_err_t rc = apply_value(s, v, err, errlen);
+    cJSON_Delete(v);
+    return rc;
+}
+
+esp_err_t bitbang_settings_reset(const char *key)
+{
+    char err[BITBANG_SETTINGS_ERR_MAX] = "";
+
+    if (key != NULL) {
+        const bitbang_setting_t *s = find(key);
+        if (s == NULL) {
+            return ESP_ERR_NOT_FOUND;
+        }
+        esp_err_t rc = reset_one(s, err, sizeof(err));
+        if (rc == ESP_OK) {
+            ESP_LOGI(TAG, "reset %s to %s", s->key, s->defval);
+        }
+        return rc;
+    }
+
+    /* Everything with a default. One refusing is not a reason to leave the
+     * rest as they were, so failures are logged and the sweep continues --
+     * the same stance import takes, and for the same reason: there is no
+     * rollback available once a setter has touched hardware. */
+    for (size_t t = 0; t < s_table_count; t++) {
+        for (size_t i = 0; i < s_tables[t].count; i++) {
+            const bitbang_setting_t *s = &s_tables[t].settings[i];
+            if (s->defval == NULL) {
+                continue;
+            }
+            esp_err_t rc = reset_one(s, err, sizeof(err));
+            if (rc != ESP_OK) {
+                ESP_LOGW(TAG, "reset %s: %s", s->key,
+                         err[0] ? err : esp_err_to_name(rc));
+            }
+        }
+    }
+    ESP_LOGI(TAG, "reset every setting with a default");
+    return ESP_OK;
 }
 
 esp_err_t bitbang_settings_set(const char *key, const cJSON *value,

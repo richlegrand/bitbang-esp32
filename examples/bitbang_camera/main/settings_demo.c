@@ -96,30 +96,61 @@ static esp_err_t log_test_run(char *err, size_t errlen)
     return ESP_OK;
 }
 
+/* -- action: puts the three above back, without knowing what they are -- */
+
+/* No defaults of its own. Each key declares one, so this only names which
+ * keys belong to this tab and lets the dispatch do the rest: every setter
+ * above still runs, which is what keeps a reset from diverging from an
+ * ordinary write. */
+static esp_err_t reset_run(char *err, size_t errlen)
+{
+    (void) err; (void) errlen;
+    static const char *const MINE[] = { "name", "console_backlog", "console_input" };
+    for (size_t i = 0; i < sizeof MINE / sizeof MINE[0]; i++) {
+        bitbang_settings_reset(MINE[i]);
+    }
+    return ESP_OK;
+}
+
 /* Groups are tab labels used verbatim. Device and Logging already exist from
  * the builtins, so these merge into those tabs rather than making new ones --
- * which is the other thing worth confirming on a screen. */
+ * which is the other thing worth confirming on a screen.
+ *
+ * The defaults repeat the initialisers above, which is what a real table
+ * wants: what reset goes back to and what the variable starts as are the same
+ * claim. Declared as text because a static table cannot hold a parsed value,
+ * and read back through the same dispatch as any other write -- so a default
+ * outside its own range would be refused rather than quietly applied. */
 static const bitbang_setting_t DEMO[] = {
     {
         .key = "name", .type = BITBANG_SETTING_STR, .group = "Demo",
-        .name = "Device name", .maxlen = 31,
+        .name = "Device name", .maxlen = 31, .defval = "garage-cam",
         .get_str = name_get, .set_str = name_set,
     },
     {
         .key = "console_backlog", .type = BITBANG_SETTING_INT, .group = "Demo",
         .name = "Backlog", .unit = "bytes", .render = "slider",
-        .min = 4096, .max = 262144, .step = 4096,
+        .min = 4096, .max = 262144, .step = 4096, .defval = "65536",
         .get_int = backlog_get, .set_int = backlog_set,
     },
     {
         .key = "console_input", .type = BITBANG_SETTING_BOOL, .group = "Demo",
-        .name = "Allow typing",
+        .name = "Allow typing", .defval = "false",
         .get_bool = console_input_get, .set_bool = console_input_set,
     },
     {
         .key = "log_test", .type = BITBANG_SETTING_ACTION, .group = "Demo",
         .name = "Write one log line per level",
         .run = log_test_run,
+    },
+    {
+        .key = "demo_reset", .type = BITBANG_SETTING_ACTION, .group = "Demo",
+        .name = "Put these back to their defaults",
+        .confirm = "Reset the demo settings?",
+        .run = reset_run,
+        /* Every value on this tab just changed and only this setter knows it.
+           Naming the group re-reads that tab alone. */
+        .reload_group = "Demo",
     },
 };
 
