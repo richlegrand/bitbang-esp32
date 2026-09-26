@@ -60,6 +60,12 @@ typedef struct {
 
 struct bb_stream {
     bb_stream_desc_t  desc;
+    /* Composed from the desc and stored here, because the SDK keeps the
+       pointers rather than the strings, and because a caller building a desc
+       on its stack should not have to know that. "cam" + "video" ->
+       "cam/video"; "ulaw" + 16000 -> "bitbang-stream/ulaw;rate=16000". */
+    char              name[64];
+    char              protocol[64];
     bb_sub_t          subs[BB_STREAM_MAX_SUBS];
     SemaphoreHandle_t lock;
     uint32_t          frame_id;
@@ -102,7 +108,7 @@ static bb_stream_t *by_label(const char *label)
         return NULL;
     }
     for (int i = 0; i < s_count; i++) {
-        if (strcmp(s_streams[i].desc.name, label) == 0) {
+        if (strcmp(s_streams[i].name, label) == 0) {
             return &s_streams[i];
         }
     }
@@ -113,22 +119,52 @@ static bb_stream_t *by_label(const char *label)
 
 esp_err_t bb_stream_register(const bb_stream_desc_t *desc, bb_stream_t **out)
 {
-    if (desc == NULL || desc->name == NULL || desc->chunk_payload == 0) {
+    if (desc == NULL || desc->presentation == NULL || desc->component == NULL ||
+        desc->codec == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
     if (s_count >= BB_STREAM_MAX) {
         ESP_LOGE(TAG, "too many streams; raise BB_STREAM_MAX");
         return ESP_ERR_NO_MEM;
     }
-    if (by_label(desc->name) != NULL) {
-        return ESP_ERR_INVALID_STATE;
-    }
 
     bb_stream_t *s = &s_streams[s_count];
     memset(s, 0, sizeof(*s));
     s->desc = *desc;
+
+    /* Zero means "the library's answer", which is the whole point of the
+       default macro -- a caller who filled the struct by hand still gets a
+       working chunk size and stall timeout rather than a stream that refuses
+       to register. */
+    if (s->desc.chunk_payload == 0) {
+        s->desc.chunk_payload = BB_STREAM_CHUNK_DEFAULT;
+    }
+    if (s->desc.stall_ms == 0) {
+        s->desc.stall_ms = BB_STREAM_STALL_DEFAULT;
+    }
+    if (s->desc.stall_ms == BB_STREAM_STALL_NEVER) {
+        s->desc.stall_ms = 0;           /* 0 is what the stall check reads */
+    }
+
+    if (snprintf(s->name, sizeof(s->name), "%s/%s",
+                 desc->presentation, desc->component) >= (int) sizeof(s->name)) {
+        ESP_LOGE(TAG, "'%s/%s' does not fit a channel label",
+                 desc->presentation, desc->component);
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (by_label(s->name) != NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (desc->rate != 0) {
+        snprintf(s->protocol, sizeof(s->protocol), "bitbang-stream/%s;rate=%u",
+                 desc->codec, (unsigned) desc->rate);
+    } else {
+        snprintf(s->protocol, sizeof(s->protocol), "bitbang-stream/%s",
+                 desc->codec);
+    }
+
     s->lock = xSemaphoreCreateMutex();
-    s->stage = heap_caps_malloc(BB_STREAM_HEADER + desc->chunk_payload,
+    s->stage = heap_caps_malloc(BB_STREAM_HEADER + s->desc.chunk_payload,
                                 MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (s->lock == NULL || s->stage == NULL) {
         if (s->lock) vSemaphoreDelete(s->lock);
@@ -141,9 +177,14 @@ esp_err_t bb_stream_register(const bb_stream_desc_t *desc, bb_stream_t **out)
         *out = s;
     }
     ESP_LOGI(TAG, "registered '%s' (%s), %u byte chunks, stall %u ms",
-             desc->name, desc->protocol ? desc->protocol : "no protocol",
-             (unsigned) desc->chunk_payload, (unsigned) desc->stall_ms);
+             s->name, s->protocol,
+             (unsigned) s->desc.chunk_payload, (unsigned) s->desc.stall_ms);
     return ESP_OK;
+}
+
+uint32_t bb_stream_now_ms(void)
+{
+    return (uint32_t) (esp_timer_get_time() / 1000);
 }
 
 esp_err_t bb_stream_declare_all(void)
@@ -162,15 +203,16 @@ esp_err_t bb_stream_declare_all(void)
     declared = true;
 
     for (int i = 0; i < s_count; i++) {
-        bb_stream_desc_t *d = &s_streams[i].desc;
+        bb_stream_t *s = &s_streams[i];
+        bb_stream_desc_t *d = &s->desc;
         /* Static, because the SDK keeps the pointer rather than the value. */
         static app_webrtc_data_channel_init_t init[BB_STREAM_MAX];
         init[i].ordered = d->ordered;
         init[i].max_packet_lifetime_ms = d->max_packet_lifetime_ms;
         init[i].max_retransmits = d->max_retransmits;
-        init[i].protocol = d->protocol;
-        if (app_webrtc_declare_data_channel(d->name, &init[i]) != WEBRTC_STATUS_SUCCESS) {
-            ESP_LOGE(TAG, "could not declare '%s'", d->name);
+        init[i].protocol = s->protocol;
+        if (app_webrtc_declare_data_channel(s->name, &init[i]) != WEBRTC_STATUS_SUCCESS) {
+            ESP_LOGE(TAG, "could not declare '%s'", s->name);
             return ESP_FAIL;
         }
     }
@@ -194,7 +236,7 @@ static void release_by_dc(bb_stream_t *s, void *dc)
     }
     xSemaphoreGive(s->lock);
     if (slot >= 0) {
-        ESP_LOGI(TAG, "%s: subscriber %d went away", s->desc.name, slot);
+        ESP_LOGI(TAG, "%s: subscriber %d went away", s->name, slot);
     }
 }
 
@@ -225,7 +267,7 @@ void bb_stream_on_channel_open(void *dc, const char *label, const char *peer_id)
        refused. */
     if (slot < 0 && idle >= 0) {
         ESP_LOGW(TAG, "%s: reclaiming subscriber %d, which never subscribed",
-                 s->desc.name, idle);
+                 s->name, idle);
         slot = idle;
     }
     if (slot >= 0) {
@@ -241,9 +283,9 @@ void bb_stream_on_channel_open(void *dc, const char *label, const char *peer_id)
     xSemaphoreGive(s->lock);
 
     if (slot >= 0) {
-        ESP_LOGI(TAG, "%s: subscriber %d has a channel", s->desc.name, slot);
+        ESP_LOGI(TAG, "%s: subscriber %d has a channel", s->name, slot);
     } else {
-        ESP_LOGW(TAG, "%s: no free subscriber slot", s->desc.name);
+        ESP_LOGW(TAG, "%s: no free subscriber slot", s->name);
     }
 }
 
@@ -268,7 +310,7 @@ void bb_stream_on_peer_gone(const char *peer_id)
         xSemaphoreGive(s->lock);
         if (slot >= 0) {
             ESP_LOGI(TAG, "%s: subscriber %d released, peer gone",
-                     s->desc.name, slot);
+                     s->name, slot);
         }
     }
 }
@@ -299,7 +341,7 @@ bool bb_stream_on_control(const char *peer_id, const char *name, bool on)
     xSemaphoreGive(s->lock);
 
     if (slot >= 0) {
-        ESP_LOGI(TAG, "%s: subscriber %d %s", s->desc.name, slot,
+        ESP_LOGI(TAG, "%s: subscriber %d %s", s->name, slot,
                  on ? "subscribed" : "left");
         /* Outside the lock, and only ever a flag set: this thread has the
            SDK's callback list locked, so anything slower here stalls every
@@ -313,7 +355,7 @@ bool bb_stream_on_control(const char *peer_id, const char *name, bool on)
             s->desc.want_keyframe(s->desc.user);
         }
     } else {
-        ESP_LOGW(TAG, "%s: request from a peer with no channel yet", s->desc.name);
+        ESP_LOGW(TAG, "%s: request from a peer with no channel yet", s->name);
     }
     return true;
 }
@@ -380,7 +422,7 @@ static void missed_frame(bb_stream_t *s, void *dc)
 
     if (gone[0] != '\0') {
         ESP_LOGW(TAG, "%s: subscriber %s delivered nothing for %d ms; dropping it",
-                 s->desc.name, gone, (int) (stalled / 1000));
+                 s->name, gone, (int) (stalled / 1000));
         /* Releases this peer's slot on every other stream too, and then the
            session. One call, where the camera used to make three. */
         bb_stream_on_peer_gone(gone);
@@ -465,7 +507,7 @@ static int fan_out(bb_stream_t *s, bb_sub_t *sending, int n,
             } else {
                 if (s->failures++ == 0) {
                     ESP_LOGE(TAG, "%s: send failed: 0x%08x (silencing until it recovers)",
-                             s->desc.name, (unsigned) st);
+                             s->name, (unsigned) st);
                 }
                 missed_frame(s, sending[v].dc);
             }
@@ -551,7 +593,7 @@ int bb_stream_set_preamble(bb_stream_t *s, const void *bytes, size_t len)
         if (len > s->desc.chunk_payload * 4) {
             /* Parameter sets are tens of bytes. Anything this large is a
                caller error, and it would be replayed to every arrival. */
-            ESP_LOGE(TAG, "%s: %u byte preamble refused", s->desc.name,
+            ESP_LOGE(TAG, "%s: %u byte preamble refused", s->name,
                      (unsigned) len);
             return -1;
         }
@@ -576,7 +618,7 @@ int bb_stream_set_preamble(bb_stream_t *s, const void *bytes, size_t len)
     xSemaphoreGive(s->lock);
 
     free(old);
-    ESP_LOGI(TAG, "%s: preamble %u bytes", s->desc.name, (unsigned) len);
+    ESP_LOGI(TAG, "%s: preamble %u bytes", s->name, (unsigned) len);
     return 0;
 }
 

@@ -569,15 +569,13 @@ esp_err_t audio_stream_register_stream(void)
      * list. Without it a page that stops reading holds its audio slot until
      * something else happens to notice, which is the leak that needed a
      * cross-component call to patch. */
-    bb_stream_desc_t d = {
-        .name                   = CAMERA_AUDIO_CHANNEL,
-        .protocol               = CAMERA_AUDIO_PROTOCOL,
-        .chunk_payload          = FRAME_SAMPLES,
-        .stall_ms               = 5000,
-        .ordered                = false,
-        .max_packet_lifetime_ms = 0,
-        .max_retransmits        = 0,
-    };
+    /* Same presentation as video, which is what puts the two in step: the
+       browser keeps one playback clock per presentation. */
+    bb_stream_desc_t d = BB_STREAM_DESC_DEFAULT();
+    d.presentation = "cam";
+    d.component    = "audio";
+    d.codec        = "ulaw";
+    d.rate         = SAMPLE_RATE;
     return bb_stream_register(&d, &s_stream);
 }
 

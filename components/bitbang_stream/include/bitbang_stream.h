@@ -65,31 +65,75 @@ extern "C" {
 
 typedef struct bb_stream bb_stream_t;
 
-typedef struct {
-    /* The data channel label, which is also what a browser subscribes to --
-       "cam/video". Must outlive the stream; a string literal is expected. */
-    const char *name;
-    /* Sub-protocol, reaching the peer in the DCEP OPEN so the far side can
-       pick a renderer before the first frame -- "bitbang-stream/mjpeg". */
-    const char *protocol;
+/* Largest payload in one chunk, before the 16-byte header.
+ *
+ * Three SCTP fragments. usrsctp fragments at 1172 bytes, and three is
+ * measured: one is more messages for the same bytes, and more inflates srtt
+ * to 114-120 ms with the worst single wait going 64 -> 143 ms, because
+ * inflated srtt grows cwnd, each SACK then acknowledges more and costs more
+ * to process. See the contention section of esp32-video-transport.md.
+ *
+ * A number no application author should have to know, which is why it is the
+ * default rather than a required field. */
+#define BB_STREAM_CHUNK_DEFAULT (3 * 1172 - 16)
 
-    /* Largest payload in one chunk, before the header is added. Sized so that
-       header plus payload still fits one SCTP fragment where that matters. A
-       frame smaller than this goes as a single chunk. */
+typedef struct {
+    /* What a page element binds to, and which stream within it:
+       "cam" + "video" become the channel label "cam/video".
+     *
+     * Split rather than one string because the presentation is the half that
+     * has a counterpart outside the C code -- it is what an element spells in
+     * data-bitbang-stream. It is also the sync domain: streams sharing a
+     * presentation share one playback clock in the browser, and streams in
+     * different presentations can never be in step. So a second camera is
+     * "rear", not "cam2" -- an index is the one thing this should not be.
+     *
+     * Composed and stored here, so these need not outlive the call. */
+    const char *presentation;
+    const char *component;
+
+    /* Which renderer the far side loads -- "mjpeg", "ulaw". Sent in the DCEP
+       OPEN as "bitbang-stream/<codec>", so a browser can pick a decoder
+       before the first frame arrives. Just the codec: the prefix is this
+       module's business and restating it is a typo waiting to happen. */
+    const char *codec;
+
+    /* Sample rate, for a codec that has one. Appended as ";rate=16000".
+     *
+     * Not cosmetic. The browser parses "bitbang-stream/<codec>[;rate=N]" and
+     * falls back to 16000 when it is absent, so device and browser agreed by
+     * coincidence for as long as nothing sent it -- an 8 kHz device would
+     * have played at double speed with every layer reporting success. Zero
+     * for a codec with no rate, such as MJPEG. */
+    uint32_t rate;
+
+    /* Largest payload in one chunk, before the header is added. Zero takes
+       BB_STREAM_CHUNK_DEFAULT, which is what you want unless you have
+       measured otherwise. A frame smaller than this goes as a single chunk. */
     uint16_t chunk_payload;
 
     /* How long a subscriber may take nothing before its slot is reclaimed and
-       its session closed. Zero disables it.
+       its session closed. Zero takes BB_STREAM_STALL_DEFAULT; pass
+       BB_STREAM_STALL_NEVER to turn it off.
      *
      * This is the field audio did not have. It is not optional for anything
      * that fans out to a fixed number of slots: without it one page that
      * stops reading holds a slot until something else happens to notice. */
     uint32_t stall_ms;
 
-    /* Delivery policy for the channel. The defaults -- unordered, no lifetime,
-       no retransmit limit -- are what live media wants: a late frame is worth
-       less than the one behind it, and holding the transport for a
-       retransmission costs every frame after it. */
+    /* Delivery policy for the channel, and the library's opinion rather than
+       the caller's: unordered, no lifetime, no retransmit limit is what live
+       media wants, because a late frame is worth less than the one behind it
+       and holding the transport for a retransmission costs every frame after
+       it. Both registrations in the tree set exactly these, which is why they
+       are defaults now.
+     *
+     * Ordered is the one worth setting deliberately, for a channel carrying
+     * something that is not media. The two reliability limits are inert on
+     * every path measured -- see the partial reliability section of
+     * esp32-video-transport.md -- and are populated because the request
+     * reaching the transport intact is worth more than the field being
+     * ignored below. */
     bool     ordered;
     uint16_t max_packet_lifetime_ms;
     uint16_t max_retransmits;
@@ -110,6 +154,42 @@ typedef struct {
     void (*want_keyframe)(void *user);
     void  *user;
 } bb_stream_desc_t;
+
+/* How long a subscriber may deliver nothing before its slot is freed.
+ *
+ * This was once a count of consecutive failed frames, which is the wrong
+ * unit: at a 250 ms send timeout three of them is 750 ms, and a relayed
+ * connection whose congestion window is still opening needs longer than that
+ * to place its first frame. A phone was dropped 1.39 seconds after its
+ * channel opened, having never received anything, with its browser waiting
+ * for frames that would never come.
+ *
+ * The clock starts when the channel opens, so a subscriber is judged on
+ * whether it has ever delivered rather than on how it started. Long enough
+ * for a slow start on a relay, short enough that one which has genuinely
+ * stopped reading cannot pace the others for long -- and the slot count is
+ * small, so a wedged subscriber is expensive. */
+#define BB_STREAM_STALL_DEFAULT 5000
+#define BB_STREAM_STALL_NEVER   UINT32_MAX
+
+/* A desc with the delivery policy filled in, so a registration says only
+ * what is true of that stream:
+ *
+ *     bb_stream_desc_t v = BB_STREAM_DESC_DEFAULT();
+ *     v.presentation = "cam";
+ *     v.component    = "video";
+ *     v.codec        = "mjpeg";
+ *     bb_stream_register(&v, &s_video);
+ *
+ * Four fields of information where there were seven, five of which were
+ * identical in both registrations in this tree. */
+#define BB_STREAM_DESC_DEFAULT() (bb_stream_desc_t){        \
+    .chunk_payload          = BB_STREAM_CHUNK_DEFAULT,      \
+    .stall_ms               = BB_STREAM_STALL_DEFAULT,      \
+    .ordered                = false,                        \
+    .max_packet_lifetime_ms = 0,                            \
+    .max_retransmits        = 0,                            \
+}
 
 typedef struct {
     uint32_t frames_sent;      /* frames that reached at least one subscriber */
@@ -137,6 +217,25 @@ typedef struct {
  * has to reach the SDP.
  */
 esp_err_t bb_stream_register(const bb_stream_desc_t *desc, bb_stream_t **out);
+
+/*
+ * The timebase pts_ms is on.
+ *
+ * Every stream in a presentation must stamp from one monotonic clock, because
+ * the browser puts them in step by comparing their timestamps: audio
+ * publishes its playback position and video paints against it. Two streams
+ * stamped from different clocks drift, with every layer reporting healthy.
+ *
+ * That held by coincidence before this existed -- audio called
+ * esp_timer_get_time and video took the camera driver's fb->timestamp, which
+ * agree because the driver stamps from the same timer. Nothing said they had
+ * to. A capture path stamping from gettimeofday, or from a hardware encoder's
+ * own counter, would have been wrong in a way nothing would have caught.
+ *
+ * A frame buffer that already carries a timestamp on this timebase can be
+ * used directly; fb->timestamp is one.
+ */
+uint32_t bb_stream_now_ms(void);
 
 /*
  * Declare every registered stream as a data channel.

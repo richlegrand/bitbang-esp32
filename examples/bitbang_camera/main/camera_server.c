@@ -60,17 +60,9 @@ static const char *TAG = "camera_server";
  * two copies of every byte -- and leaves one frame per SCTP message, so the
  * message boundary is the frame boundary. It also renders on iOS, where
  * multipart/x-mixed-replace does not. */
-/* <presentation>/<component>. The presentation is what a page binds to, so one
- * element bound to "cam" would receive cam/video and cam/audio together; the
- * component says which track it is. A video-only device simply has no
- * cam/audio. */
-#define CAMERA_VIDEO_CHANNEL "cam/video"
-
-/* What the channel carries, reaching the browser as RTCDataChannel.protocol.
- * The receiver has to choose a decoder before the first frame arrives, and
- * neither sniffing the payload nor reading the label can tell it -- the label
- * names the stream, not its type. */
-#define CAMERA_VIDEO_PROTOCOL "bitbang-stream/mjpeg"
+/* The channel label and its protocol are composed by bitbang_stream from the
+ * presentation, component, codec and rate in the desc. See bitbang_stream.h --
+ * the presentation in particular is the sync domain, not just a name. */
 
 /* Frames go out in chunks rather than one message each.
  *
@@ -101,65 +93,10 @@ static const char *TAG = "camera_server";
  * share a timebase with video to be synchronized, and H.264 cannot be decoded
  * without knowing which frames are independent -- adding either later means a
  * version negotiation across firmware, Python and the browser. See
- * av-streaming-api.md. */
-#define VIDEO_CHUNK_HEADER  16
-#define VIDEO_FLAG_KEYFRAME 0x0001
-
-/* The message size has to be a multiple of the SCTP fragment point or the
- * tail of every message costs a whole packet for almost nothing.
+ * av-streaming-api.md.
  *
- * usrsctp fragments at smallest_mtu minus the SCTP common header (12) and the
- * DATA chunk header (16). SCTP_MTU is 1200 in the fork -- it was 1360 when this
- * was written and was lowered for relay safety -- and I-DATA is not negotiated,
- * since usrsctp sets idata_supported = 0 at endpoint creation and nothing here
- * turns it on. So the payload per packet is 1172.
- *
- * At 4096 that is three full fragments and a fourth carrying 100 bytes, and a
- * 17 KB frame went out as 17 packets holding 1024 payload bytes each against a
- * possible 1332. Measured: 250 KB/s at 250 packets per second, where whole
- * frames on the same link ran 1171 bytes per packet at the same packet rate.
- * The packet rate is what stays fixed, so bytes per packet is throughput.
- *
- * At 3996 all three fragments are full and the same frame is 13 packets. The
- * size class is unchanged, so the cellular case keeps the property that made
- * chunking work there in the first place. */
-/* Three, and eight was measured and rejected.
- *
- * Every message is one usrsctp_sendv, and usrsctp calls conn_output -- DTLS
- * encryption plus the socket write -- with the association lock held. Eight
- * fragments per message cuts the call count from 9.1 per frame to 3.4, which
- * does raise throughput: 254 to 289 KB/s.
- *
- * It buys that with latency, because the lock contention does not go away, it
- * changes sides. Holding the lock through eight encryptions is about 16 ms per
- * acquisition, so the sender stops blocking the receiver and starts being
- * blocked by it -- receive-side waits fell 456 to 88 ms/s while send-side waits
- * rose 57 to 642, a net 42% more contention. srtt went from 20-45 ms to
- * 114-120 ms, the worst single wait from 64 ms to 143 ms, and messages began
- * being abandoned. Inflated srtt grows cwnd, each SACK then acknowledges more
- * and costs more to process, and inbound per-packet cost nearly doubled.
- *
- * For live video that is the wrong trade. Three stays. See the contention
- * section of esp32-video-transport.md. */
-#define SCTP_FRAG_POINT     1172
-#define VIDEO_CHUNK_BYTES   (3 * SCTP_FRAG_POINT)   /* 3516 */
-
-#define VIDEO_CHUNK_PAYLOAD (VIDEO_CHUNK_BYTES - VIDEO_CHUNK_HEADER)
-
-/* How long a viewer may deliver nothing before its slot is freed.
- *
- * This was a count of consecutive failed frames, which is the wrong unit: at
- * a 250 ms send timeout, three of them is 750 ms, and a relayed connection
- * whose congestion window is still opening needs longer than that to place
- * its first frame. A phone was dropped 1.39 seconds after its channel opened,
- * having never received anything, and its browser sat waiting for frames that
- * would never come.
- *
- * The clock starts when the channel opens, so a viewer is judged on whether
- * it has ever delivered rather than on how it started. Long enough for a slow
- * start on a relay, short enough that a viewer which has genuinely stopped
- * reading cannot pace the others for long. */
-#define VIEWER_STALL_MS 5000
+ * Written by bitbang_stream, not here. Its BB_STREAM_CHUNK_DEFAULT also
+ * carries the fragment-point reasoning that used to sit below this. */
 
 /* The slot table, the peer matching and the reclaim rules moved to
  * bitbang_stream, which is also where audio's second copy of them went. */
@@ -1059,15 +996,10 @@ esp_err_t camera_server_register_streams(void)
 
     app_webrtc_declare_data_channel(BITBANG_SWSP_CHANNEL, NULL);
 
-    bb_stream_desc_t video = {
-        .name                   = CAMERA_VIDEO_CHANNEL,
-        .protocol               = CAMERA_VIDEO_PROTOCOL,
-        .chunk_payload          = VIDEO_CHUNK_PAYLOAD,
-        .stall_ms               = VIEWER_STALL_MS,
-        .ordered                = false,
-        .max_packet_lifetime_ms = 0,
-        .max_retransmits        = 0,
-    };
+    bb_stream_desc_t video = BB_STREAM_DESC_DEFAULT();
+    video.presentation = "cam";
+    video.component    = "video";
+    video.codec        = "mjpeg";   /* no rate: frames carry their own tables */
     if (bb_stream_register(&video, &s_video) != ESP_OK) {
         return ESP_FAIL;
     }
