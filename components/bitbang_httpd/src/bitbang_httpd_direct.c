@@ -88,7 +88,17 @@ typedef struct {
     size_t    req_len, req_off;
 
     rstate_t  state;
-    char      head[HEAD_MAX];
+    /* The response head while it is being taken apart, and nothing after.
+     *
+     * This was char[HEAD_MAX] inline, which put MAX_DIRECT * HEAD_MAX = 16 KB
+     * of internal RAM in .bss permanently -- a per-stream resource paid for
+     * as a quiescent cost, for headers that exist only between the first byte
+     * of a response and its blank line. Its neighbours req and out were
+     * already PSRAM pointers; this was the odd one out.
+     *
+     * Freed at the blank line rather than at release, since the body transfer
+     * that follows has no use for it. */
+    char     *head;
     size_t    head_len;
     bool      chunked;
     long      body_left;    /* identity: from Content-Length, -1 unknown */
@@ -132,8 +142,18 @@ static direct_t *by_fd(int fd)
 
 static void direct_free(direct_t *d)
 {
+    /* Every buffer, not only req. This is also the disconnect path, reached
+     * with a response in flight -- out can be holding OUT_MAX and head
+     * HEAD_MAX. The memset below zeroes the pointers, so whatever is not
+     * freed here is lost rather than merely left behind. */
     if (d->req) {
         heap_caps_free(d->req);
+    }
+    if (d->out) {
+        heap_caps_free(d->out);
+    }
+    if (d->head) {
+        heap_caps_free(d->head);
     }
     memset(d, 0, sizeof(*d));
     d->fd = -1;
@@ -305,6 +325,12 @@ static void finish(direct_t *d)
         heap_caps_free(d->out);
         d->out = NULL;
     }
+    /* Normally already gone at the blank line; still held if the response
+     * ended before one arrived. */
+    if (d->head) {
+        heap_caps_free(d->head);
+        d->head = NULL;
+    }
     d->in_use = false;
 }
 
@@ -314,7 +340,34 @@ static void feed(direct_t *d, const char *buf, size_t len)
     while (off < len && d->state != R_DONE) {
         switch (d->state) {
         case R_HEAD: {
+            if (d->head == NULL) {
+                d->head = heap_caps_malloc(HEAD_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+                if (d->head == NULL) {
+                    d->head = malloc(HEAD_MAX);
+                }
+                if (d->head == NULL) {
+                    /* out_write can degrade by forwarding as-is. This cannot:
+                       a head that was never assembled cannot become a SWSP
+                       SYN, and a malformed SYN is worse than none. So the
+                       stream ends with no response rather than a wrong one,
+                       and the FIN that follows tells the browser the request
+                       failed. */
+                    ESP_LOGE(TAG, "stream %u: no memory for the response head",
+                             (unsigned) d->stream);
+                    d->state = R_DONE;
+                    return;
+                }
+            }
             size_t room = HEAD_MAX - 1 - d->head_len;
+            if (room == 0) {
+                /* Full with no blank line in it. Without this the next line
+                   takes n as zero, off never advances, and the loop spins
+                   forever on a worker task. */
+                ESP_LOGE(TAG, "stream %u: response head longer than %d bytes",
+                         (unsigned) d->stream, HEAD_MAX - 1);
+                d->state = R_DONE;
+                return;
+            }
             size_t n = MIN(room, len - off);
             memcpy(d->head + d->head_len, buf + off, n);
             d->head_len += n;
@@ -330,6 +383,10 @@ static void feed(direct_t *d, const char *buf, size_t len)
             emit_head(d);
             off += consumed_here;
             d->head_len = 0;
+            /* The body transfer that follows never reads this, and holding
+               2 KB per stream across it is what the inline array cost. */
+            heap_caps_free(d->head);
+            d->head = NULL;
             break;
         }
         case R_BODY: {
