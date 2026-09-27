@@ -11,10 +11,9 @@
  * brings up nvs, identity and the network; a one-page server starts; the table
  * registers; bitbang_start connects and serves.
  *
- * The one-page server is not decoration -- see landing_server.c. The reserved
- * /__bitbang/ paths are answered by the bridge, and the bridge needs a server
- * handle to run in DIRECT mode. Without one the settings page 404s or four
- * loopback workers get spawned to reach nothing.
+ * The one page is for the Settings link on it and to put the sketch on the
+ * DIRECT path -- see landing_server.c. A device with no server at all sets
+ * cfg.bridge = false instead, and its settings page still answers.
  */
 #include <stdio.h>
 #include "esp_log.h"
@@ -87,9 +86,9 @@ void app_main(void)
     bitbang_config_t cfg = BITBANG_CONFIG_DEFAULT();
     cfg.on_state = on_state;      /* to print the URL and pairing code */
 
-    /* cfg.bridge stays at its default. It reads like it only concerns proxying
-     * the sketch's own pages, but the bridge is also what answers the reserved
-     * /__bitbang/ paths, so turning it off takes the settings page with it. */
+    /* cfg.bridge stays at its default, because there is a server below to
+     * bridge to. Clearing it is what a sketch with no server does, and the
+     * settings and console pages answer either way. */
 
     ESP_ERROR_CHECK(bitbang_init(&cfg));
 

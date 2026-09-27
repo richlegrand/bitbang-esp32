@@ -65,7 +65,18 @@ typedef struct {
     bool settings;       /* default true: the page. The registry is always
                           * live, so bitbang_settings_set works either way. */
 
-    /* Bridge browser requests to a local HTTP server. See bitbang_start. */
+    /* Where a browser request for one of the sketch's own paths goes. See
+     * bitbang_start.
+     *
+     * False means nowhere: such a request gets a 404, which is the right answer
+     * for a device whose whole interface is the settings or console page.
+     *
+     * It does not turn off settings, console or updates. Those live under
+     * /__bitbang/ and are answered before any bridging is considered, so they
+     * work either way -- use the `console` and `settings` flags above for them.
+     * This read as "start the HTTP machinery" and was implemented that way, so
+     * clearing it took the settings page with it and the 404 came back naming
+     * the settings path. */
     bool        bridge;      /* default true */
     const char *bridge_host; /* loopback only; default "127.0.0.1" */
     uint16_t    bridge_port; /* loopback only; default 80 */
@@ -131,6 +142,12 @@ esp_err_t bitbang_init(const bitbang_config_t *cfg);
  * between. Pass NULL to bridge over loopback to bridge_host:bridge_port
  * instead, which is what a server that is not esp_http_server needs, or one
  * whose handlers reach for httpd_req_to_sockfd().
+ *
+ * A device with no server of its own sets cfg.bridge = false and passes NULL.
+ * The reserved paths still answer, so the settings and console pages work; a
+ * request for anything else gets a 404 instead of four worker tasks spawned to
+ * carry it to a loopback port where nothing is listening. Passing a handle with
+ * bridge = false is a contradiction: the false wins and a warning says so.
  *
  * It is an argument rather than a config field because it is genuinely late:
  * an esp_http_server needs lwIP, lwIP comes up inside bitbang_init on the

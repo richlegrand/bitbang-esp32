@@ -55,9 +55,14 @@ static const char *TAG = "bitbang_httpd";
  * Four in DIRECT was 32 KB of internal RAM reserved at init, held whether or
  * not anything ever connected, for a requirement that mode does not have --
  * the largest single claim on the scarce pool. Measured peak concurrency in
- * DIRECT was 1. */
+ * DIRECT was 1.
+ *
+ * RESERVED_ONLY runs the reserved handlers on the worker and nothing else, so
+ * it wants what DIRECT wants and for the same reason: an OTA POST holds one for
+ * the whole image, and the settings page should still answer while it does. */
 #define DEFAULT_WORKERS_DIRECT    2
 #define DEFAULT_WORKERS_LOOPBACK  4
+#define DEFAULT_WORKERS_RESERVED  2
 #define DEFAULT_STACK      (8 * 1024)
 #define MAX_STREAMS        16
 /* Bytes read from the local server, and so the SWSP payload size. Each
@@ -601,6 +606,16 @@ static void do_request(stream_t *s)
         return;
     }
 
+    /* Nothing behind us, so this is as far as the request goes. A 404 rather
+     * than a 502: there is no server that failed, there is no server. */
+    if (g.cfg.mode == BITBANG_HTTPD_RESERVED_ONLY) {
+        send_error(s, 404, "bitbang: this device serves no pages of its own\n");
+        xSemaphoreTake(g.lock, portMAX_DELAY);
+        stream_free(s);
+        xSemaphoreGive(g.lock);
+        return;
+    }
+
     /* DIRECT hands the request to httpd with no socket in between. The body
      * is always collected first there, since the request has to be complete
      * before the session is injected. */
@@ -977,8 +992,11 @@ esp_err_t bitbang_httpd_bridge_start(const bitbang_httpd_config_t *cfg)
     if (g.cfg.host == NULL)    g.cfg.host = "127.0.0.1";
     if (g.cfg.port == 0)       g.cfg.port = 80;
     if (g.cfg.workers == 0) {
-        g.cfg.workers = (g.cfg.mode == BITBANG_HTTPD_DIRECT)
-                        ? DEFAULT_WORKERS_DIRECT : DEFAULT_WORKERS_LOOPBACK;
+        switch (g.cfg.mode) {
+        case BITBANG_HTTPD_DIRECT:        g.cfg.workers = DEFAULT_WORKERS_DIRECT;   break;
+        case BITBANG_HTTPD_RESERVED_ONLY: g.cfg.workers = DEFAULT_WORKERS_RESERVED; break;
+        default:                          g.cfg.workers = DEFAULT_WORKERS_LOOPBACK; break;
+        }
     }
     if (g.cfg.mode == BITBANG_HTTPD_DIRECT) {
         if (g.cfg.server == NULL) {
@@ -1008,12 +1026,23 @@ esp_err_t bitbang_httpd_bridge_start(const bitbang_httpd_config_t *cfg)
     }
     g.started = true;
     bitbang_swsp_set_stream_handler(bitbang_httpd_on_frame);
-    if (g.cfg.mode == BITBANG_HTTPD_DIRECT) {
+    switch (g.cfg.mode) {
+    case BITBANG_HTTPD_DIRECT:
         ESP_LOGI(TAG, "bridging by direct injection, %u workers",
                  (unsigned) g.cfg.workers);
-    } else {
+        break;
+    case BITBANG_HTTPD_RESERVED_ONLY:
+        /* Named, because the alternative here said "bridging to
+         * http://127.0.0.1:80" for a mode that bridges nowhere, and a log line
+         * that describes a connection nobody is making is a long way to send
+         * someone. */
+        ESP_LOGI(TAG, "serving /__bitbang only, %u workers",
+                 (unsigned) g.cfg.workers);
+        break;
+    default:
         ESP_LOGI(TAG, "bridging to http://%s:%u with %u workers",
                  g.cfg.host, (unsigned) g.cfg.port, (unsigned) g.cfg.workers);
+        break;
     }
     return ESP_OK;
 }

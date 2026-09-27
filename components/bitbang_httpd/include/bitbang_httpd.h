@@ -32,10 +32,21 @@
  * LOOPBACK connects to host:port over TCP. Slower, but the descriptor the
  * app sees is a real socket, so code that calls send() or recv() on
  * httpd_req_to_sockfd() still works. Use it for an app that needs that;
- * the symptom otherwise is ENOTSOCK on its first write. */
+ * the symptom otherwise is ENOTSOCK on its first write.
+ *
+ * RESERVED_ONLY has nothing behind it. The /__bitbang/ paths are served as in
+ * any other mode, and everything else gets a 404 rather than being carried
+ * somewhere there is no server listening. For a device whose whole interface
+ * is the settings or console page.
+ *
+ * That last one exists because the alternative was not starting this component
+ * at all, and this component is what answers the reserved paths -- so a device
+ * with no pages of its own lost its settings page as the price of not bridging
+ * to a server it did not have. */
 typedef enum {
     BITBANG_HTTPD_DIRECT = 0,
     BITBANG_HTTPD_LOOPBACK,
+    BITBANG_HTTPD_RESERVED_ONLY,
 } bitbang_httpd_mode_t;
 
 typedef struct {

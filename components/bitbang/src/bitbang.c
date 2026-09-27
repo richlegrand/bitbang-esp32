@@ -220,20 +220,35 @@ esp_err_t bitbang_start(void *local_server)
         }
     }
 
-    if (s_cfg.bridge) {
-        bitbang_httpd_config_t hc = { 0 };
+    /* Started unconditionally, because bitbang_httpd is what answers
+     * /__bitbang/ -- settings, console, updates -- and not only what carries a
+     * request to the sketch's own server. This was inside `if (s_cfg.bridge)`,
+     * so a device with no pages of its own gave up its settings page as the
+     * price of not bridging to a server it did not have. The 404 named the
+     * settings path, which points at the settings module rather than at here.
+     *
+     * So `bridge` decides where a non-reserved request goes, and the answer is
+     * allowed to be nowhere. */
+    bitbang_httpd_config_t hc = { 0 };
+    if (!s_cfg.bridge) {
+        hc.mode = BITBANG_HTTPD_RESERVED_ONLY;
+        /* A handle passed alongside bridge = false is a contradiction, and
+         * quietly honoring either half leaves someone guessing which won. The
+         * explicit false decides it; the handle is what gets mentioned. */
         if (local_server != NULL) {
-            hc.mode   = BITBANG_HTTPD_DIRECT;
-            hc.server = local_server;
-        } else {
-            hc.mode = BITBANG_HTTPD_LOOPBACK;
-            hc.host = s_cfg.bridge_host;
-            hc.port = s_cfg.bridge_port;
+            ESP_LOGW(TAG, "bridge is off; the server handle will not be used");
         }
-        err = bitbang_httpd_bridge_start(&hc);
-        if (err != ESP_OK) {
-            return err;
-        }
+    } else if (local_server != NULL) {
+        hc.mode   = BITBANG_HTTPD_DIRECT;
+        hc.server = local_server;
+    } else {
+        hc.mode = BITBANG_HTTPD_LOOPBACK;
+        hc.host = s_cfg.bridge_host;
+        hc.port = s_cfg.bridge_port;
+    }
+    err = bitbang_httpd_bridge_start(&hc);
+    if (err != ESP_OK) {
+        return err;
     }
 
     if (app_webrtc_run() != WEBRTC_STATUS_SUCCESS) {

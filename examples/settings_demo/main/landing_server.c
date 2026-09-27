@@ -1,23 +1,25 @@
 /*
  * One page, so this device has something at its own URL.
  *
- * Not decoration. BitBang's reserved paths -- /__bitbang/settings and the rest
- * -- are answered by bitbang_httpd, which only runs when the bridge is
- * started, and the bridge picks its mode from whether a server handle was
- * passed to bitbang_start. Passing NULL means LOOPBACK, which spawns four
- * worker tasks of 8 KB to carry requests to 127.0.0.1:80 where nothing is
- * listening; skipping the bridge entirely means nothing answers the reserved
- * paths either, and the settings page gets a 404. This example did that, and
- * the 404 was the first thing anyone saw.
+ * A device could go without. cfg.bridge = false serves the reserved paths and
+ * answers everything else with a 404, which is the smaller sketch. This one
+ * has a page for two reasons.
  *
- * So: a real esp_http_server with one handler. The bridge runs DIRECT, which
- * is two workers rather than four, requests are injected with no socket in
- * between, and the device's own URL renders instead of failing.
+ * The Settings link. A device page reaches a meta-page with a plain relative
+ * href and the service worker resolves it -- no script, no session id.
+ * Nothing else in the tree shows that, and it is the mechanism a sketch would
+ * use to offer its own settings button.
  *
- * The Settings link is worth having for its own sake. A device page can link
- * to a meta-page with a plain relative href and the service worker resolves
- * it -- nothing else in the tree demonstrates that, and it is the whole
- * mechanism a sketch would use to offer its own settings button.
+ * And passing the handle to bitbang_start selects DIRECT, where requests are
+ * injected with no socket in between. Worth having in an example, since the
+ * alternative for a sketch that has a server is LOOPBACK at ~250 ms per
+ * request.
+ *
+ * This file was first written for a worse reason. cfg.bridge = false used to
+ * stop bitbang_httpd starting at all, and bitbang_httpd is what answers
+ * /__bitbang/ -- so the settings page 404'd, and a server was added to get it
+ * back. That is fixed in the library now: the reserved paths no longer depend
+ * on having something to bridge to.
  */
 #include "esp_log.h"
 #include "esp_http_server.h"
