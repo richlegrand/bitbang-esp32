@@ -5,6 +5,8 @@
 #include "cJSON.h"
 #include "esp_log.h"
 #include "esp_system.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "bitbang_settings.h"
 #include "bitbang_identity.h"
 
@@ -52,6 +54,26 @@ static bool        s_invalidate_asked;
  * believing this. */
 static uint32_t s_version;
 
+/* Serializes writes against each other and against building a declaration.
+ *
+ * Not needed while every property was static: a value read a moment stale is
+ * harmless, and the page refetches. A refine hook changes that, because it
+ * reads other settings' state -- so a document built across a write can say agc
+ * is off in one row and, three rows later, that agc_gain is disabled because agc
+ * is on. Neither row is wrong; the pair describes a state the device was never
+ * in, and a page rendering it looks broken with nothing to blame.
+ *
+ * Recursive, because a setter calling bitbang_settings_set is a reasonable thing
+ * to write -- one setting adjusting another is the case refine exists for -- and
+ * deadlocking it would be a bad way to find out.
+ *
+ * Created on the first register, which happens during init before anything can
+ * ask. NULL means nothing has registered, so there is nothing to protect. */
+static SemaphoreHandle_t s_lock;
+
+static inline void lock(void)   { if (s_lock) xSemaphoreTakeRecursive(s_lock, portMAX_DELAY); }
+static inline void unlock(void) { if (s_lock) xSemaphoreGiveRecursive(s_lock); }
+
 void bitbang_settings_invalidate(const char *group)
 {
     s_invalidate_group = group;
@@ -67,6 +89,15 @@ esp_err_t bitbang_settings_register(const bitbang_setting_t *settings,
     if (s_table_count >= MAX_TABLES) {
         ESP_LOGE(TAG, "no room for another settings table");
         return ESP_ERR_NO_MEM;
+    }
+    /* Here rather than in an init call, because registration is the first thing
+     * that happens and there is no init call to put it in. Single-threaded at
+     * this point -- registration runs before the bridge is serving. */
+    if (s_lock == NULL) {
+        s_lock = xSemaphoreCreateRecursiveMutex();
+        if (s_lock == NULL) {
+            return ESP_ERR_NO_MEM;
+        }
     }
     s_tables[s_table_count].settings = settings;
     s_tables[s_table_count].count = count;
@@ -117,18 +148,50 @@ static const char *type_name(bitbang_setting_type_t t)
 
 /* One entry. Only what this setting actually has: a renderer needs every
  * value it uses to be here, and nothing it does not use costs bytes. */
+/* The declaration's renderable half, as a thing a refine hook can adjust.
+ *
+ * Enabled and visible default true, and nothing in the declaration can say
+ * otherwise -- a setting that is never editable declares `readonly`, which is a
+ * different answer rendered differently. These two exist only for a condition
+ * to turn off. */
+static bitbang_setting_view_t view_of(const bitbang_setting_t *s)
+{
+    return (bitbang_setting_view_t){
+        .min = s->min, .max = s->max, .step = s->step,
+        .choices = s->choices,
+        .name = s->name, .unit = s->unit, .render = s->render,
+        .enabled = true, .why = NULL, .visible = true,
+    };
+}
+
 static cJSON *describe(const bitbang_setting_t *s)
 {
     cJSON *o = cJSON_CreateObject();
     if (o == NULL) {
         return NULL;
     }
+
+    /* Everything below reads the view, not the declaration, so a hook that
+     * moves a range or a label is honored by one code path rather than by each
+     * place a property is serialized. */
+    bitbang_setting_view_t v = view_of(s);
+    if (s->refine != NULL) {
+        s->refine(&v);
+    }
+
     cJSON_AddStringToObject(o, "k", s->key);
     cJSON_AddStringToObject(o, "t", type_name(s->type));
     if (s->group != NULL)  cJSON_AddStringToObject(o, "g", s->group);
-    if (s->name  != NULL)  cJSON_AddStringToObject(o, "n", s->name);
-    if (s->unit  != NULL)  cJSON_AddStringToObject(o, "u", s->unit);
-    if (s->render != NULL) cJSON_AddStringToObject(o, "r", s->render);
+    if (v.name   != NULL)  cJSON_AddStringToObject(o, "n", v.name);
+    if (v.unit   != NULL)  cJSON_AddStringToObject(o, "u", v.unit);
+    if (v.render != NULL)  cJSON_AddStringToObject(o, "r", v.render);
+    /* Off only when a hook said so, so the common declaration sends neither and
+     * a page reading no key gets the right default. */
+    if (!v.enabled) {
+        cJSON_AddBoolToObject(o, "en", false);
+        if (v.why != NULL) cJSON_AddStringToObject(o, "why", v.why);
+    }
+    if (!v.visible) cJSON_AddBoolToObject(o, "hide", true);
     /* Sent as the declared text rather than a typed value: the page shows it
      * and may offer a revert, and both want the same string the table wrote.
      * Absent when there is no default, which is how a page knows not to
@@ -141,19 +204,19 @@ static cJSON *describe(const bitbang_setting_t *s)
         break;
     case BITBANG_SETTING_INT:
         if (s->get_int) cJSON_AddNumberToObject(o, "v", (double) s->get_int());
-        if (s->min != s->max) {
-            cJSON_AddNumberToObject(o, "min", (double) s->min);
-            cJSON_AddNumberToObject(o, "max", (double) s->max);
+        if (v.min != v.max) {
+            cJSON_AddNumberToObject(o, "min", (double) v.min);
+            cJSON_AddNumberToObject(o, "max", (double) v.max);
         }
-        if (s->step) cJSON_AddNumberToObject(o, "step", (double) s->step);
+        if (v.step) cJSON_AddNumberToObject(o, "step", (double) v.step);
         break;
     case BITBANG_SETTING_ENUM: {
         if (s->get_str) {
-            const char *v = s->get_str();
-            if (v) cJSON_AddStringToObject(o, "v", v);
+            const char *sv = s->get_str();
+            if (sv) cJSON_AddStringToObject(o, "v", sv);
         }
         cJSON *arr = cJSON_AddArrayToObject(o, "o");
-        for (const char *const *c = s->choices; c && *c; c++) {
+        for (const char *const *c = v.choices; c && *c; c++) {
             cJSON_AddItemToArray(arr, cJSON_CreateString(*c));
         }
         break;
@@ -164,11 +227,11 @@ static cJSON *describe(const bitbang_setting_t *s)
              * is what lets a page say "leave blank to keep" rather than show
              * an empty box that reads as unconfigured. */
             cJSON_AddBoolToObject(o, "secret", true);
-            const char *v = s->get_str ? s->get_str() : NULL;
-            cJSON_AddBoolToObject(o, "set", v != NULL && v[0] != '\0');
+            const char *sv = s->get_str ? s->get_str() : NULL;
+            cJSON_AddBoolToObject(o, "set", sv != NULL && sv[0] != '\0');
         } else if (s->get_str) {
-            const char *v = s->get_str();
-            if (v) cJSON_AddStringToObject(o, "v", v);
+            const char *sv = s->get_str();
+            if (sv) cJSON_AddStringToObject(o, "v", sv);
         }
         if (s->maxlen) cJSON_AddNumberToObject(o, "maxlen", s->maxlen);
         break;
@@ -205,6 +268,10 @@ static char *build_declaration(const char *group, uint32_t version)
     }
     cJSON_AddNumberToObject(doc, "rev", (double) version);
     cJSON *arr = cJSON_AddArrayToObject(doc, "settings");
+    /* Across the whole walk, not per entry. A refine hook reads other settings,
+       so entries built either side of a write would disagree with each other --
+       which is the one way this document can describe a state that never was. */
+    lock();
     for (size_t t = 0; t < s_table_count; t++) {
         for (size_t i = 0; i < s_tables[t].count; i++) {
             const bitbang_setting_t *s = &s_tables[t].settings[i];
@@ -218,6 +285,7 @@ static char *build_declaration(const char *group, uint32_t version)
             }
         }
     }
+    unlock();
     char *out = cJSON_PrintUnformatted(doc);
     cJSON_Delete(doc);
     return out;
@@ -335,6 +403,27 @@ static esp_err_t dispatch_value(const bitbang_setting_t *s, const cJSON *v,
         return ESP_ERR_NOT_SUPPORTED;
     }
 
+    /* The same view the page was sent, recomputed now.
+     *
+     * This is what makes refine authoritative rather than decorative. A page is
+     * wrong for as long as it takes the next poll to arrive, so a control it
+     * still shows as live may have been disabled since, and a range it thinks
+     * is 4..63 may have narrowed to 4..40. Validating against the declaration
+     * would accept both -- the device would announce a limit and then not hold
+     * anyone to it, which is the worse half of having said so.
+     *
+     * It also means a table author writes the condition once. `enabled = false`
+     * refuses the write with the same sentence the row is showing, instead of
+     * every setter repeating it. */
+    bitbang_setting_view_t view = view_of(s);
+    if (s->refine != NULL) {
+        s->refine(&view);
+    }
+    if (!view.enabled) {
+        snprintf(err, errlen, "%s", view.why ? view.why : "not available");
+        return ESP_ERR_INVALID_STATE;
+    }
+
     switch (s->type) {
     case BITBANG_SETTING_ACTION:
         /* A verb takes no value, and v is ignored rather than rejected --
@@ -354,8 +443,8 @@ static esp_err_t dispatch_value(const bitbang_setting_t *s, const cJSON *v,
             return ESP_ERR_INVALID_ARG;
         }
         long n = (long) v->valuedouble;
-        if (s->min != s->max && (n < s->min || n > s->max)) {
-            snprintf(err, errlen, "out of range, %ld to %ld", s->min, s->max);
+        if (view.min != view.max && (n < view.min || n > view.max)) {
+            snprintf(err, errlen, "out of range, %ld to %ld", view.min, view.max);
             return ESP_ERR_INVALID_ARG;
         }
         return s->set_int(n, err, errlen);
@@ -367,7 +456,9 @@ static esp_err_t dispatch_value(const bitbang_setting_t *s, const cJSON *v,
             return ESP_ERR_INVALID_ARG;
         }
         const char *sv = cJSON_GetStringValue(v);
-        for (const char *const *c = s->choices; c && *c; c++) {
+        /* The view's choices, so a hook that narrows the list is honored on
+           the way in as well as on the way out. */
+        for (const char *const *c = view.choices; c && *c; c++) {
             if (strcmp(*c, sv) == 0) {
                 return s->set_str(sv, err, errlen);
             }
@@ -390,8 +481,12 @@ static esp_err_t dispatch_value(const bitbang_setting_t *s, const cJSON *v,
     }
 
     default:
+        /* Unreachable -- every type in the enum is handled above. ESP_FAIL and
+         * not ESP_ERR_INVALID_STATE, which now means "a condition is against
+         * this" and would dress an internal inconsistency as a 409 the caller
+         * could do something about. */
         snprintf(err, errlen, "unhandled type");
-        return ESP_ERR_INVALID_STATE;
+        return ESP_FAIL;
     }
 }
 
@@ -406,10 +501,12 @@ static esp_err_t dispatch_value(const bitbang_setting_t *s, const cJSON *v,
 static esp_err_t apply_value(const bitbang_setting_t *s, const cJSON *v,
                              char *err, size_t errlen)
 {
+    lock();
     esp_err_t rc = dispatch_value(s, v, err, errlen);
     if (rc == ESP_OK) {
         s_version++;
     }
+    unlock();
     return rc;
 }
 
@@ -419,6 +516,8 @@ cJSON *bitbang_settings_export(void)
     if (o == NULL) {
         return NULL;
     }
+    /* One moment, for the same reason a declaration is. */
+    lock();
     for (size_t t = 0; t < s_table_count; t++) {
         for (size_t i = 0; i < s_tables[t].count; i++) {
             const bitbang_setting_t *s = &s_tables[t].settings[i];
@@ -448,6 +547,7 @@ cJSON *bitbang_settings_export(void)
             }
         }
     }
+    unlock();
     return o;
 }
 
@@ -628,8 +728,12 @@ static int status_for(esp_err_t rc, const char *err)
 {
     switch (rc) {
     case ESP_ERR_NOT_FOUND:     return 404;
-    case ESP_ERR_NOT_SUPPORTED: return 403;
-    case ESP_ERR_INVALID_ARG:   return 400;
+    case ESP_ERR_NOT_SUPPORTED: return 403;   /* readonly: never, by declaration */
+    case ESP_ERR_INVALID_ARG:   return 400;   /* the value does not fit */
+    /* A refine hook says not now: the value is fine and the setting is writable,
+     * but a condition is against it. Three different answers a caller may want
+     * to act on differently, where 400 for all three would say only "no". */
+    case ESP_ERR_INVALID_STATE: return 409;
     default:                    return err && err[0] ? 400 : 500;
     }
 }

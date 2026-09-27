@@ -50,6 +50,51 @@ typedef enum {
  * bytes; "invalid" sends someone back to guess again. */
 #define BITBANG_SETTINGS_ERR_MAX 96
 
+/*
+ * What a setting looks like right now, as opposed to how it was declared.
+ *
+ * A declaration is static const, which is right for almost everything: a
+ * brightness is -2..2 whatever else is true. Some things are not static. A
+ * manual gain means nothing while automatic gain is on; a quality range narrows
+ * at a larger frame size. Those used to have no expression at all, and the
+ * nearest attempt -- `reload` fields on the declaration -- could not work,
+ * because a fixed field cannot say "sometimes".
+ *
+ * This is the mutable form. `describe` fills one from the declaration, hands it
+ * to `refine` if there is one, and serializes what comes back. So the wire and
+ * the renderer are unchanged: the declaration was always a bag of properties
+ * that the page renders without knowing a single key, and this only changes
+ * where a few of those properties come from.
+ *
+ * Only the fields a runtime condition plausibly moves. A key, a type or a group
+ * that changed would be a different setting, and export and reset would have no
+ * idea which.
+ */
+typedef struct {
+    long min, max, step;        /* INT. All zero is unbounded, as declared */
+    const char *const *choices; /* ENUM, NULL-terminated */
+    const char *name;
+    const char *unit;
+    const char *render;
+
+    /* Editable in principle, not right now. Distinct from readonly, which is a
+     * property of the declaration and renders as text -- an IP address is never
+     * editable. A disabled control renders greyed with `why` beside it, so
+     * someone sees that it exists and what would bring it back.
+     *
+     * Advisory, always. The setter still refuses, because a page is wrong for
+     * as long as it takes the next poll to arrive, and a refusal carrying the
+     * reason is what makes a click on a stale control explain itself. */
+    bool enabled;
+    const char *why;            /* why not, when !enabled */
+
+    /* Gone from the page entirely. Prefer `enabled`: hiding leaves someone
+     * hunting for a control that was there a moment ago, which is what the
+     * camera example's hand-written panel does today. For a control that is
+     * meaningless rather than merely unavailable. */
+    bool visible;
+} bitbang_setting_view_t;
+
 typedef struct bitbang_setting {
     const char *key;            /* names the setting in requests; never shown */
     bitbang_setting_type_t type;
@@ -97,6 +142,28 @@ typedef struct bitbang_setting {
      * rest on the cheap answer. Wrong in the harmless direction either way: an
      * unmarked live value looks stale, a marked static one costs a fetch. */
     bool live;
+
+    /*
+     * Adjust what this setting looks like right now. NULL, which is almost
+     * always, means the declaration above stands as written.
+     *
+     * The view arrives filled from the declaration; change what a condition
+     * moves and leave the rest. Three lines is the normal size:
+     *
+     *     static void agc_gain_refine(bitbang_setting_view_t *v)
+     *     {
+     *         if (agc_on()) { v->enabled = false; v->why = "AGC is on"; }
+     *     }
+     *
+     * One hook rather than a getter per property, because one function can
+     * relate properties to each other -- a frame size that both narrows a range
+     * and renames a unit says so once -- and because ten more function pointers
+     * in this struct would be paid for by every table that wants none of them.
+     *
+     * Runs while a declaration is being built, so it must be cheap and must not
+     * write settings. Reading other settings' backing state is the point of it.
+     */
+    void (*refine)(bitbang_setting_view_t *v);
 
     /* Exactly one pair is used, chosen by type. A NULL setter means the
      * setting is readonly whatever `readonly` says -- the two cannot

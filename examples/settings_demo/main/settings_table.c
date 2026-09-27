@@ -31,6 +31,13 @@
 
 static const char *TAG = "settings_table";
 
+/* A refine hook reads across sections by nature -- what makes a setting
+ * conditional is another setting -- so the state it consults is often declared
+ * further down. Forward-declared through its getter rather than by hoisting the
+ * variable, which would put `mode`'s storage a hundred lines from the two
+ * functions that own it. */
+static const char *mode_get(void);
+
 /* -- Basics: the four types with a widget, and their modifiers -- */
 
 static bool s_enabled = true;
@@ -53,6 +60,24 @@ static esp_err_t quality_set(long v, char *err, size_t errlen)
     (void) err; (void) errlen;
     s_quality = v;   /* step is 1, so nothing to quantize */
     return ESP_OK;
+}
+
+/* The case a `depends` field could not express at any length, and the reason
+ * refine is a hook rather than a pair of declarative fields: a range moving
+ * under an enum. This is the camera's framesize narrowing quality, which is
+ * what the removed `reload` fields were reaching for and could not reach,
+ * because a fixed field on a static declaration cannot say "sometimes".
+ *
+ * dispatch_value validates against this same narrowed range, so 40 is refused
+ * in eco mode rather than accepted after being announced as impossible. */
+#define ECO_QUALITY_MAX 20
+
+static void quality_refine(bitbang_setting_view_t *v)
+{
+    if (strcmp(mode_get(), "eco") == 0) {
+        v->max = ECO_QUALITY_MAX;
+        v->unit = "eco";
+    }
 }
 
 static long s_interval = 1000;
@@ -111,6 +136,75 @@ static esp_err_t label_set(const char *v, char *err, size_t errlen)
     return ESP_OK;
 }
 
+/* -- Conditional: a setting that turns another one off -- */
+
+/* The pattern the camera's hand-written panel implements four times over: a
+ * manual control is meaningless while its automatic counterpart is on. Nothing
+ * on any device declared it until now, and the camera's version hides the
+ * dependent control, which leaves someone hunting for a slider that was there a
+ * moment ago. Disabled with the reason beside it says more.
+ *
+ * The condition lives in one place and answers twice: describe() sends
+ * `en:false` and `why`, and dispatch_value refuses a write with the same
+ * sentence -- so a page that has not polled since `auto_gain` went on gets an
+ * explanation rather than a control that silently does nothing. */
+static bool s_auto_gain = true;
+
+static bool auto_gain_get(void) { return s_auto_gain; }
+
+static esp_err_t auto_gain_set(bool v, char *err, size_t errlen)
+{
+    (void) err; (void) errlen;
+    s_auto_gain = v;
+    /* The rows that just changed are not this one, and the page has no way to
+     * know which. NULL rather than a group because `ceiling` is on this tab and
+     * `gain` is too -- but a hook can span tabs and a group would miss it. */
+    bitbang_settings_invalidate(NULL);
+    return ESP_OK;
+}
+
+static long s_gain = 8;
+
+static long gain_get(void) { return s_gain; }
+
+static esp_err_t gain_set(long v, char *err, size_t errlen)
+{
+    (void) err; (void) errlen;
+    s_gain = v;
+    return ESP_OK;
+}
+
+static void gain_refine(bitbang_setting_view_t *v)
+{
+    if (s_auto_gain) {
+        v->enabled = false;
+        v->why = "automatic gain is on";
+    }
+}
+
+/* The other polarity, which is the half a naive `depends` field gets wrong. A
+ * ceiling *for* automatic gain is meaningful only while automatic gain is on --
+ * it is a parameter of the mode, not an alternative to it. The camera's panel
+ * has two of each and the comment above it describes only one. */
+static long s_ceiling = 16;
+
+static long ceiling_get(void) { return s_ceiling; }
+
+static esp_err_t ceiling_set(long v, char *err, size_t errlen)
+{
+    (void) err; (void) errlen;
+    s_ceiling = v;
+    return ESP_OK;
+}
+
+static void ceiling_refine(bitbang_setting_view_t *v)
+{
+    if (!s_auto_gain) {
+        v->enabled = false;
+        v->why = "only applies while automatic gain is on";
+    }
+}
+
 /* -- Choices: enum both ways, and a setter that moves its siblings -- */
 
 static const char *const MODES[] = { "eco", "balanced", "turbo", NULL };
@@ -123,6 +217,18 @@ static esp_err_t mode_set(const char *v, char *err, size_t errlen)
 {
     (void) err; (void) errlen;   /* the registry already checked the choices */
     strlcpy(s_mode, v, sizeof(s_mode));
+
+    /* Narrowing a range leaves whatever was already there possibly outside it.
+     * The declaration would then say max 20 next to a value of 50, and the page
+     * would render a slider pinned at its end showing a number it cannot
+     * produce. Clamping here is the owner's job: refine reports what is true,
+     * it does not enforce it on values that were legal when they were set. */
+    if (strcmp(s_mode, "eco") == 0 && s_quality > ECO_QUALITY_MAX) {
+        s_quality = ECO_QUALITY_MAX;
+    }
+
+    /* quality's range and value both just moved, and it is on another tab. */
+    bitbang_settings_invalidate(NULL);
     return ESP_OK;
 }
 
@@ -277,6 +383,8 @@ static const bitbang_setting_t TABLE[] = {
         .name = "Quality", .render = "slider",
         .min = 1, .max = 63, .step = 1, .defval = "12",
         .get_int = quality_get, .set_int = quality_set,
+        /* Its maximum depends on the mode over on Choices. */
+        .refine = quality_refine,
     },
     {
         .key = "interval", .type = BITBANG_SETTING_INT, .group = "Basics",
@@ -293,6 +401,31 @@ static const bitbang_setting_t TABLE[] = {
         .key = "label", .type = BITBANG_SETTING_STR, .group = "Basics",
         .name = "Label", .maxlen = 31, .defval = "demo",
         .get_str = label_get, .set_str = label_set,
+    },
+
+    /* -- Conditional: the two polarities, on one tab so both are on screen -- */
+    {
+        .key = "auto_gain", .type = BITBANG_SETTING_BOOL, .group = "Conditional",
+        .name = "Automatic gain", .defval = "true",
+        .get_bool = auto_gain_get, .set_bool = auto_gain_set,
+    },
+    {
+        .key = "gain", .type = BITBANG_SETTING_INT, .group = "Conditional",
+        .name = "Gain", .render = "slider",
+        .min = 0, .max = 30, .step = 1, .defval = "8",
+        .get_int = gain_get, .set_int = gain_set,
+        /* Off while automatic gain is on: a manual alternative to the mode. */
+        .refine = gain_refine,
+    },
+    {
+        .key = "ceiling", .type = BITBANG_SETTING_INT, .group = "Conditional",
+        .name = "Gain ceiling", .unit = "x",
+        .min = 2, .max = 128, .step = 2, .defval = "16",
+        .get_int = ceiling_get, .set_int = ceiling_set,
+        /* On only while automatic gain is on: a parameter of the mode. The
+         * opposite polarity to `gain`, which is the pair worth seeing together
+         * -- a dependency field without a direction gets one of them wrong. */
+        .refine = ceiling_refine,
     },
 
     /* -- Choices -- */
