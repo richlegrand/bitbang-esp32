@@ -1,7 +1,7 @@
 # settings_demo
 
-A device that exists to be configured. No camera, no audio, no page of its
-own -- the settings meta-page is the whole device.
+A device that exists to be configured. No camera and nothing to stream -- one
+page with a Settings link on it, and the settings table is the point.
 
 Flash this when working on the settings renderer or the settings wire format.
 Every element of the vocabulary is declared at once, so a rendering defect
@@ -19,8 +19,8 @@ Wi-Fi credentials are not tracked. Copy the example and fill it in:
 
 ## Opening it
 
-The device prints two URLs when it registers. The bare one reaches nothing --
-this sketch serves no page -- so use the second:
+The device prints two URLs when it registers. The first lands on the one page,
+which has a Settings link; the second goes straight there:
 
     I (7865) settings_demo:   URL:  https://test.bitba.ng/<uid>#<code>
     I (7865) settings_demo:   settings:  https://test.bitba.ng/<uid>#<code>/*settings

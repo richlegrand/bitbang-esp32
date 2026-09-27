@@ -1,16 +1,20 @@
 /*
  * A device that exists to be configured, and nothing else.
  *
- * No camera, no audio, no page of its own -- so the settings meta-page is the
- * entire device. Flash this when working on the renderer or the settings wire
+ * No camera and nothing to stream, so the settings page is effectively the
+ * whole device. Flash this when working on the renderer or the settings wire
  * format: it boots in a couple of seconds, declares every element of the
  * vocabulary (see settings_table.c), and there is nothing else on screen to
  * confuse a rendering defect with a device defect.
  *
  * It is also the smallest complete BitBang sketch there is. bitbang_init
- * brings up nvs, identity and the network; the table registers; bitbang_start
- * connects and serves. Three calls, and the only ordering constraint is that
- * registration happens between them.
+ * brings up nvs, identity and the network; a one-page server starts; the table
+ * registers; bitbang_start connects and serves.
+ *
+ * The one-page server is not decoration -- see landing_server.c. The reserved
+ * /__bitbang/ paths are answered by the bridge, and the bridge needs a server
+ * handle to run in DIRECT mode. Without one the settings page 404s or four
+ * loopback workers get spawned to reach nothing.
  */
 #include <stdio.h>
 #include "esp_log.h"
@@ -18,6 +22,7 @@
 #include "nvs_flash.h"
 #include "bitbang.h"
 #include "bitbang_settings.h"
+#include "landing_server.h"
 
 static const char *TAG = "settings_demo";
 
@@ -45,8 +50,8 @@ static void on_state(bitbang_protocol_state_t state, void *user)
         if (code && code[0]) {
             ESP_LOGI(TAG, "  code: %s", code);
         }
-        /* This device has no page of its own, so the bare URL reaches nothing.
-         * Print the one that goes somewhere. */
+        /* The URL above lands on the one page, which has a Settings link. This
+         * is the same place, for when you would rather not click. */
         ESP_LOGI(TAG, "  settings:  https://%s/%s#%s/*settings", BB_SERVER,
                  BB_UID, bitbang_access_code());
         break;
@@ -82,12 +87,16 @@ void app_main(void)
     bitbang_config_t cfg = BITBANG_CONFIG_DEFAULT();
     cfg.on_state = on_state;      /* to print the URL and pairing code */
 
-    /* No sketch server to bridge to. The default would have BitBang try
-     * loopback:80 for any path that is not one of its own, which here means
-     * every request for the device's page failing slowly instead of at once. */
-    cfg.bridge = false;
+    /* cfg.bridge stays at its default. It reads like it only concerns proxying
+     * the sketch's own pages, but the bridge is also what answers the reserved
+     * /__bitbang/ paths, so turning it off takes the settings page with it. */
 
     ESP_ERROR_CHECK(bitbang_init(&cfg));
+
+    /* After bitbang_init, because esp_http_server needs lwIP and lwIP comes up
+     * in there; before bitbang_start, which is handed the handle. */
+    httpd_handle_t landing = NULL;
+    ESP_ERROR_CHECK(landing_server_start(&landing));
 
     /* Between init and start. Nothing here needs the pre-offer window -- no
      * streams are declared -- but the settings table has to be registered
@@ -102,6 +111,8 @@ void app_main(void)
      * setting. */
     bitbang_settings_log_pin("kvs_webrtc", ESP_LOG_WARN);
 
-    /* NULL: no local HTTP server to inject into. */
-    ESP_ERROR_CHECK(bitbang_start(NULL));
+    /* The handle selects DIRECT mode: requests are injected into the server
+     * above with no socket in between, and the bridge runs two workers rather
+     * than the four loopback needs. */
+    ESP_ERROR_CHECK(bitbang_start(landing));
 }

@@ -11,7 +11,7 @@
  * into the camera would put a tab of inert controls next to that device's real
  * ones, on the same page, with nothing distinguishing them -- and the camera
  * example is what someone copies to start their own. This device has no
- * camera, no audio and no page of its own, so nothing here is pretending.
+ * camera and nothing to stream, so nothing here is pretending.
  *
  * Every value is backed by a plain variable and admits it. Nothing reaches
  * hardware. What is being tested is the declaration, the widget, the write
