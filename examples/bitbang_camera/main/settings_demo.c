@@ -101,25 +101,6 @@ static esp_err_t log_test_run(char *err, size_t errlen)
     return ESP_OK;
 }
 
-/* -- action: puts the three above back, without knowing what they are -- */
-
-/* No defaults of its own. Each key declares one, so this only names which
- * keys belong to this tab and lets the dispatch do the rest: every setter
- * above still runs, which is what keeps a reset from diverging from an
- * ordinary write. */
-static esp_err_t reset_run(char *err, size_t errlen)
-{
-    (void) err; (void) errlen;
-    static const char *const MINE[] = { "name", "console_backlog", "console_input" };
-    for (size_t i = 0; i < sizeof MINE / sizeof MINE[0]; i++) {
-        bitbang_settings_reset(MINE[i]);
-    }
-    /* Three values on this tab just changed, and this is the only code that
-       knows it. Naming the group re-reads that tab alone. */
-    bitbang_settings_invalidate("Demo");
-    return ESP_OK;
-}
-
 /* -- action: the export/import round trip, on real hardware -- */
 
 /* Exports everything, logs it, and feeds it straight back.
@@ -184,12 +165,6 @@ static const bitbang_setting_t DEMO[] = {
         .key = "demo_roundtrip", .type = BITBANG_SETTING_ACTION, .group = "Demo",
         .name = "Export every setting and import it back",
         .run = roundtrip_run,
-    },
-    {
-        .key = "demo_reset", .type = BITBANG_SETTING_ACTION, .group = "Demo",
-        .name = "Put these back to their defaults",
-        .confirm = "Reset the demo settings?",
-        .run = reset_run,
     },
 };
 

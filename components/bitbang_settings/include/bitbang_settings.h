@@ -168,23 +168,30 @@ esp_err_t bitbang_settings_set(const char *key, const cJSON *value,
 cJSON *bitbang_settings_get(const char *key);
 
 /*
- * Put a setting back to its declared default, or every setting with one when
- * `key` is NULL.
+ * Put settings back to their declared defaults.
+ *
+ *   (key, NULL)    that one setting
+ *   (NULL, group)  every setting on that tab
+ *   (NULL, NULL)   everything with a default
  *
  * Generic, so a table does not hand-roll its own reset and get it subtly
  * different from the declaration the page is rendering. The value goes
  * through the same dispatch as any other write, so the setter runs and the
  * hardware and any persistence follow without this knowing how either works.
  *
+ * The group form is what a page offers: a "restore defaults" button belongs
+ * on the tab it applies to, because a button's scope should be visible from
+ * where it sits, and one floating above the tab bar is not.
+ *
  * For one key: ESP_OK, ESP_ERR_NOT_FOUND if there is no such setting,
  * ESP_ERR_INVALID_STATE if it declares no default, or whatever refused it.
- * For all of them: always ESP_OK. One setting refusing is not a reason to
- * leave the rest as they were, and the refusals are logged.
+ * For a group or for everything: always ESP_OK. One setting refusing is not a
+ * reason to leave the rest as they were, and the refusals are logged.
  *
  * An owner that wants defaults applied at first boot can have them without a
  * second mechanism: register, then call this when its NVS namespace is empty.
  */
-esp_err_t bitbang_settings_reset(const char *key);
+esp_err_t bitbang_settings_reset(const char *key, const char *group);
 
 /*
  * Say, from inside a setter, that other settings changed with this one.

@@ -369,11 +369,16 @@ cJSON *bitbang_settings_export(void)
         for (size_t i = 0; i < s_tables[t].count; i++) {
             const bitbang_setting_t *s = &s_tables[t].settings[i];
 
-            /* Only what import can use. A readonly identity or a verb would
-               produce a skip on every restore, and the declaration from GET
-               already carries everything for anyone wanting to look rather
-               than to restore. */
-            if (s->type == BITBANG_SETTING_ACTION || !writable(s)) {
+            /* Readonly values are in, even though import cannot use them.
+               An export is a record as much as a restore point: the URL, the
+               address, the firmware it was running and what memory looked
+               like are the context that makes the writable half worth
+               reading. Import knows to expect them and does not count them
+               as skipped.
+
+               A verb stays out. It has no value, so there is nothing to
+               record and nothing to restore. */
+            if (s->type == BITBANG_SETTING_ACTION) {
                 continue;
             }
             /* Never a secret. value_of also declines to return one, and this
@@ -398,7 +403,7 @@ esp_err_t bitbang_settings_import(const cJSON *doc, int *applied, int *skipped)
         return ESP_ERR_INVALID_ARG;
     }
 
-    int ok = 0;
+    int ok = 0, expected = 0;
     char err[BITBANG_SETTINGS_ERR_MAX] = "";
 
     /* Declaration order, not document order, so a table author controls the
@@ -422,6 +427,14 @@ esp_err_t bitbang_settings_import(const cJSON *doc, int *applied, int *skipped)
                 continue;               /* absent: left as it is */
             }
 
+            /* Readonly keys are expected, not anomalies. Export carries them
+               on purpose, so counting them as skipped would report "6
+               applied, 5 skipped" on a clean round trip and read as damage. */
+            if (!writable(s)) {
+                expected++;
+                continue;
+            }
+
             /* Refusals are skips, not failures. A range that narrowed
                between firmwares makes a once-valid value invalid, which is
                information rather than a reason to discard the rest of the
@@ -437,11 +450,15 @@ esp_err_t bitbang_settings_import(const cJSON *doc, int *applied, int *skipped)
         }
     }
 
+    /* Whatever is left over: a key this firmware has never heard of, or one
+       that refused. Both are worth reporting; neither is worth failing on. */
     int members = cJSON_GetArraySize(doc);
+    int missed  = members - ok - expected;
+    if (missed < 0) missed = 0;
     if (applied != NULL) *applied = ok;
-    if (skipped != NULL) *skipped = members > ok ? members - ok : 0;
-    ESP_LOGI(TAG, "import: %d applied, %d skipped", ok,
-             members > ok ? members - ok : 0);
+    if (skipped != NULL) *skipped = missed;
+    ESP_LOGI(TAG, "import: %d applied, %d skipped, %d readonly", ok, missed,
+             expected);
     return ESP_OK;
 }
 
@@ -483,7 +500,7 @@ static esp_err_t reset_one(const bitbang_setting_t *s, char *err, size_t errlen)
     return rc;
 }
 
-esp_err_t bitbang_settings_reset(const char *key)
+esp_err_t bitbang_settings_reset(const char *key, const char *group)
 {
     char err[BITBANG_SETTINGS_ERR_MAX] = "";
 
@@ -499,24 +516,32 @@ esp_err_t bitbang_settings_reset(const char *key)
         return rc;
     }
 
-    /* Everything with a default. One refusing is not a reason to leave the
-     * rest as they were, so failures are logged and the sweep continues --
-     * the same stance import takes, and for the same reason: there is no
-     * rollback available once a setter has touched hardware. */
+    /* A group, or everything. One refusing is not a reason to leave the rest
+     * as they were, so failures are logged and the sweep continues -- the
+     * same stance import takes, and for the same reason: there is no rollback
+     * available once a setter has touched hardware. */
+    int n = 0;
     for (size_t t = 0; t < s_table_count; t++) {
         for (size_t i = 0; i < s_tables[t].count; i++) {
             const bitbang_setting_t *s = &s_tables[t].settings[i];
             if (s->defval == NULL) {
                 continue;
             }
+            if (group != NULL &&
+                (s->group == NULL || strcmp(s->group, group) != 0)) {
+                continue;
+            }
             esp_err_t rc = reset_one(s, err, sizeof(err));
-            if (rc != ESP_OK) {
+            if (rc == ESP_OK) {
+                n++;
+            } else {
                 ESP_LOGW(TAG, "reset %s: %s", s->key,
                          err[0] ? err : esp_err_to_name(rc));
             }
         }
     }
-    ESP_LOGI(TAG, "reset every setting with a default");
+    ESP_LOGI(TAG, "reset %d setting%s in %s", n, n == 1 ? "" : "s",
+             group ? group : "every tab");
     return ESP_OK;
 }
 
@@ -605,12 +630,45 @@ static const char *group_from_query(const char *query, char *buf, size_t len)
     return (i > 0) ? buf : NULL;
 }
 
+/* A bare flag in the query, as in "?reset" or "?reset&g=Camera". Matched on a
+ * whole parameter so "g=export" is not mistaken for one. */
+static bool has_flag(const char *query, const char *name)
+{
+    if (query == NULL) {
+        return false;
+    }
+    size_t n = strlen(name);
+    for (const char *p = query; p != NULL; p = strchr(p, '&')) {
+        if (*p == '&') p++;
+        if (strncmp(p, name, n) == 0 && (p[n] == '\0' || p[n] == '&' || p[n] == '=')) {
+            return true;
+        }
+    }
+    return false;
+}
+
 char *bitbang_settings_handle(const char *method, const char *query,
                             const char *body, size_t body_len, int *status)
 {
     char gbuf[48];
+    const char *group = group_from_query(query, gbuf, sizeof(gbuf));
 
     if (method != NULL && strcasecmp(method, "POST") == 0) {
+        /* Reset takes no body: the whole request is "put these back". It
+           answers with the re-read declaration, because every value on the
+           tab just changed and the page has to redraw it anyway -- and that
+           is a document the page already knows how to apply. */
+        if (has_flag(query, "reset")) {
+            bitbang_settings_reset(NULL, group);
+            char *doc = build_declaration(group);
+            if (doc == NULL) {
+                *status = 500;
+                return NULL;
+            }
+            *status = 200;
+            return doc;
+        }
+
         if (body == NULL || body_len == 0) {
             return fail(status, 400, NULL, "no body");
         }
@@ -618,6 +676,21 @@ char *bitbang_settings_handle(const char *method, const char *query,
         if (req == NULL) {
             return fail(status, 400, NULL, "body is not JSON");
         }
+
+        if (has_flag(query, "import")) {
+            int applied = 0, skipped = 0;
+            esp_err_t rc = bitbang_settings_import(req, &applied, &skipped);
+            cJSON_Delete(req);
+            if (rc != ESP_OK) {
+                return fail(status, 400, NULL, "not a settings document");
+            }
+            cJSON *o = cJSON_CreateObject();
+            if (o == NULL) { *status = 500; return NULL; }
+            cJSON_AddNumberToObject(o, "applied", applied);
+            cJSON_AddNumberToObject(o, "skipped", skipped);
+            return reply(status, 200, o);
+        }
+
         char *out = apply(req, status);
         cJSON_Delete(req);
         return out;
@@ -627,7 +700,18 @@ char *bitbang_settings_handle(const char *method, const char *query,
         return fail(status, 405, NULL, "GET or POST");
     }
 
-    char *doc = build_declaration(group_from_query(query, gbuf, sizeof(gbuf)));
+    /* Values rather than the declaration. Readonly ones are in -- an export
+       is a record as much as a restore point. */
+    if (has_flag(query, "export")) {
+        cJSON *o = bitbang_settings_export();
+        if (o == NULL) {
+            *status = 500;
+            return NULL;
+        }
+        return reply(status, 200, o);
+    }
+
+    char *doc = build_declaration(group);
     if (doc == NULL) {
         *status = 500;
         return NULL;
