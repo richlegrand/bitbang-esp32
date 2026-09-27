@@ -1,0 +1,21 @@
+menu "BitBang Settings Demo"
+
+config BITBANG_WIFI_SSID
+    string "WiFi SSID"
+    default "myssid"
+
+config BITBANG_WIFI_PASSWORD
+    string "WiFi password"
+    default ""
+
+
+config BITBANG_KVS_DEBUG_LOG
+    bool "Turn on the KVS SDK's own debug logging"
+    default n
+    help
+        Raises the KVS logger to DEBUG, which is the only way to see the
+        ICE agent's candidate pairs and connectivity checks. Noisy, and it
+        logs from the ICE timer task, so it can perturb the timing of the
+        thing you are trying to observe. Diagnostic use only.
+
+endmenu
