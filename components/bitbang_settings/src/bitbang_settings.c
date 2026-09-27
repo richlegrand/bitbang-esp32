@@ -32,6 +32,26 @@ static size_t s_table_count;
 static const char *s_invalidate_group;
 static bool        s_invalidate_asked;
 
+/* Bumped on every write that succeeds, so a page can ask "has anything
+ * changed?" without this building a declaration to answer.
+ *
+ * Worth a counter because the answer is almost always no. A page polls while it
+ * is visible, the camera's declaration is 2.1 KB, and calling every getter to
+ * produce it several times a minute for each viewer -- on a link where the
+ * console already contends with video -- buys nothing on the polls where
+ * nothing moved.
+ *
+ * Compared for difference, never for order, so wrapping is harmless.
+ *
+ * A hash of the declaration would be the other way to answer, and it is worse:
+ * hashing means building the document, which is the work being avoided.
+ *
+ * What a counter cannot cover is a value that moves with nobody writing it --
+ * uptime, free memory, an address. Nothing bumps for those, which is what the
+ * `live` flag is for: a page refetches those groups itself rather than
+ * believing this. */
+static uint32_t s_version;
+
 void bitbang_settings_invalidate(const char *group)
 {
     s_invalidate_group = group;
@@ -158,6 +178,9 @@ static cJSON *describe(const bitbang_setting_t *s)
     }
 
     if (s->reboot) cJSON_AddBoolToObject(o, "rb", true);
+    /* This value moves with nobody writing it, so the version counter says
+     * nothing about it. A page that wants it current has to ask. */
+    if (s->live) cJSON_AddBoolToObject(o, "live", true);
     if (!writable(s)) {
         if (s->ro_reason) cJSON_AddStringToObject(o, "ro", s->ro_reason);
         else              cJSON_AddBoolToObject(o, "ro", true);
@@ -166,13 +189,21 @@ static cJSON *describe(const bitbang_setting_t *s)
 }
 
 /* `group` NULL is the whole declaration; otherwise one tab, for a scoped
- * reload. Order is registration order, which is what decides tab order. */
-static char *build_declaration(const char *group)
+ * reload. Order is registration order, which is what decides tab order.
+ *
+ * `version` is passed in rather than read here, and the caller must have read
+ * it *before* asking for the document. Stamping it afterwards is the way this
+ * goes quietly wrong: a write landing mid-build would put the new number on old
+ * content, and that page would never refetch again -- stale forever with
+ * nothing to notice it. Read first and the error runs the other way, an older
+ * number on newer content, costing one needless refetch. */
+static char *build_declaration(const char *group, uint32_t version)
 {
     cJSON *doc = cJSON_CreateObject();
     if (doc == NULL) {
         return NULL;
     }
+    cJSON_AddNumberToObject(doc, "rev", (double) version);
     cJSON *arr = cJSON_AddArrayToObject(doc, "settings");
     for (size_t t = 0; t < s_table_count; t++) {
         for (size_t i = 0; i < s_tables[t].count; i++) {
@@ -267,6 +298,11 @@ static char *ok_value(int *status, const bitbang_setting_t *s)
         }
     }
 
+    /* The version this write produced. Without it the writer's next poll sees
+       a number it does not recognize and refetches the change it just made and
+       has already applied. */
+    cJSON_AddNumberToObject(o, "rev", (double) s_version);
+
     /* Whatever the setter asked for, if it asked. The wire is unchanged: a
        string names a tab, true means the whole declaration. */
     if (s_invalidate_asked) {
@@ -289,8 +325,8 @@ static char *ok_value(int *status, const bitbang_setting_t *s)
  * The message is the whole guidance a caller gets: there is no pattern in
  * the declaration for anyone to have checked first, so the range goes in the
  * text rather than in structured fields only the page could read. */
-static esp_err_t apply_value(const bitbang_setting_t *s, const cJSON *v,
-                             char *err, size_t errlen)
+static esp_err_t dispatch_value(const bitbang_setting_t *s, const cJSON *v,
+                                char *err, size_t errlen)
 {
     /* Re-checked here, never trusted from the caller: the declaration is a
      * rendering hint and the request arrives from whatever asked. */
@@ -357,6 +393,24 @@ static esp_err_t apply_value(const bitbang_setting_t *s, const cJSON *v,
         snprintf(err, errlen, "unhandled type");
         return ESP_ERR_INVALID_STATE;
     }
+}
+
+/* The dispatch, plus the one bookkeeping entry that has to happen on every
+ * write however it arrived.
+ *
+ * A wrapper rather than a bump before each `return s->set_*(...)`, because the
+ * dispatch ends in eight tail calls and the ninth would be the one somebody
+ * forgot. Every door -- a POST, a reset, an import, bitbang_settings_set from
+ * the application -- reaches a write only through here, which is the property
+ * that makes a single counter believable. */
+static esp_err_t apply_value(const bitbang_setting_t *s, const cJSON *v,
+                             char *err, size_t errlen)
+{
+    esp_err_t rc = dispatch_value(s, v, err, errlen);
+    if (rc == ESP_OK) {
+        s_version++;
+    }
+    return rc;
 }
 
 cJSON *bitbang_settings_export(void)
@@ -630,6 +684,30 @@ static const char *group_from_query(const char *query, char *buf, size_t len)
     return (i > 0) ? buf : NULL;
 }
 
+/* "?rev=47" -- a pointer at the digits, or NULL. No buffer, because the caller
+ * parses the number immediately; nothing here outlives the call.
+ *
+ * Matched from the start of a parameter, the way has_flag is, so a tab whose
+ * name happens to contain "rev=" cannot be mistaken for one.
+ *
+ * Called rev rather than v because a write's reply is a flat object that
+ * already uses "v" for the setting's value. Two keys spelled alike in one
+ * object is legal JSON that every parser resolves silently, and the wrong one
+ * wins -- this had the collision in it for about ten minutes. */
+static const char *version_from_query(const char *query)
+{
+    if (query == NULL) {
+        return NULL;
+    }
+    for (const char *p = query; p != NULL; p = strchr(p, '&')) {
+        if (*p == '&') p++;
+        if (strncmp(p, "rev=", 4) == 0) {
+            return p + 4;
+        }
+    }
+    return NULL;
+}
+
 /* A bare flag in the query, as in "?reset" or "?reset&g=Camera". Matched on a
  * whole parameter so "g=export" is not mistaken for one. */
 static bool has_flag(const char *query, const char *name)
@@ -660,7 +738,9 @@ char *bitbang_settings_handle(const char *method, const char *query,
            is a document the page already knows how to apply. */
         if (has_flag(query, "reset")) {
             bitbang_settings_reset(NULL, group);
-            char *doc = build_declaration(group);
+            /* After the reset, so the stamp is the version the reset produced
+               rather than the one the caller was holding. */
+            char *doc = build_declaration(group, s_version);
             if (doc == NULL) {
                 *status = 500;
                 return NULL;
@@ -711,7 +791,37 @@ char *bitbang_settings_handle(const char *method, const char *query,
         return reply(status, 200, o);
     }
 
-    char *doc = build_declaration(group);
+    /* Read before anything is built, and before the ?v= comparison, so both the
+       answer and the stamp describe the same moment. See build_declaration. */
+    uint32_t version = s_version;
+
+    /* "I already have version N." When that is still the version, the reply is
+       the version alone: no settings key, no getters called, no 2 KB document.
+       A page polls this while it is visible, and the answer is almost always
+       that nothing changed.
+     *
+       In the query rather than If-None-Match, and a small body rather than 304.
+       ETag is the idiomatic spelling and buys nothing here -- the request goes
+       browser, service worker, data channel, device, with no cache in between
+       to understand it -- while a header would need this function to see and
+       return headers, which it cannot, and an empty-bodied 304 would be a new
+       case for the SWSP response path. Ten bytes against two mechanisms. */
+    const char *vq = version_from_query(query);
+    if (vq != NULL) {
+        char *end = NULL;
+        unsigned long have = strtoul(vq, &end, 10);
+        if (end != vq && have == (unsigned long) version) {
+            cJSON *o = cJSON_CreateObject();
+            if (o == NULL) {
+                *status = 500;
+                return NULL;
+            }
+            cJSON_AddNumberToObject(o, "rev", (double) version);
+            return reply(status, 200, o);
+        }
+    }
+
+    char *doc = build_declaration(group, version);
     if (doc == NULL) {
         *status = 500;
         return NULL;

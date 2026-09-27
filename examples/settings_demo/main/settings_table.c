@@ -355,7 +355,10 @@ static const bitbang_setting_t TABLE[] = {
     {
         .key = "uptime", .type = BITBANG_SETTING_INT, .group = "Readonly",
         .name = "Uptime", .unit = "s", .get_int = uptime_get,
-        .readonly = true,
+        /* The clearest test of `live` there is: if the page is honoring it,
+         * this counts up while you watch, and if it is not, it sits still. No
+         * other row on any device says so as plainly. */
+        .readonly = true, .live = true,
     },
 };
 

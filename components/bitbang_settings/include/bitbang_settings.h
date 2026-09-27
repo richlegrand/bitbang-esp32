@@ -84,6 +84,20 @@ typedef struct bitbang_setting {
     bool readonly;              /* not editable; ro_reason says why */
     const char *ro_reason;
 
+    /* This value changes with nobody writing it: uptime, free memory, an
+     * address acquired by DHCP.
+     *
+     * A declaration carries a version that bumps on every write, so a page can
+     * ask "anything new?" and usually be told no without this module building a
+     * document to answer. A value that moves on its own bumps nothing, so a
+     * page trusting the version would show it frozen at whatever it held when
+     * the page loaded -- worse than the focus refetch that came before.
+     *
+     * Saying so lets a page refetch only the tabs that need it and leave the
+     * rest on the cheap answer. Wrong in the harmless direction either way: an
+     * unmarked live value looks stale, a marked static one costs a fetch. */
+    bool live;
+
     /* Exactly one pair is used, chosen by type. A NULL setter means the
      * setting is readonly whatever `readonly` says -- the two cannot
      * disagree because the absent function is the authority. */
@@ -275,7 +289,30 @@ esp_err_t bitbang_settings_import(const cJSON *doc, int *applied, int *skipped);
 
 /* Answer a request. `query` is what followed '?', or NULL. `body` is the
  * request body for POST. On return *status is the HTTP status and the value
- * is a malloc'd JSON document the caller frees; NULL means out of memory. */
+ * is a malloc'd JSON document the caller frees; NULL means out of memory.
+ *
+ * Every declaration carries "rev", a version that bumps on each successful write,
+ * and a caller that already has one can say so:
+ *
+ *     GET  (no query)      {"rev":47,"settings":[...]}
+ *     GET  ?rev=47         {"rev":47}                   nothing changed
+ *     GET  ?rev=47         {"rev":48,"settings":[...]}  something did
+ *     GET  ?g=Camera       that tab, with the same global "rev"
+ *     POST a write         {"k":...,"v":...,"rev":48}   "v" is the value, "rev" the version
+ *
+ * So "rev" is always present and "settings" only when it is worth sending. A
+ * poller checks for the settings key and does nothing when it is absent, which
+ * is most of the time.
+ *
+ * Deliberately not ETag and If-None-Match. That is the idiomatic spelling of
+ * exactly this and it buys nothing here: the request travels browser, service
+ * worker, data channel, device, with no cache between the ends that would
+ * understand a 304. It would cost this function the ability to see and return
+ * headers, which it has not got, and an empty-bodied 304 would be a new case
+ * for the SWSP response path. A ten-byte body against two mechanisms.
+ *
+ * The version says nothing about a setting whose value moves on its own -- see
+ * `live` on the declaration. */
 char *bitbang_settings_handle(const char *method, const char *query,
                             const char *body, size_t body_len, int *status);
 

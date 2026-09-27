@@ -200,22 +200,28 @@ static const bitbang_setting_t BUILTINS[] = {
     {
         .key = "ip", .type = BITBANG_SETTING_STR, .group = "Device",
         .name = "IP address", .get_str = ip_get,
-        .readonly = true,
+        /* Empty until DHCP answers, and it moves when a roaming device
+         * reassociates. Nobody writes it, so nothing bumps the version. */
+        .readonly = true, .live = true,
     },
     {
         .key = "server", .type = BITBANG_SETTING_STR, .group = "Device",
         .name = "Signaling server", .get_str = server_get,
+        /* Not live: a build-time constant, the same for this image's life. */
         .readonly = true,
     },
     {
         .key = "mem_internal", .type = BITBANG_SETTING_STR, .group = "Device",
         .name = "Internal RAM", .get_str = mem_internal_get,
-        .readonly = true,
+        /* The reason anyone leaves this tab open. A frozen number here reads as
+         * a device that stopped allocating rather than a page that stopped
+         * asking, which is the worse of the two to be wrong about. */
+        .readonly = true, .live = true,
     },
     {
         .key = "mem_psram", .type = BITBANG_SETTING_STR, .group = "Device",
         .name = "PSRAM", .get_str = mem_psram_get,
-        .readonly = true,
+        .readonly = true, .live = true,
     },
     {
         .key = "log_level", .type = BITBANG_SETTING_ENUM, .group = "Device",
