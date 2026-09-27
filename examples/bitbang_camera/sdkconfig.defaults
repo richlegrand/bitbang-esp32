@@ -145,3 +145,23 @@ CONFIG_MBEDTLS_HARDWARE_AES=y
 # inbound SACKs can outrun it. At the default depth of 6 lwIP then drops
 # whatever arrives next. Worth 3-5%, and 33% at small message sizes.
 CONFIG_LWIP_UDP_RECVMBOX_SIZE=32
+
+# -- Pinned because they were drifting in an untracked file --
+#
+# These three were set in a working sdkconfig and in no tracked file, so the
+# build depended on which machine it ran on. A fresh checkout got the opposite
+# of all three, which is a 2 KB swing in internal RAM plus a device with no
+# microphone, and nothing in git said so.
+
+# The S3-EYE is the board this example is pinned to and its microphone pins are
+# declared, so there is no reason to ship it silent. Kconfig defaults this to n
+# because a board without those pins cannot build it.
+CONFIG_BITBANG_AUDIO_STREAM=y
+
+# Power management is off here -- CONFIG_PM_ENABLE is not set -- so these place
+# sleep code in IRAM for a path this build never takes. Measured at 2,048 bytes
+# of internal RAM, 1,760 of it IRAM .text, which is more than twice what the
+# whole library reorganization spent. Off explicitly rather than by omission,
+# so a future default cannot quietly hand the 2 KB back.
+CONFIG_PM_SLEEP_FUNC_IN_IRAM=n
+CONFIG_PM_SLP_IRAM_OPT=n
