@@ -220,6 +220,12 @@ static const bitbang_setting_t BUILTINS[] = {
     {
         .key = "log_level", .type = BITBANG_SETTING_ENUM, .group = "Device",
         .name = "Log level", .choices = LOG_LEVELS,
+        /* The only builtin with a default, because it is the only one here that
+         * can be written -- a readonly value has nothing to go back to. It is
+         * also what puts a "Restore defaults" button on this tab: the page
+         * offers one only where there is something to restore, so until this
+         * was declared the Device tab had none. */
+        .defval = LOG_DEFAULT_NAME,
         .get_str = log_level_get, .set_str = log_level_set,
     },
 };

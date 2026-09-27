@@ -234,11 +234,16 @@ void bitbang_settings_invalidate(const char *group);
  * embed settings in a larger backup would have to parse the text straight
  * back. Serializing belongs to whoever is writing a file.
  *
- * Only what import can use: no actions, nothing readonly, and **never a
- * secret**. A secret's value does not leave the device, which means an
- * export cannot fully restore one and those have to be re-entered. That is
- * a stated limitation rather than something to paper over with a flag --
- * an include_secrets option is how a credential ends up in a backup file.
+ * Readonly values are in, even though import cannot use them, because an
+ * export is a record as much as a restore point: the URL, the address and
+ * what memory looked like are the context that makes the writable half worth
+ * reading later. Import expects them and does not count them as skipped.
+ *
+ * Out: actions, which have no value to record, and **secrets, always**. A
+ * secret's value does not leave the device, so an export cannot fully restore
+ * one and those have to be re-entered. That is a stated limitation rather
+ * than something to paper over with a flag -- an include_secrets option is how
+ * a credential ends up in a backup file.
  */
 cJSON *bitbang_settings_export(void);
 
