@@ -334,10 +334,18 @@ static const char INDEX_HTML[] =
     "addEventListener('bitbang-stream-stats',e=>{fps=e.detail.fps;draw();});"
     "}"
     "</script>"
-    /* Not injected by the service worker, unlike the stream renderers: those are
-       there so a device in the field gets a new codec without being reflashed,
-       and a panel needs the attribute above, which only reflashed firmware has.
-       So this page asks for it, and pages that want no panel pay nothing. */
+    /* The two libraries this page uses, loaded the ordinary way.
+     *
+       Neither is injected. The service worker still prepends xhr-shim and
+       ws-shim, because those replace window.fetch and window.WebSocket and have
+       to be in place before the line above this one runs. These two patch
+       nothing, so a page that wants them asks, and a page that does not pays
+       nothing -- which is most of the point: a device serving plain pages was
+       fetching 15 KB of stream machinery it had no element for.
+
+       What each one looks for is in the markup above: data-bitbang-stream names
+       where a stream renders, data-bitbang-page where the settings panel goes. */
+    "<script src=/__bitbang__/stream-shim.js></script>"
     "<script type=module src=/__bitbang__/settings-panel.js></script>";
 
 /* What only the device knows, for the page's status line.
