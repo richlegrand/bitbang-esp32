@@ -265,15 +265,16 @@ static const char INDEX_HTML[] =
        to do. Volume stays the browser's because two people watching one camera
        can legitimately disagree about it, which is also why it is not a
        setting. */
-    /* data-bitbang-page mounts the settings panel here, in this column, at the
-       width this page chose. The stream shim scans for it the way it scans for
-       data-bitbang-stream above, and the panel renders into a shadow root -- so
-       these dark styles cannot reach into it and its own cannot reach out. What
-       does cross is the custom properties below, which is the intended seam.
+    /* data-bitbang-page names where the settings panel goes, and the module
+       loaded at the end of this page fills it in -- one line of markup and one of
+       script, with nothing injected. The panel renders into a shadow root, so
+       these dark styles cannot reach its structure and its light defaults cannot
+       escape into this page; the custom properties below are the seam that is
+       meant to cross.
 
        The controls used to be built here by script. They are a table in
-       camera_settings.c now, and this is the one line that puts them back on
-       screen beside the video. */
+       camera_settings.c now, and these two lines are what put them back on screen
+       beside the video. */
     "<div id=side>"
     "<h2>Audio</h2>"
     "<audio data-bitbang-stream=cam controls></audio>"
@@ -332,7 +333,12 @@ static const char INDEX_HTML[] =
     "addEventListener('bitbang-stream-start',()=>draw());"
     "addEventListener('bitbang-stream-stats',e=>{fps=e.detail.fps;draw();});"
     "}"
-    "</script>";
+    "</script>"
+    /* Not injected by the service worker, unlike the stream renderers: those are
+       there so a device in the field gets a new codec without being reflashed,
+       and a panel needs the attribute above, which only reflashed firmware has.
+       So this page asks for it, and pages that want no panel pay nothing. */
+    "<script type=module src=/__bitbang__/settings-panel.js></script>";
 
 /* What only the device knows, for the page's status line.
  *
