@@ -82,9 +82,17 @@ typedef struct {
      * editable. A disabled control renders greyed with `why` beside it, so
      * someone sees that it exists and what would bring it back.
      *
-     * Advisory, always. The setter still refuses, because a page is wrong for
-     * as long as it takes the next poll to arrive, and a refusal carrying the
-     * reason is what makes a click on a stale control explain itself. */
+     * An affordance, and only that: a write to a disabled setting is **still
+     * accepted**. What disabling almost always means is "this has no effect
+     * right now" -- a manual gain while automatic gain is on, whose stored value
+     * is what takes effect the moment automatic is switched off. Refusing that
+     * write would be refusing to store a meaningful value, and it broke reset,
+     * which restores automatic gain to its default first and then cannot restore
+     * the manual gain's.
+     *
+     * A setting that must actually refuse says so in its own setter, by
+     * returning ESP_ERR_INVALID_STATE with a reason. That is one setting's rule
+     * rather than a property of the mechanism. */
     bool enabled;
     const char *why;            /* why not, when !enabled */
 

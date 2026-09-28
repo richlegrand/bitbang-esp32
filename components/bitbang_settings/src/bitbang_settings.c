@@ -403,25 +403,32 @@ static esp_err_t dispatch_value(const bitbang_setting_t *s, const cJSON *v,
         return ESP_ERR_NOT_SUPPORTED;
     }
 
-    /* The same view the page was sent, recomputed now.
+    /* The same view the page was sent, recomputed now, because a page is wrong
+     * for as long as the next poll takes to arrive: a range it believes is
+     * 4..63 may have narrowed to 4..40 since. Validating against the
+     * declaration would accept 50 -- the device announcing a limit and then not
+     * holding anyone to it, which is the worse half of having said so.
      *
-     * This is what makes refine authoritative rather than decorative. A page is
-     * wrong for as long as it takes the next poll to arrive, so a control it
-     * still shows as live may have been disabled since, and a range it thinks
-     * is 4..63 may have narrowed to 4..40. Validating against the declaration
-     * would accept both -- the device would announce a limit and then not hold
-     * anyone to it, which is the worse half of having said so.
+     * Ranges and choices only. `enabled` is deliberately *not* enforced here,
+     * and this did enforce it, which broke reset: automatic gain restores to
+     * true first, that disables the manual gain, and the manual gain's own
+     * default is then refused -- so "restore defaults" left a tab not at its
+     * defaults and said it had succeeded.
      *
-     * It also means a table author writes the condition once. `enabled = false`
-     * refuses the write with the same sentence the row is showing, instead of
-     * every setter repeating it. */
+     * The deeper reason it was wrong is what `enabled` means. It is an
+     * affordance, not a constraint on the value: almost always "this has no
+     * effect right now", and a manual gain while automatic gain is on is
+     * precisely that -- the stored value is what takes effect when automatic is
+     * switched off, so it is meaningful to set and meaningless to refuse.
+     * Writing it is harmless, which is why the stale-page case this was
+     * defending against did not need defending.
+     *
+     * A setting that genuinely must refuse is the author's call and the author's
+     * line to write: return ESP_ERR_INVALID_STATE from the setter, which the
+     * HTTP door answers with 409. */
     bitbang_setting_view_t view = view_of(s);
     if (s->refine != NULL) {
         s->refine(&view);
-    }
-    if (!view.enabled) {
-        snprintf(err, errlen, "%s", view.why ? view.why : "not available");
-        return ESP_ERR_INVALID_STATE;
     }
 
     switch (s->type) {
@@ -730,9 +737,12 @@ static int status_for(esp_err_t rc, const char *err)
     case ESP_ERR_NOT_FOUND:     return 404;
     case ESP_ERR_NOT_SUPPORTED: return 403;   /* readonly: never, by declaration */
     case ESP_ERR_INVALID_ARG:   return 400;   /* the value does not fit */
-    /* A refine hook says not now: the value is fine and the setting is writable,
-     * but a condition is against it. Three different answers a caller may want
-     * to act on differently, where 400 for all three would say only "no". */
+    /* A setter refusing because of state: the value is fine and the setting is
+     * writable, but something about the moment is against it. Nothing in this
+     * module returns it -- a disabled setting is still writable, since disabling
+     * says the value has no effect rather than that it may not be stored -- so
+     * this is here for a setter that has a reason of its own. Three answers a
+     * caller can act on differently, where 400 for all of them says only "no". */
     case ESP_ERR_INVALID_STATE: return 409;
     default:                    return err && err[0] ? 400 : 500;
     }
