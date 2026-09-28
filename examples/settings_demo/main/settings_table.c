@@ -372,7 +372,12 @@ static long uptime_get(void) { return (long) (esp_timer_get_time() / 1000000); }
  * own range is refused rather than quietly applied.
  */
 static const bitbang_setting_t TABLE[] = {
-    /* -- Basics -- */
+    /* -- Basics, which also carries the section headings --
+     *
+     * Three cases on one tab, which is the only way to see that they compose:
+     * `enabled` declares no section and so sits above any heading, then Picture
+     * and Limits take two rows each. A tab with no sections anywhere renders as
+     * it always did, which is every other tab here. */
     {
         .key = "enabled", .type = BITBANG_SETTING_BOOL, .group = "Basics",
         .name = "Enabled", .defval = "true",
@@ -380,6 +385,7 @@ static const bitbang_setting_t TABLE[] = {
     },
     {
         .key = "quality", .type = BITBANG_SETTING_INT, .group = "Basics",
+        .section = "Picture",
         .name = "Quality", .render = "slider",
         .min = 1, .max = 63, .step = 1, .defval = "12",
         .get_int = quality_get, .set_int = quality_set,
@@ -388,17 +394,20 @@ static const bitbang_setting_t TABLE[] = {
     },
     {
         .key = "interval", .type = BITBANG_SETTING_INT, .group = "Basics",
+        .section = "Picture",
         .name = "Interval", .unit = "ms",
         .min = 100, .max = 10000, .step = 100, .defval = "1000",
         .get_int = interval_get, .set_int = interval_set,
     },
     {
         .key = "budget", .type = BITBANG_SETTING_INT, .group = "Basics",
+        .section = "Limits",
         .name = "Budget", .unit = "bytes", .defval = "1048576",
         .get_int = budget_get, .set_int = budget_set,
     },
     {
         .key = "label", .type = BITBANG_SETTING_STR, .group = "Basics",
+        .section = "Limits",
         .name = "Label", .maxlen = 31, .defval = "demo",
         .get_str = label_get, .set_str = label_set,
     },

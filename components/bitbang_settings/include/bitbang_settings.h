@@ -107,6 +107,26 @@ typedef struct bitbang_setting {
     const char *key;            /* names the setting in requests; never shown */
     bitbang_setting_type_t type;
     const char *group;          /* tab label, used verbatim */
+
+    /* A heading within the tab, used verbatim. NULL for a row that sits under
+     * no heading, which is every row today.
+     *
+     * One tab of 24 rows is what the camera's panel is, and it is navigable
+     * because of six headings: Resolution, Image, Exposure, Gain, White balance,
+     * Correction. Six tabs of two to six rows each would be a tab bar
+     * describing a sensor datasheet.
+     *
+     * A heading appears wherever this changes from the row before, so ordering
+     * is the table's own -- nothing is grouped or sorted on a page's behalf. A
+     * table that alternates between two sections therefore gets the heading
+     * twice, which is the table saying something odd out loud rather than the
+     * renderer quietly tidying it.
+     *
+     * A rendering hint, like `render`: a terminal client ignores it and loses
+     * nothing. Not in bitbang_setting_view_t, and so not something `refine` can
+     * move -- a row changing which heading it lives under is a rearrangement of
+     * the page, not a property of the setting at this moment. */
+    const char *section;
     const char *name;           /* NULL: derived from key, '_' to ' ', capitalized */
     const char *unit;           /* "bytes", "hours" -- shown beside the value */
     const char *render;         /* "slider", "radio"; NULL for the type default */

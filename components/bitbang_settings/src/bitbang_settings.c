@@ -182,6 +182,9 @@ static cJSON *describe(const bitbang_setting_t *s)
     cJSON_AddStringToObject(o, "k", s->key);
     cJSON_AddStringToObject(o, "t", type_name(s->type));
     if (s->group != NULL)  cJSON_AddStringToObject(o, "g", s->group);
+    /* Declaration, not view: a heading is where a row lives, not what is true
+     * about it now. */
+    if (s->section != NULL) cJSON_AddStringToObject(o, "sec", s->section);
     if (v.name   != NULL)  cJSON_AddStringToObject(o, "n", v.name);
     if (v.unit   != NULL)  cJSON_AddStringToObject(o, "u", v.unit);
     if (v.render != NULL)  cJSON_AddStringToObject(o, "r", v.render);
