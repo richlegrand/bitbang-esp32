@@ -334,19 +334,18 @@ static const char INDEX_HTML[] =
     "addEventListener('bitbang-stream-stats',e=>{fps=e.detail.fps;draw();});"
     "}"
     "</script>"
-    /* The two libraries this page uses, loaded the ordinary way.
+    /* One line, and the only asset path this firmware knows.
      *
-       Neither is injected. The service worker still prepends xhr-shim and
-       ws-shim, because those replace window.fetch and window.WebSocket and have
-       to be in place before the line above this one runs. These two patch
-       nothing, so a page that wants them asks, and a page that does not pays
-       nothing -- which is most of the point: a device serving plain pages was
-       fetching 15 KB of stream machinery it had no element for.
+       It reads the markup above -- data-bitbang-stream for where a stream
+       renders, data-bitbang-page for where the settings panel goes -- and
+       fetches only what is there. Everything behind this name can be renamed or
+       split without touching a device that was flashed years earlier, which is
+       why it is a name and not the file that does the work.
 
-       What each one looks for is in the markup above: data-bitbang-stream names
-       where a stream renders, data-bitbang-page where the settings panel goes. */
-    "<script src=/__bitbang__/stream-shim.js></script>"
-    "<script type=module src=/__bitbang__/settings-panel.js></script>";
+       xhr-shim and ws-shim are still prepended by the service worker, because
+       those replace window.fetch and window.WebSocket and have to be in place
+       before this page's own script runs. Nothing here does. */
+    "<script src=/__bitbang__/bitbang.js></script>";
 
 /* What only the device knows, for the page's status line.
  *
