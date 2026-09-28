@@ -237,7 +237,12 @@ static const char INDEX_HTML[] =
        an audio element now, so it sizes to that: a 240px strip of empty
        background with a scrollbar down it would be the sidebar still claiming to
        be a control panel. */
-    "#side{width:240px;padding:10px;background:#1a1a1a}"
+    "#side{width:300px;padding:10px;background:#1a1a1a}"
+    /* Custom properties cross a shadow boundary where ordinary rules do not, so
+       these six are how the panel is told it is in a dark column. It is the whole
+       styling contract: appearance here, structure the panel's own. */
+    "#cfg{--accent:#4a9eff;--dim:#888;--line:#3a3a3a;--bad:#e5484d;--ok:#30a46c;"
+    "color:#ccc;font-size:12px}"
     "#main{flex:1;min-width:320px;padding:10px;text-align:center}"
     "canvas{max-width:100%;background:#000;border:1px solid #333}"
     "h2{font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:#777;"
@@ -260,9 +265,20 @@ static const char INDEX_HTML[] =
        to do. Volume stays the browser's because two people watching one camera
        can legitimately disagree about it, which is also why it is not a
        setting. */
+    /* data-bitbang-page mounts the settings panel here, in this column, at the
+       width this page chose. The stream shim scans for it the way it scans for
+       data-bitbang-stream above, and the panel renders into a shadow root -- so
+       these dark styles cannot reach into it and its own cannot reach out. What
+       does cross is the custom properties below, which is the intended seam.
+
+       The controls used to be built here by script. They are a table in
+       camera_settings.c now, and this is the one line that puts them back on
+       screen beside the video. */
     "<div id=side>"
     "<h2>Audio</h2>"
     "<audio data-bitbang-stream=cam controls></audio>"
+    "<h2>Camera</h2>"
+    "<div id=cfg data-bitbang-page=settings></div>"
     "</div>"
     "<div id=main><canvas id=v width=640 height=480 data-bitbang-stream=cam></canvas>"
     "<img id=m style=display:none>"
