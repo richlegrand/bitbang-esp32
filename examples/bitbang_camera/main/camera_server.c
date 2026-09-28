@@ -9,13 +9,17 @@
  * resp_set_hdr, resp_send, resp_send_chunk -- without the dependency.
  *
  * /         the page: a canvas and an audio element bound to the "cam"
- *            presentation, plus the sensor controls the ESP32-CAM page has
- *            always had. Neither element is fed from here -- the browser-side
- *            shim renders whatever this device declares
+ *            presentation. Neither is fed from here -- the browser-side shim
+ *            renders whatever this device declares
  * /capture   one frame
  * /stream    multipart/x-mixed-replace, the handler that never returns
- * /control   ?var=<name>&val=<n> -- set one sensor field
- * /status    every sensor field, as JSON
+ * /stats     rssi, for the line under the video
+ *
+ * The sensor controls were /control and /status and a sidebar built by script
+ * in this file. They are a settings table now -- see camera_settings.c -- which
+ * the settings page renders and a terminal client can read. What went with them
+ * was a second implementation of typed controls, ranges, choices and
+ * dependencies, written in a C string and changeable only by reflashing.
  */
 
 /* This file never includes Arduino.h, so nothing derives LOG_LOCAL_LEVEL from
@@ -229,18 +233,18 @@ static const char INDEX_HTML[] =
     "*{box-sizing:border-box}"
     "body{margin:0;background:#111;color:#ccc;font:13px system-ui;display:flex;"
     "flex-wrap:wrap;align-items:flex-start}"
-    "#side{width:240px;padding:10px;background:#1a1a1a;height:100vh;overflow-y:auto}"
+    /* Was a full-height scrolling column because it held 24 controls. It holds
+       an audio element now, so it sizes to that: a 240px strip of empty
+       background with a scrollbar down it would be the sidebar still claiming to
+       be a control panel. */
+    "#side{width:240px;padding:10px;background:#1a1a1a}"
     "#main{flex:1;min-width:320px;padding:10px;text-align:center}"
     "canvas{max-width:100%;background:#000;border:1px solid #333}"
     "h2{font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:#777;"
     "margin:14px 0 6px;border-bottom:1px solid #333;padding-bottom:3px}"
-    "label{display:flex;align-items:center;justify-content:space-between;margin:5px 0}"
-    "label span{flex:1}"
-    "input[type=range]{width:110px}select{width:110px;background:#222;color:#ccc;"
-    "border:1px solid #444}"
     "#s{margin-top:.6rem;color:#888}"
-    /* The sidebar is narrower than a default audio player, which would
-       otherwise push a scrollbar across every control under it. */
+    /* The sidebar is narrower than a default audio player, so the width is
+       pinned rather than left to the browser. */
     "audio{width:100%;height:32px;margin:5px 0}"
     "</style>"
     /* Both elements name the presentation, "cam", and each ends up bound to
@@ -249,12 +253,13 @@ static const char INDEX_HTML[] =
        not, and the audio element takes cam/audio for the mirror reason.
        Neither this page nor this firmware knows which codec that was.
 
-       The audio element is markup rather than built by script so it lands
-       above the sensor groups the script appends, and it carries `controls`
-       for a reason beyond taste: a browser will not start an AudioContext
-       without a user gesture, and pressing play on the element is one. With
-       controls the browser supplies the button and the volume; without them
-       this page would have to, which is what it used to do. */
+       The audio element carries `controls` for a reason beyond taste: a browser
+       will not start an AudioContext without a user gesture, and pressing play
+       on the element is one. With controls the browser supplies the button and
+       the volume; without them this page would have to, which is what it used
+       to do. Volume stays the browser's because two people watching one camera
+       can legitimately disagree about it, which is also why it is not a
+       setting. */
     "<div id=side>"
     "<h2>Audio</h2>"
     "<audio data-bitbang-stream=cam controls></audio>"
@@ -263,77 +268,6 @@ static const char INDEX_HTML[] =
     "<img id=m style=display:none>"
     "<div id=s>waiting for frames</div></div>"
     "<script>"
-    /* var|kind|args -- kind r=range, c=checkbox, s=select. Grouped the way the
-       ESP32-CAM page groups them, so the control someone is looking for is
-       where they expect it. Register, PLL and windowing controls are left out:
-       they are sensor-bringup tools, and a bad register write wedges the
-       sensor. */
-    "const G=[['Resolution',["
-    /* No options here: /status sends them, built from the driver's own enum.
-       See FRAMESIZES below for why a list of numbers in this page is wrong. */
-    "['framesize','s',''],"
-    /* Reversed on purpose. jpeg_quality is 4..63 with *lower* meaning better,
-       so a plain slider labelled Quality gets worse as you drag it right --
-       true of the stock ESP32-CAM page too. The wire value is unchanged, so
-       /control?var=quality&val=N still means what it always did; only the
-       slider's direction is flipped. */
-    "['quality','R','4,63']]],"
-    "['Image',["
-    "['brightness','r','-2,2'],['contrast','r','-2,2'],['saturation','r','-2,2'],"
-    "['special_effect','s','0:None,1:Negative,2:Grayscale,3:Red,4:Green,5:Blue,6:Sepia'],"
-    "['hmirror','c',''],['vflip','c','']]],"
-    "['Exposure',["
-    "['aec','c',''],['aec2','c',''],['ae_level','r','-2,2'],['aec_value','r','0,1200']]],"
-    "['Gain',["
-    "['agc','c',''],['agc_gain','r','0,30'],"
-    "['gainceiling','s','0:2x,1:4x,2:8x,3:16x,4:32x,5:64x,6:128x']]],"
-    "['White balance',["
-    "['awb','c',''],['awb_gain','c',''],"
-    "['wb_mode','s','0:Auto,1:Sunny,2:Cloudy,3:Office,4:Home']]],"
-    "['Correction',["
-    "['bpc','c',''],['wpc','c',''],['raw_gma','c',''],['lenc','c',''],"
-    "['dcw','c',''],['colorbar','c','']]]];"
-    "const side=document.getElementById('side'),el={},lab={};"
-    /* Manual controls only exist while their automatic counterpart is off.
-       Leaving them visible means dragging a slider that the sensor ignores,
-       which reads as a broken camera rather than a disabled control.
-       [master, dependent, show-when-master-checked] */
-    "const D=[['agc','gainceiling',1],['agc','agc_gain',0],"
-    "['aec','aec_value',0],['awb_gain','wb_mode',1]];"
-    "function sync(){for(const [m,d,w] of D){"
-    "if(!el[m]||!lab[d])continue;"
-    "lab[d].style.display=(el[m].checked===!!w)?'flex':'none'}}"
-    "function set(v,x){fetch(`/control?var=${v}&val=${x}`).catch(()=>{})}"
-    "for(const [title,rows] of G){"
-    "const h=document.createElement('h2');h.textContent=title;side.appendChild(h);"
-    "for(const [v,kind,arg] of rows){"
-    "const l=document.createElement('label'),sp=document.createElement('span');"
-    "sp.textContent=v.replace(/_/g,' ');l.appendChild(sp);let i;"
-    "if(kind==='s'){i=document.createElement('select');"
-    "for(const o of arg.split(',')){const [val,txt]=o.split(':');"
-    "const op=document.createElement('option');op.value=val;op.textContent=txt;i.appendChild(op)}"
-    "i.onchange=()=>set(v,i.value)}"
-    "else if(kind==='c'){i=document.createElement('input');i.type='checkbox';"
-    "i.onchange=()=>{set(v,i.checked?1:0);sync()}}"
-    "else{const [a,b]=arg.split(',').map(Number);i=document.createElement('input');"
-    "i.type='range';i.min=a;i.max=b;"
-    "if(kind==='R'){i.dataset.rev=a+b;i.oninput=()=>set(v,a+b-i.value)}"
-    "else i.oninput=()=>set(v,i.value)}"
-    "el[v]=i;lab[v]=l;l.appendChild(i);side.appendChild(l)}}"
-    /* Seed every control from the device rather than from defaults in this
-       page: the sensor may already have been configured, and a slider showing
-       a value the sensor does not hold is worse than no slider. */
-    "fetch('/status').then(r=>r.json()).then(j=>{"
-    "if(j.framesizes&&el.framesize){"
-    "for(const o of j.framesizes.split(',')){const [val,txt]=o.split(':');"
-    "const op=document.createElement('option');op.value=val;op.textContent=txt;"
-    "el.framesize.appendChild(op)}}"
-    "for(const k in el){if(!(k in j))continue;const i=el[k];"
-    "if(i.type==='checkbox')i.checked=!!j[k];"
-    "else if(i.dataset.rev)i.value=i.dataset.rev-j[k];"
-    "else i.value=j[k]}"
-    "sync();"
-    "}).catch(()=>{});"
     /* Nothing here decodes anything any more.
      *
      * Rendering moved to /__bitbang__/stream-shim.js, which the service worker
@@ -386,10 +320,12 @@ static const char INDEX_HTML[] =
 
 /* What only the device knows, for the page's status line.
  *
- * Separate from /status, which is the sensor's configuration: fetched once to
- * populate the sidebar, written by /control, otherwise static. This is live
- * and polled, and folding it in would mean re-sending 640 bytes of slider
- * positions every couple of seconds.
+ * Kept when the sensor controls became settings, rather than becoming a `live`
+ * settings row itself. It could be one -- it is device-global, readonly and it
+ * moves on its own, which is exactly what `live` is for. But the line under the
+ * video wants it every couple of seconds and would then be reading the settings
+ * endpoint to draw two words, which is more coupling than one handler of thirty
+ * lines is worth.
  *
  * rssi only. Frame rate is measured in the browser, where it reflects what is
  * actually being drawn rather than what was sent -- the two differ exactly
@@ -669,129 +605,6 @@ static void video_task(void *arg)
             win_frames = 0;
         }
     }
-}
-
-/* /control and /status, the sensor controls the ESP32-CAM page has always had.
- *
- * Ported from arduino-esp32's CameraWebServer rather than esp-who's: that one
- * carried a detection pipeline and a board-peripheral tree, and this one is
- * plain esp_http_server against sensor_t. Its register, PLL and windowing
- * endpoints are deliberately left out -- sensor-bringup tools, and a bad
- * register write wedges the sensor until a power cycle. */
-static esp_err_t control_handler(httpd_req_t *req)
-{
-    char buf[128], variable[32], value[32];
-    size_t len = httpd_req_get_url_query_len(req) + 1;
-    if (len <= 1 || len > sizeof(buf) ||
-        httpd_req_get_url_query_str(req, buf, len) != ESP_OK ||
-        httpd_query_key_value(buf, "var", variable, sizeof(variable)) != ESP_OK ||
-        httpd_query_key_value(buf, "val", value, sizeof(value)) != ESP_OK) {
-        httpd_resp_send_404(req);
-        return ESP_FAIL;
-    }
-
-    int val = atoi(value);
-    sensor_t *s = esp_camera_sensor_get();
-    if (s == NULL) {
-        return httpd_resp_send_500(req);
-    }
-    int res = 0;
-
-    if (!strcmp(variable, "framesize")) {
-        /* Only meaningful in JPEG mode, and the frame buffers were sized for
-         * the mode the camera was started in. */
-        if (s->pixformat == PIXFORMAT_JPEG) res = s->set_framesize(s, (framesize_t) val);
-    }
-    else if (!strcmp(variable, "quality"))        res = s->set_quality(s, val);
-    else if (!strcmp(variable, "contrast"))       res = s->set_contrast(s, val);
-    else if (!strcmp(variable, "brightness"))     res = s->set_brightness(s, val);
-    else if (!strcmp(variable, "saturation"))     res = s->set_saturation(s, val);
-    else if (!strcmp(variable, "gainceiling"))    res = s->set_gainceiling(s, (gainceiling_t) val);
-    else if (!strcmp(variable, "colorbar"))       res = s->set_colorbar(s, val);
-    else if (!strcmp(variable, "awb"))            res = s->set_whitebal(s, val);
-    else if (!strcmp(variable, "agc"))            res = s->set_gain_ctrl(s, val);
-    else if (!strcmp(variable, "aec"))            res = s->set_exposure_ctrl(s, val);
-    else if (!strcmp(variable, "hmirror"))        res = s->set_hmirror(s, val);
-    else if (!strcmp(variable, "vflip"))          res = s->set_vflip(s, val);
-    else if (!strcmp(variable, "awb_gain"))       res = s->set_awb_gain(s, val);
-    else if (!strcmp(variable, "agc_gain"))       res = s->set_agc_gain(s, val);
-    else if (!strcmp(variable, "aec_value"))      res = s->set_aec_value(s, val);
-    else if (!strcmp(variable, "aec2"))           res = s->set_aec2(s, val);
-    else if (!strcmp(variable, "dcw"))            res = s->set_dcw(s, val);
-    else if (!strcmp(variable, "bpc"))            res = s->set_bpc(s, val);
-    else if (!strcmp(variable, "wpc"))            res = s->set_wpc(s, val);
-    else if (!strcmp(variable, "raw_gma"))        res = s->set_raw_gma(s, val);
-    else if (!strcmp(variable, "lenc"))           res = s->set_lenc(s, val);
-    else if (!strcmp(variable, "special_effect")) res = s->set_special_effect(s, val);
-    else if (!strcmp(variable, "wb_mode"))        res = s->set_wb_mode(s, val);
-    else if (!strcmp(variable, "ae_level"))       res = s->set_ae_level(s, val);
-    else {
-        ESP_LOGI(TAG, "unknown control: %s", variable);
-        res = -1;
-    }
-
-    if (res < 0) {
-        return httpd_resp_send_500(req);
-    }
-    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
-    return httpd_resp_send(req, NULL, 0);
-}
-
-/* The page cannot hardcode these numbers.
- *
- * framesize_t is an enum whose values shift when Espressif inserts a size:
- * esp32-camera 2.1.7 added 128X128 and 320X320 near the front, so everything
- * from QCIF up moved by two and VGA went from 8 to 10. A page carrying the old
- * numbering labels a VGA stream XGA, and sending what it calls XGA selects
- * something else again. Naming the constants keeps the two in step whichever
- * driver is linked -- which differs between the IDF example and the Arduino
- * package today. */
-static const struct { framesize_t value; const char *name; } FRAMESIZES[] = {
-    { FRAMESIZE_QVGA, "QVGA" }, { FRAMESIZE_CIF,  "CIF"  }, { FRAMESIZE_HVGA, "HVGA" },
-    { FRAMESIZE_VGA,  "VGA"  }, { FRAMESIZE_SVGA, "SVGA" }, { FRAMESIZE_XGA,  "XGA"  },
-    { FRAMESIZE_HD,   "HD"   }, { FRAMESIZE_SXGA, "SXGA" }, { FRAMESIZE_UXGA, "UXGA" },
-};
-
-static esp_err_t status_handler(httpd_req_t *req)
-{
-    sensor_t *s = esp_camera_sensor_get();
-    if (s == NULL) {
-        return httpd_resp_send_500(req);
-    }
-
-    char sizes[160];
-    int sn = 0;
-    for (size_t i = 0; i < sizeof(FRAMESIZES) / sizeof(FRAMESIZES[0]); i++) {
-        int w = snprintf(sizes + sn, sizeof(sizes) - sn, "%s%u:%s",
-                         sn ? "," : "", (unsigned) FRAMESIZES[i].value, FRAMESIZES[i].name);
-        if (w < 0 || (size_t) w >= sizeof(sizes) - sn) {
-            break;
-        }
-        sn += w;
-    }
-
-    char json[640];
-    int n = snprintf(json, sizeof(json),
-        "{\"framesize\":%u,\"quality\":%u,\"brightness\":%d,\"contrast\":%d,"
-        "\"saturation\":%d,\"special_effect\":%u,\"wb_mode\":%u,\"awb\":%u,"
-        "\"awb_gain\":%u,\"aec\":%u,\"aec2\":%u,\"ae_level\":%d,\"aec_value\":%u,"
-        "\"agc\":%u,\"agc_gain\":%u,\"gainceiling\":%u,\"bpc\":%u,\"wpc\":%u,"
-        "\"raw_gma\":%u,\"lenc\":%u,\"hmirror\":%u,\"vflip\":%u,\"dcw\":%u,"
-        "\"colorbar\":%u,\"pixformat\":%u,\"xclk\":%u,\"framesizes\":\"%s\"}",
-        s->status.framesize, s->status.quality, s->status.brightness,
-        s->status.contrast, s->status.saturation, s->status.special_effect,
-        s->status.wb_mode, s->status.awb, s->status.awb_gain, s->status.aec,
-        s->status.aec2, s->status.ae_level, s->status.aec_value, s->status.agc,
-        s->status.agc_gain, s->status.gainceiling, s->status.bpc, s->status.wpc,
-        s->status.raw_gma, s->status.lenc, s->status.hmirror, s->status.vflip,
-        s->status.dcw, s->status.colorbar, s->pixformat,
-        (unsigned) (s->xclk_freq_hz / 1000000), sizes);
-    if (n < 0 || n >= (int) sizeof(json)) {
-        return httpd_resp_send_500(req);
-    }
-    httpd_resp_set_type(req, "application/json");
-    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
-    return httpd_resp_send(req, json, n);
 }
 
 static esp_err_t stream_handler(httpd_req_t *req)
@@ -1099,14 +912,10 @@ esp_err_t camera_server_start(void)
     httpd_uri_t index_uri   = { .uri = "/",        .method = HTTP_GET, .handler = index_handler };
     httpd_uri_t capture_uri = { .uri = "/capture", .method = HTTP_GET, .handler = capture_handler };
     httpd_uri_t stream_uri  = { .uri = "/stream",  .method = HTTP_GET, .handler = stream_handler };
-    httpd_uri_t control_uri = { .uri = "/control", .method = HTTP_GET, .handler = control_handler };
-    httpd_uri_t status_uri  = { .uri = "/status",  .method = HTTP_GET, .handler = status_handler };
     httpd_uri_t stats_uri   = { .uri = "/stats",   .method = HTTP_GET, .handler = stats_handler };
     httpd_register_uri_handler(server, &index_uri);
     httpd_register_uri_handler(server, &capture_uri);
     httpd_register_uri_handler(server, &stream_uri);
-    httpd_register_uri_handler(server, &control_uri);
-    httpd_register_uri_handler(server, &status_uri);
     httpd_register_uri_handler(server, &stats_uri);
 
     camera_server_handle = server;

@@ -41,6 +41,7 @@
 #include "bitbang_console.h"
 
 #include "camera_server.h"
+#include "camera_settings.h"
 #include "audio_stream.h"
 #include "app_webrtc.h"
 #include "kvs_peer_connection.h"
@@ -261,6 +262,10 @@ void app_main(void)
     /* Between init and start: a channel reaches the SDP only in the
      * pre-offer window, and bitbang_start is where the offer is made. */
     ESP_ERROR_CHECK(camera_server_register_streams());
+
+    /* The sensor's controls, as a table the settings page renders. After
+     * camera_server_start, because the getters read the driver's status. */
+    ESP_ERROR_CHECK(camera_settings_register());
 
     /* kvs_webrtc logs two INFO lines per data-channel message. At 115200
      * that is ~15ms of blocking UART per frame -- measured as a 14.2ms

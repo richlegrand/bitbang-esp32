@@ -1,5 +1,5 @@
 idf_component_register(
-    SRCS "bitbang_camera_main.c" "camera_server.c" "audio_stream.c"
+    SRCS "bitbang_camera_main.c" "camera_server.c" "camera_settings.c" "audio_stream.c"
     INCLUDE_DIRS "."
     REQUIRES bitbang app_webrtc bitbang_signaling bitbang_stream bitbang_httpd bitbang_ota bitbang_settings bitbang_console kvs_webrtc kvs_utils json app_update
              nvs_flash esp_wifi esp_netif esp_event esp_app_format
