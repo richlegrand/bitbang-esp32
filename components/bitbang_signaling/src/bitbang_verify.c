@@ -422,6 +422,34 @@ int bitbang_swsp_send_frame(const char *peer_id, void *dc,
 }
 
 static bitbang_swsp_control_fn s_control_fn;
+/* -- the capability list -- */
+
+/* Small and fixed. A device answers a handful of reserved paths and a growable
+ * list would outlive its usefulness the moment someone added one from a task. */
+#define MAX_CAPS 8
+static const char *s_caps[MAX_CAPS];
+static size_t s_cap_count;
+
+esp_err_t bitbang_caps_add(const char *cap)
+{
+    if (cap == NULL || cap[0] == '\0') {
+        return ESP_ERR_INVALID_ARG;
+    }
+    /* Idempotent, so a module that cannot tell whether it already registered
+     * does not have to find out. */
+    for (size_t i = 0; i < s_cap_count; i++) {
+        if (strcmp(s_caps[i], cap) == 0) {
+            return ESP_OK;
+        }
+    }
+    if (s_cap_count >= MAX_CAPS) {
+        ESP_LOGE(TAG, "no room for capability %s", cap);
+        return ESP_ERR_NO_MEM;
+    }
+    s_caps[s_cap_count++] = cap;
+    return ESP_OK;
+}
+
 static void *s_control_user;
 
 void bitbang_swsp_set_control_handler(bitbang_swsp_control_fn fn, void *user)
@@ -481,10 +509,16 @@ int bitbang_swsp_handle_control(const char *peer_id, void *dc,
     cJSON_AddStringToObject(r, "type", "ready");
     cJSON_AddNumberToObject(r, "server_version", BITBANG_SWSP_VERSION);
     cJSON_AddNumberToObject(r, "negotiated_version", negotiated);
-    /* One capability: http. The browser opens a stream per request and we
-     * answer every one of them with the same page. */
+    /* "http" always: the browser opens a stream per request and we answer every
+     * one of them. The rest are whatever registered, which is bitbang_start
+     * reporting the modules it actually started -- so a build without a console
+     * does not offer one, and the cfg flags become visible to a person rather
+     * than only switching off a task. */
     cJSON *caps = cJSON_CreateArray();
     cJSON_AddItemToArray(caps, cJSON_CreateString("http"));
+    for (size_t i = 0; i < s_cap_count; i++) {
+        cJSON_AddItemToArray(caps, cJSON_CreateString(s_caps[i]));
+    }
     cJSON_AddItemToObject(r, "caps", caps);
     /* "direct", not "target-prefix": the whole path belongs to this device.
      * target-prefix means the first path segment names a LAN host being
