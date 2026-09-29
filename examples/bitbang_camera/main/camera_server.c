@@ -278,7 +278,11 @@ static const char INDEX_HTML[] =
     "<div id=side>"
     "<h2>Audio</h2>"
     "<audio data-bitbang-stream=cam controls></audio>"
-    "<h2>Camera</h2>"
+    /* "Settings", not "Camera": the panel's first tab is already called Camera,
+       so this read as the heading duplicating the tab under it. This labels the
+       panel the way the heading above labels the audio player, and it is exactly
+       the title the embedded panel leaves to the page. */
+    "<h2>Settings</h2>"
     "<div id=cfg data-bitbang-page=settings></div>"
     "</div>"
     "<div id=main><canvas id=v width=640 height=480 data-bitbang-stream=cam></canvas>"
