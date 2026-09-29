@@ -188,6 +188,9 @@ static cJSON *describe(const bitbang_setting_t *s)
     if (v.name   != NULL)  cJSON_AddStringToObject(o, "n", v.name);
     if (v.unit   != NULL)  cJSON_AddStringToObject(o, "u", v.unit);
     if (v.render != NULL)  cJSON_AddStringToObject(o, "r", v.render);
+    /* Declaration, not view: what a setting does does not change with the
+       moment. */
+    if (s->hint != NULL)   cJSON_AddStringToObject(o, "hint", s->hint);
     /* Off only when a hook said so, so the common declaration sends neither and
      * a page reading no key gets the right default. */
     if (!v.enabled) {

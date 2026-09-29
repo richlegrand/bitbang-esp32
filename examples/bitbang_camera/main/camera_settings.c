@@ -24,6 +24,11 @@
  *
  * Register, PLL and windowing controls stay out, as they were out of the page:
  * they are sensor-bringup tools and a bad register write wedges the sensor.
+ *
+ * Six carry a `hint`, which is a sample rather than a policy -- the ones whose
+ * labels leave a reader none the wiser. Brightness and Contrast have none and
+ * want none. Every hint is bytes on every declaration and a sentence that can
+ * go quietly wrong, so the bar is that the name alone does not answer it.
  */
 #include <string.h>
 #include "esp_camera.h"
@@ -403,6 +408,8 @@ static const bitbang_setting_t CAMERA[] = {
     {
         .key = "aec2", .type = BITBANG_SETTING_BOOL, .group = GROUP,
         .section = "Exposure", .name = "Night mode",
+        .hint = "A second exposure algorithm that reaches longer exposures "
+                "in low light",
         .get_bool = aec2_get, .set_bool = aec2_set,
     },
     {
@@ -461,26 +468,33 @@ static const bitbang_setting_t CAMERA[] = {
     {
         .key = "bpc", .type = BITBANG_SETTING_BOOL, .group = GROUP,
         .section = "Correction", .name = "Black pixel correction",
+        .hint = "Hides pixels the sensor reports as permanently dark",
         .get_bool = bpc_get, .set_bool = bpc_set,
     },
     {
         .key = "wpc", .type = BITBANG_SETTING_BOOL, .group = GROUP,
         .section = "Correction", .name = "White pixel correction",
+        .hint = "Hides pixels the sensor reports as permanently lit",
         .get_bool = wpc_get, .set_bool = wpc_set,
     },
     {
         .key = "raw_gma", .type = BITBANG_SETTING_BOOL, .group = GROUP,
         .section = "Correction", .name = "Gamma correction",
+        .hint = "Maps the sensor's linear output to what an eye expects. "
+                "Off looks flat and dark",
         .get_bool = raw_gma_get, .set_bool = raw_gma_set,
     },
     {
         .key = "lenc", .type = BITBANG_SETTING_BOOL, .group = GROUP,
         .section = "Correction", .name = "Lens correction",
+        .hint = "Brightens the corners, which this lens darkens",
         .get_bool = lenc_get, .set_bool = lenc_set,
     },
     {
         .key = "dcw", .type = BITBANG_SETTING_BOOL, .group = GROUP,
         .section = "Correction", .name = "Downsize cropping",
+        .hint = "Scales the sensor's full frame down rather than cropping "
+                "to the middle of it",
         .get_bool = dcw_get, .set_bool = dcw_set,
     },
     {

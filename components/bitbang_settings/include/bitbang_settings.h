@@ -130,6 +130,25 @@ typedef struct bitbang_setting {
     const char *name;           /* NULL: derived from key, '_' to ' ', capitalized */
     const char *unit;           /* "bytes", "hours" -- shown beside the value */
     const char *render;         /* "slider", "radio"; NULL for the type default */
+
+    /* One sentence saying what this setting does, for a reader who does not have
+     * the datasheet. NULL for anything a label already explains.
+     *
+     * The device is the only thing that can write it. A renderer knows no key,
+     * and a server-side table of explanations keyed by key would be the first
+     * thing in this system to know that "lenc" means lens correction -- which is
+     * the property the whole design exists to avoid.
+     *
+     * Worth being sparing with. "Brightness" needs nothing; dcw, bpc, raw_gma
+     * and lenc are the reason this field exists. Every hint is bytes on every
+     * declaration, and more to the point it is the only field here that can lie
+     * without anything noticing: min, max and choices are enforced, `why` is
+     * written at the moment it is true, and this is prose about behavior, which
+     * drifts from behavior. Nothing will fail when it does.
+     *
+     * On the declaration rather than in the view: it describes the setting, not
+     * the moment, so refine does not move it. */
+    const char *hint;
     const char *confirm;        /* ACTION: the question to ask first */
 
     long min, max, step;        /* INT. All zero means unbounded */
