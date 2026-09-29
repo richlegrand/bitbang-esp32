@@ -1,3 +1,4 @@
+#include <stdint.h>
 #include <string.h>
 #include <strings.h>
 #include <stdlib.h>
@@ -8,7 +9,6 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "bitbang_settings.h"
-#include "bitbang_identity.h"
 
 static const char *TAG = "bb_settings";
 
