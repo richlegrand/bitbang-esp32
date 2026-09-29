@@ -101,35 +101,3 @@ bitbang_channel_open_fn bitbang_get_channel_open_handler(void);
 typedef void (*bitbang_peer_gone_fn)(const char *peer_id);
 void bitbang_set_peer_gone_handler(bitbang_peer_gone_fn fn);
 bitbang_peer_gone_fn bitbang_get_peer_gone_handler(void);
-
-/* -- what this device tells a browser it can do -- */
-
-/*
- * Add a capability to the `caps` list in the `ready` message.
- *
- * A cap names a reserved endpoint this device answers: "settings", "console",
- * "ota". "http" is always there and means the browser may open a stream per
- * request. Nothing here loads code and nothing renders differently because of
- * one -- a cap exists so a page can offer what is actually there, which the
- * device is the only thing that knows. A build with no console module should not
- * grow a Console button.
- *
- * Deliberately not what decides which library a page fetches. Every device has
- * settings and almost no page embeds the panel, so a cap is a bad predictor of
- * what to load; an element in the page is a good one. And streams are not caps
- * at all, because a channel label already carries the presentation, the
- * component and the codec, earlier and more exactly than a name could.
- *
- * Call before signaling connects. bitbang_start does it for the modules it
- * starts, which is why an application usually calls nothing -- this is for a
- * device that answers a reserved path some other way.
- *
- * Copied by reference: the string must outlive the device, which a literal does.
- *
- * On a breaking change to one of these wire formats the answer is a new name,
- * "settings2", and not a version field. It is a name in a lookup, not a
- * compatibility relation, so nothing grows fallback chains or ranges. A device
- * that speaks both advertises both and the server picks the newest it renders,
- * which is a mixed fleet handled without a negotiation protocol.
- */
-esp_err_t bitbang_caps_add(const char *cap);

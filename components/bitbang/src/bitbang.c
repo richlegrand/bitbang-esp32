@@ -14,14 +14,12 @@
 #include "bitbang_protocol.h"
 #include "bitbang_settings.h"
 #include "bitbang_signaling.h"
-#include "bitbang_verify.h"
 #include "bitbang_stream.h"
 
 #include "app_webrtc.h"
 #include "kvs_peer_connection.h"
 
 #include "esp_event.h"
-#include "esp_ota_ops.h"
 #include "esp_log.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
@@ -210,7 +208,6 @@ esp_err_t bitbang_start(void *local_server)
         if (err != ESP_OK) {
             return err;
         }
-        bitbang_caps_add("console");
     }
 
     /* Before the bridge starts, so a request arriving immediately after has
@@ -221,22 +218,6 @@ esp_err_t bitbang_start(void *local_server)
         if (err != ESP_OK) {
             return err;
         }
-        bitbang_caps_add("settings");
-    }
-
-    /* Updates have no config flag -- the bridge answers that path whenever it
-     * runs -- so the honest question is not whether the module is on but whether
-     * an update could succeed. A single-slot partition table has nowhere to
-     * write, and a page that offered an update anyway would be offering a
-     * failure. Asked here rather than trusting a build-time constant, since the
-     * partition table is what decides it.
-     *
-     * bitbang_ota_partition() is the wrong call for this: it reports the slot a
-     * session is writing to and is empty until one starts. */
-    if (esp_ota_get_next_update_partition(NULL) != NULL) {
-        bitbang_caps_add("ota");
-    } else {
-        ESP_LOGI(TAG, "no second app slot: not offering updates");
     }
 
     /* Started unconditionally, because bitbang_httpd is what answers
