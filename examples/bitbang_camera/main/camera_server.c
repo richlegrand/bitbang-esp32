@@ -236,12 +236,19 @@ static const char INDEX_HTML[] =
     /* Custom properties cross a shadow boundary where ordinary rules do not, so
        these five are how the panel is told it is in a dark column. It is the
        whole styling contract: appearance here, structure the panel's own. */
-    "#side{width:300px;padding:10px;background:#1a1a1a;color:#ccc;font-size:12px;"
+    /* No background of its own. It had one while it was a sidebar full of
+       hand-built controls and the lighter panel said where they ended; it is
+       one column of a two-column page now, and a seam down the middle of the
+       page is the only thing that tint says. */
+    "#side{width:300px;padding:10px;color:#ccc;font-size:12px;"
     "--accent:#4a9eff;--dim:#888;--line:#3a3a3a;--bad:#e5484d;--ok:#30a46c}"
     /* Folded, the column is whatever the toggle needs and no more, and #main's
        flex:1 takes back the 300px without anything here knowing what a panel
        folding away looks like. The panel puts data-bb-collapsed on its host and
-       that is the whole interface between the two. */
+       that is the whole interface between the two -- one declaration, no
+       transition, because the panel animates the column between these two
+       widths itself and a transition here would be a second opinion about the
+       same motion. */
     "#side[data-bb-collapsed]{width:auto}"
     /* The column scrolls itself, so the video stays put while you work through
        24 controls -- which is most of the reason to have them beside it rather
@@ -262,10 +269,19 @@ static const char INDEX_HTML[] =
     "@media(min-width:640px){#side{max-height:100vh;overflow-y:auto;"
     "overscroll-behavior:contain}}"
     "#main{flex:1;min-width:320px;padding:10px;text-align:center}"
-    "canvas{max-width:100%;background:#000;border:1px solid #333}"
+    /* #m is the img the LAN path swaps in for the canvas, and it is now inside
+       a shrink-to-fit box, so it needs the same cap or a large frame sets the
+       box's width and the video runs off the side. */
+    "canvas,#m{max-width:100%;background:#000;border:1px solid #333}"
+    /* The video and the line under it, shrink-to-fit around the video, centered
+       in whatever #main has. Without this the line is as wide as #main and the
+       frame rate ends up against the right edge of the window, an arm's length
+       from the picture it describes -- which is where the signal strength went
+       when the line stopped being centered text. */
+    "#vid{display:inline-block;max-width:100%;text-align:left}"
     /* One line under the video, the two ends pushed apart. */
     "#under{display:flex;align-items:center;justify-content:space-between;"
-    "gap:12px;margin-top:.6rem;color:#888;text-align:left}"
+    "gap:12px;margin-top:.6rem;color:#888}"
     "#a{display:flex;align-items:center;gap:6px;white-space:nowrap}"
     "#s{white-space:nowrap}"
     /* Its natural width now that it is not in a 300px column. Height pinned so
@@ -307,7 +323,8 @@ static const char INDEX_HTML[] =
        panel cannot tell it is beside something worth uncovering, and this page
        can. */
     "<div id=side data-bitbang-page=settings data-bitbang-collapsible></div>"
-    "<div id=main><canvas id=v width=640 height=480 data-bitbang-stream=cam></canvas>"
+    "<div id=main><div id=vid>"
+    "<canvas id=v width=640 height=480 data-bitbang-stream=cam></canvas>"
     "<img id=m style=display:none>"
     /* Under the video: audio on the left, what the link is doing on the right.
        A word rather than a heading -- the player says what it is, and an h2 over
@@ -315,7 +332,7 @@ static const char INDEX_HTML[] =
     "<div id=under>"
     "<span id=a>Audio <audio data-bitbang-stream=cam controls></audio></span>"
     "<span id=s>waiting for frames</span>"
-    "</div></div>"
+    "</div></div></div>"
     "<script>"
     /* Nothing here decodes anything any more.
      *
