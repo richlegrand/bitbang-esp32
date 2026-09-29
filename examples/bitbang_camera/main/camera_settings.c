@@ -25,10 +25,20 @@
  * Register, PLL and windowing controls stay out, as they were out of the page:
  * they are sensor-bringup tools and a bad register write wedges the sensor.
  *
- * Six carry a `hint`, which is a sample rather than a policy -- the ones whose
- * labels leave a reader none the wiser. Brightness and Contrast have none and
- * want none. Every hint is bytes on every declaration and a sentence that can
- * go quietly wrong, so the bar is that the name alone does not answer it.
+ * Twenty of the twenty-four carry a `hint`. The bar is that the label alone
+ * does not answer the question: brightness, contrast, saturation and the effect
+ * list do, so they carry none, and adding one to those would be noise in a
+ * column where the dotted underline is supposed to mean something.
+ *
+ * Several earn theirs by explaining a relationship rather than a word. Mirror
+ * and Flip are only distinguishable by which axis. Exposure level does nothing
+ * while automatic exposure is on, which is a question this example has already
+ * caused once. And White balance gain being what the Mode presets act on is the
+ * least guessable thing on the tab.
+ *
+ * Every hint is bytes on every declaration and a sentence that can go quietly
+ * wrong: nothing enforces it and no test will catch it drifting from what the
+ * setting does.
  */
 #include <string.h>
 #include "esp_camera.h"
@@ -354,12 +364,16 @@ static const bitbang_setting_t CAMERA[] = {
     {
         .key = "framesize", .type = BITBANG_SETTING_ENUM, .group = GROUP,
         .section = "Resolution", .name = "Frame size",
+        .hint = "Pixel size of each frame. Larger costs bandwidth before it "
+                "costs the sensor",
         .choices = FRAMESIZE_NAMES, .defval = "VGA",
         .get_str = framesize_get, .set_str = framesize_set,
     },
     {
         .key = "quality", .type = BITBANG_SETTING_INT, .group = GROUP,
         .section = "Resolution", .name = "Quality", .render = "slider",
+        .hint = "Higher is better and bigger. The link is usually what runs out "
+                "first, not the sensor",
         .min = 1, .max = 60, .step = 1, .defval = "52",
         .get_int = quality_get, .set_int = quality_set,
     },
@@ -391,11 +405,13 @@ static const bitbang_setting_t CAMERA[] = {
     {
         .key = "hmirror", .type = BITBANG_SETTING_BOOL, .group = GROUP,
         .section = "Image", .name = "Mirror",
+        .hint = "Flips the image left to right",
         .get_bool = hmirror_get, .set_bool = hmirror_set,
     },
     {
         .key = "vflip", .type = BITBANG_SETTING_BOOL, .group = GROUP,
         .section = "Image", .name = "Flip",
+        .hint = "Flips the image top to bottom",
         .get_bool = vflip_get, .set_bool = vflip_set,
     },
 
@@ -403,6 +419,8 @@ static const bitbang_setting_t CAMERA[] = {
     {
         .key = "aec", .type = BITBANG_SETTING_BOOL, .group = GROUP,
         .section = "Exposure", .name = "Automatic exposure",
+        .hint = "Lets the sensor choose the exposure. Turn it off to set "
+                "Exposure by hand",
         .get_bool = aec_get, .set_bool = aec_set_and_tell,
     },
     {
@@ -415,12 +433,16 @@ static const bitbang_setting_t CAMERA[] = {
     {
         .key = "ae_level", .type = BITBANG_SETTING_INT, .group = GROUP,
         .section = "Exposure", .name = "Exposure level", .render = "slider",
+        .hint = "Biases the sensor's chosen exposure brighter or darker. Does "
+                "nothing while automatic exposure is off",
         .min = -2, .max = 2, .step = 1,
         .get_int = ae_level_get, .set_int = ae_level_set,
     },
     {
         .key = "aec_value", .type = BITBANG_SETTING_INT, .group = GROUP,
         .section = "Exposure", .name = "Exposure", .render = "slider",
+        .hint = "Exposure held by hand. Longer is brighter and blurs movement "
+                "more",
         .min = 0, .max = 1200, .step = 1,
         .get_int = aec_value_get, .set_int = aec_value_set,
         .refine = aec_value_refine,
@@ -430,11 +452,14 @@ static const bitbang_setting_t CAMERA[] = {
     {
         .key = "agc", .type = BITBANG_SETTING_BOOL, .group = GROUP,
         .section = "Gain", .name = "Automatic gain",
+        .hint = "Lets the sensor choose the gain. Turn it off to set Gain by hand",
         .get_bool = agc_get, .set_bool = agc_set_and_tell,
     },
     {
         .key = "agc_gain", .type = BITBANG_SETTING_INT, .group = GROUP,
         .section = "Gain", .name = "Gain", .render = "slider",
+        .hint = "Amplification applied to the sensor's signal. More is brighter "
+                "and noisier",
         .min = 0, .max = 30, .step = 1,
         .get_int = agc_gain_get, .set_int = agc_gain_set,
         .refine = agc_gain_refine,
@@ -442,6 +467,8 @@ static const bitbang_setting_t CAMERA[] = {
     {
         .key = "gainceiling", .type = BITBANG_SETTING_ENUM, .group = GROUP,
         .section = "Gain", .name = "Gain ceiling", .choices = CEILINGS,
+        .hint = "How far automatic gain may go before it stops. Higher sees "
+                "better in the dark and looks grainier",
         .get_str = gainceiling_get, .set_str = gainceiling_set,
         .refine = gainceiling_refine,
     },
@@ -450,16 +477,20 @@ static const bitbang_setting_t CAMERA[] = {
     {
         .key = "awb", .type = BITBANG_SETTING_BOOL, .group = GROUP,
         .section = "White balance", .name = "Automatic white balance",
+        .hint = "Corrects the color cast of whatever light you are in",
         .get_bool = awb_get, .set_bool = awb_set,
     },
     {
         .key = "awb_gain", .type = BITBANG_SETTING_BOOL, .group = GROUP,
         .section = "White balance", .name = "White balance gain",
+        .hint = "Lets white balance move the per-channel gains, and is what the "
+                "Mode presets act on",
         .get_bool = awb_gain_get, .set_bool = awb_gain_set_and_tell,
     },
     {
         .key = "wb_mode", .type = BITBANG_SETTING_ENUM, .group = GROUP,
         .section = "White balance", .name = "Mode", .choices = WB_MODES,
+        .hint = "A named light source to assume instead of working it out",
         .get_str = wb_mode_get, .set_str = wb_mode_set,
         .refine = wb_mode_refine,
     },
@@ -500,6 +531,8 @@ static const bitbang_setting_t CAMERA[] = {
     {
         .key = "colorbar", .type = BITBANG_SETTING_BOOL, .group = GROUP,
         .section = "Correction", .name = "Test pattern",
+        .hint = "Replaces the picture with the sensor's own test bars. Tells a "
+                "camera fault from a transport one",
         .get_bool = colorbar_get, .set_bool = colorbar_set,
     },
 };
