@@ -238,6 +238,24 @@ static const char INDEX_HTML[] =
        background with a scrollbar down it would be the sidebar still claiming to
        be a control panel. */
     "#side{width:300px;padding:10px;background:#1a1a1a}"
+    /* The column scrolls itself, so the video stays put while you work through
+       24 controls -- which is most of the reason to have them beside it rather
+       than on a page of their own.
+       
+       Here and not in the panel: the panel has no idea it is next to a video,
+       and standalone it should scroll with the window like any page. The column
+       is this page's layout and so is the decision that it scrolls.
+       
+       max-height, not height: a short panel then leaves no empty strip with a
+       scrollbar down it, which is why the original rule was dropped when this
+       sidebar briefly held only the audio element.
+       
+       Only when the two sit side by side. Below the wrap width the sidebar is
+       above the video, and a 100vh column there would push the video off
+       screen. overscroll-behavior stops a flick past the end of the settings
+       from carrying on into the page. */
+    "@media(min-width:640px){#side{max-height:100vh;overflow-y:auto;"
+    "overscroll-behavior:contain}}"
     /* Custom properties cross a shadow boundary where ordinary rules do not, so
        these six are how the panel is told it is in a dark column. It is the whole
        styling contract: appearance here, structure the panel's own. */
