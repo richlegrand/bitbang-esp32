@@ -233,11 +233,16 @@ static const char INDEX_HTML[] =
     "*{box-sizing:border-box}"
     "body{margin:0;background:#111;color:#ccc;font:13px system-ui;display:flex;"
     "flex-wrap:wrap;align-items:flex-start}"
-    /* Was a full-height scrolling column because it held 24 controls. It holds
-       an audio element now, so it sizes to that: a 240px strip of empty
-       background with a scrollbar down it would be the sidebar still claiming to
-       be a control panel. */
-    "#side{width:300px;padding:10px;background:#1a1a1a}"
+    /* Custom properties cross a shadow boundary where ordinary rules do not, so
+       these five are how the panel is told it is in a dark column. It is the
+       whole styling contract: appearance here, structure the panel's own. */
+    "#side{width:300px;padding:10px;background:#1a1a1a;color:#ccc;font-size:12px;"
+    "--accent:#4a9eff;--dim:#888;--line:#3a3a3a;--bad:#e5484d;--ok:#30a46c}"
+    /* Folded, the column is whatever the toggle needs and no more, and #main's
+       flex:1 takes back the 300px without anything here knowing what a panel
+       folding away looks like. The panel puts data-bb-collapsed on its host and
+       that is the whole interface between the two. */
+    "#side[data-bb-collapsed]{width:auto}"
     /* The column scrolls itself, so the video stays put while you work through
        24 controls -- which is most of the reason to have them beside it rather
        than on a page of their own.
@@ -256,19 +261,16 @@ static const char INDEX_HTML[] =
        from carrying on into the page. */
     "@media(min-width:640px){#side{max-height:100vh;overflow-y:auto;"
     "overscroll-behavior:contain}}"
-    /* Custom properties cross a shadow boundary where ordinary rules do not, so
-       these six are how the panel is told it is in a dark column. It is the whole
-       styling contract: appearance here, structure the panel's own. */
-    "#cfg{--accent:#4a9eff;--dim:#888;--line:#3a3a3a;--bad:#e5484d;--ok:#30a46c;"
-    "color:#ccc;font-size:12px}"
     "#main{flex:1;min-width:320px;padding:10px;text-align:center}"
     "canvas{max-width:100%;background:#000;border:1px solid #333}"
-    "h2{font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:#777;"
-    "margin:14px 0 6px;border-bottom:1px solid #333;padding-bottom:3px}"
-    "#s{margin-top:.6rem;color:#888}"
-    /* The sidebar is narrower than a default audio player, so the width is
-       pinned rather than left to the browser. */
-    "audio{width:100%;height:32px;margin:5px 0}"
+    /* One line under the video, the two ends pushed apart. */
+    "#under{display:flex;align-items:center;justify-content:space-between;"
+    "gap:12px;margin-top:.6rem;color:#888;text-align:left}"
+    "#a{display:flex;align-items:center;gap:6px;white-space:nowrap}"
+    "#s{white-space:nowrap}"
+    /* Its natural width now that it is not in a 300px column. Height pinned so
+       the line under the video does not jump when the player appears. */
+    "audio{height:32px}"
     "</style>"
     /* Both elements name the presentation, "cam", and each ends up bound to
        the component whose codec has a renderer for that tag: the canvas takes
@@ -291,21 +293,29 @@ static const char INDEX_HTML[] =
        meant to cross.
 
        The controls used to be built here by script. They are a table in
-       camera_settings.c now, and these two lines are what put them back on screen
-       beside the video. */
-    "<div id=side>"
-    "<h2>Audio</h2>"
-    "<audio data-bitbang-stream=cam controls></audio>"
-    /* "Settings", not "Camera": the panel's first tab is already called Camera,
-       so this read as the heading duplicating the tab under it. This labels the
-       panel the way the heading above labels the audio player, and it is exactly
-       the title the embedded panel leaves to the page. */
-    "<h2>Settings</h2>"
-    "<div id=cfg data-bitbang-page=settings></div>"
-    "</div>"
+       camera_settings.c now, and these two lines are what put them back on
+       screen beside the video.
+
+       Settings alone in the column: audio moved under the video, where it
+       belongs anyway -- it is part of watching rather than part of configuring.
+       That left a wrapper around a single child, so the panel is the column now
+       rather than a thing inside it. Which is also what makes folding work: one
+       element, so the panel collapsing and the column narrowing are the same
+       event and cannot disagree about whether it happened.
+
+       data-bitbang-collapsible asks for the toggle. It is opt-in because the
+       panel cannot tell it is beside something worth uncovering, and this page
+       can. */
+    "<div id=side data-bitbang-page=settings data-bitbang-collapsible></div>"
     "<div id=main><canvas id=v width=640 height=480 data-bitbang-stream=cam></canvas>"
     "<img id=m style=display:none>"
-    "<div id=s>waiting for frames</div></div>"
+    /* Under the video: audio on the left, what the link is doing on the right.
+       A word rather than a heading -- the player says what it is, and an h2 over
+       one control was the sidebar's habit rather than a need. */
+    "<div id=under>"
+    "<span id=a>Audio <audio data-bitbang-stream=cam controls></audio></span>"
+    "<span id=s>waiting for frames</span>"
+    "</div></div>"
     "<script>"
     /* Nothing here decodes anything any more.
      *
