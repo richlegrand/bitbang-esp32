@@ -29,6 +29,8 @@
 #include "cJSON.h"
 #include <stdbool.h>
 #include "app_webrtc.h"
+#include <inttypes.h>
+
 #include "bitbang_protocol.h"
 
 static const char *TAG = "bitbang_protocol";
@@ -206,6 +208,40 @@ static void deliver(const char *json, size_t len)
     }
 }
 
+/*
+ * Which run of the firmware this is.
+ *
+ * Generated once, on the first register after a boot, and sent unchanged on
+ * every reconnection until the chip restarts. The server relays it to browsers,
+ * and a browser compares it against the one it has been talking to: the same
+ * value means signaling reconnected under a device that never stopped running,
+ * and a different one means the device restarted and everything the page is
+ * holding -- an iframe rendered by the old firmware, stream elements bound to
+ * presentations that run declared, a settings table and its revision -- belongs
+ * to something that no longer exists. The page reloads on the second.
+ *
+ * Nothing else can answer that. A new websocket connection does not mean a
+ * restart, since a dropped wss or a server redeploy makes one with the firmware
+ * still running; and a browser having to renegotiate does not mean it either,
+ * since a relay expiry or a NAT change forces a new offer with the device none
+ * the wiser. Only the device knows when it booted.
+ *
+ * esp_random rather than a counter in NVS: this needs to differ from the
+ * previous run, not to count them, and a flash write per boot to answer a
+ * question nobody asks twice would be the wrong trade. Sixteen hex characters
+ * of the hardware RNG, which after wifi is up is a real entropy source.
+ */
+static const char *boot_id(void)
+{
+    static char id[17];
+
+    if (id[0] == '\0') {
+        snprintf(id, sizeof(id), "%08" PRIx32 "%08" PRIx32,
+                 esp_random(), esp_random());
+    }
+    return id;
+}
+
 static void send_register(void)
 {
     cJSON *reg = cJSON_CreateObject();
@@ -213,6 +249,7 @@ static void send_register(void)
     cJSON_AddStringToObject(reg, "uid", g.cfg.uid);
     cJSON_AddStringToObject(reg, "public_key", g.cfg.public_key_b64);
     cJSON_AddNumberToObject(reg, "protocol", g.cfg.protocol_version);
+    cJSON_AddStringToObject(reg, "boot", boot_id());
     if (g.cfg.want_code) {
         cJSON_AddBoolToObject(reg, "want_code", true);
     }
