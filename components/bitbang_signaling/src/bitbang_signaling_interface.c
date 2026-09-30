@@ -37,10 +37,6 @@ static struct {
      * connection" turned out to be. */
     QueueHandle_t offer_q;
     TaskHandle_t  offer_task;
-    /* Wide enough for the SDK's own client id, so a peer id can never be
-     * silently truncated into something that matches the wrong session.
-     * -Og never saw this; -O2's analysis did. */
-    char          peer[APP_WEBRTC_MAX_SIGNALING_CLIENT_ID_LEN + 1];
     StaticTask_t *offer_tcb;
     void         *offer_stack;
 
@@ -146,7 +142,6 @@ static void offer_task_fn(void *arg)
                 free(w.json);
                 continue;
             }
-            strlcpy(g.peer, msg.peer_client_id, sizeof(g.peer));
             /* Registered before the SDK processes the answer, so the open
              * callback cannot fire before there is something to receive it. */
             app_webrtc_set_data_channel_callbacks(msg.peer_client_id,

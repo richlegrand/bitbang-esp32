@@ -35,12 +35,93 @@ static const char *TAG = "bitbang_verify";
 #define SWSP_HEADER     8
 #define SWSP_STREAM_CTL 0        /* stream 0 carries control */
 
-static struct {
+/*
+ * One pending verify per browser whose answer has been accepted and whose data
+ * channel has not opened yet.
+ *
+ * This was a single struct, on the assumption that one browser connects at a
+ * time. Two at once is ordinary -- two tabs, two people, or every open window
+ * reloading together because the device has just reset -- and with one slot
+ * the second answer overwrote the first's nonce. The first browser's channel
+ * then opened, was sent the hash of the *second* browser's nonce, and closed
+ * with "device identity could not be verified": a device that holds the right
+ * key, reported to a person as possibly not being the device. The struct even
+ * carried a `peer` field, but nothing ever compared it.
+ *
+ * Keyed by the client id the answer names, which is the same string the data
+ * channel opens under. Written only once an answer is accepted, so a rejected
+ * answer -- a wrong access code, a bad decrypt -- can no longer disturb another
+ * browser's pending verify, which it could before because the peer was copied
+ * in first. Locked, because answers arrive on the signaling task and channels
+ * open on the WebRTC one.
+ *
+ * Four, against a cap of two sessions: the spare slots cover an answer whose
+ * channel never opens, and if all four are somehow in use the oldest goes,
+ * since a verify nobody has claimed in the time three more arrived is not
+ * going to be.
+ */
+#define VERIFY_SLOTS 4
+
+typedef struct {
+    bool    used;
+    int64_t at;                 /* esp_timer_get_time() when accepted */
+    char    peer[APP_WEBRTC_MAX_SIGNALING_CLIENT_ID_LEN + 1];
     uint8_t nonce[64];
     size_t  nonce_len;
-    bool    ok;
-    char    peer[128];
-} v;
+} pending_verify_t;
+
+static pending_verify_t s_pending[VERIFY_SLOTS];
+static portMUX_TYPE     s_pending_lock = portMUX_INITIALIZER_UNLOCKED;
+
+/* Hold a verify for `peer`, replacing one already held for the same peer. */
+static void pending_put(const char *peer, const uint8_t *nonce, size_t n)
+{
+    portENTER_CRITICAL(&s_pending_lock);
+    pending_verify_t *slot = NULL;
+    for (int i = 0; i < VERIFY_SLOTS && slot == NULL; i++) {
+        if (s_pending[i].used && strcmp(s_pending[i].peer, peer) == 0) {
+            slot = &s_pending[i];
+        }
+    }
+    for (int i = 0; i < VERIFY_SLOTS && slot == NULL; i++) {
+        if (!s_pending[i].used) {
+            slot = &s_pending[i];
+        }
+    }
+    if (slot == NULL) {
+        slot = &s_pending[0];
+        for (int i = 1; i < VERIFY_SLOTS; i++) {
+            if (s_pending[i].at < slot->at) {
+                slot = &s_pending[i];
+            }
+        }
+    }
+    slot->used = true;
+    slot->at = esp_timer_get_time();
+    strlcpy(slot->peer, peer, sizeof(slot->peer));
+    memcpy(slot->nonce, nonce, n);
+    slot->nonce_len = n;
+    portEXIT_CRITICAL(&s_pending_lock);
+}
+
+/* Take the verify held for `peer`, if there is one. One use: a channel opening
+ * twice for one answer should not be able to prove anything twice. */
+static bool pending_take(const char *peer, uint8_t *nonce, size_t *n)
+{
+    bool found = false;
+    portENTER_CRITICAL(&s_pending_lock);
+    for (int i = 0; i < VERIFY_SLOTS; i++) {
+        if (s_pending[i].used && strcmp(s_pending[i].peer, peer) == 0) {
+            memcpy(nonce, s_pending[i].nonce, s_pending[i].nonce_len);
+            *n = s_pending[i].nonce_len;
+            s_pending[i].used = false;
+            found = true;
+            break;
+        }
+    }
+    portEXIT_CRITICAL(&s_pending_lock);
+    return found;
+}
 
 int bitbang_verify_handle_answer(const char *answer_json, size_t len)
 {
@@ -58,8 +139,14 @@ int bitbang_verify_handle_answer(const char *answer_json, size_t len)
         ESP_LOGE(TAG, "answer carries no encrypted_request");
         goto done;
     }
-    if (cJSON_IsString(cid)) {
-        strncpy(v.peer, cJSON_GetStringValue(cid), sizeof(v.peer) - 1);
+    /* The key the pending verify is held under. The server stamps it on
+     * every relayed message, so an answer without one is not from a server
+     * this firmware knows how to talk to -- and a verify that cannot be
+     * matched to a data channel is one that could be handed to the wrong
+     * browser, which is the bug this used to have. */
+    if (!cJSON_IsString(cid) || cJSON_GetStringValue(cid)[0] == '\0') {
+        ESP_LOGE(TAG, "answer carries no client_id");
+        goto done;
     }
 
     const char *b64 = cJSON_GetStringValue(enc);
@@ -118,20 +205,22 @@ int bitbang_verify_handle_answer(const char *answer_json, size_t len)
 
     /* The nonce is base64 in the payload; the reply is base64 of its
      * sha-256, over the raw bytes. */
+    uint8_t nbuf[64];
     size_t n = 0;
     const char *nb64 = cJSON_GetStringValue(nonce);
-    if (mbedtls_base64_decode(v.nonce, sizeof(v.nonce), &n,
+    if (mbedtls_base64_decode(nbuf, sizeof(nbuf), &n,
                               (const unsigned char *) nb64, strlen(nb64)) != 0) {
         ESP_LOGE(TAG, "nonce is not base64");
         cJSON_Delete(req);
         goto done;
     }
-    v.nonce_len = n;
-    v.ok = true;
     cJSON_Delete(req);
 
-    ESP_LOGI(TAG, "verify payload accepted (%u-byte nonce), code ok",
-             (unsigned) n);
+    /* Only now, with the answer accepted in full, does anything get held. */
+    pending_put(cJSON_GetStringValue(cid), nbuf, n);
+
+    ESP_LOGI(TAG, "verify payload accepted (%u-byte nonce) for %s, code ok",
+             (unsigned) n, cJSON_GetStringValue(cid));
     rc = 0;
 
 done:
@@ -141,14 +230,22 @@ done:
 
 int bitbang_verify_send_reply(const char *peer_id, void *data_channel)
 {
-    if (!v.ok) {
-        ESP_LOGE(TAG, "data channel open but verify never succeeded; "
-                      "not replying, the browser will close");
+    uint8_t nonce[64];
+    size_t  nonce_len = 0;
+
+    /* The verify for *this* browser, or none. There is no fallback to some
+     * other held verify: answering with the wrong browser's nonce is exactly
+     * the failure this is here to rule out, and a browser that gets no reply
+     * closes, which is the honest outcome. */
+    if (peer_id == NULL || !pending_take(peer_id, nonce, &nonce_len)) {
+        ESP_LOGE(TAG, "data channel open for %s but no verify is held for it; "
+                      "not replying, the browser will close",
+                 peer_id ? peer_id : "an unnamed peer");
         return -1;
     }
 
     uint8_t digest[32];
-    mbedtls_sha256(v.nonce, v.nonce_len, digest, 0);
+    mbedtls_sha256(nonce, nonce_len, digest, 0);
 
     char hash_b64[64];
     size_t hb = 0;
@@ -181,22 +278,23 @@ int bitbang_verify_send_reply(const char *peer_id, void *data_channel)
     cJSON_free(payload);
 
     WEBRTC_STATUS st = app_webrtc_send_data_channel_message(
-        peer_id ? peer_id : v.peer, data_channel, true,
-        frame, SWSP_HEADER + plen);
+        peer_id, data_channel, true, frame, SWSP_HEADER + plen);
     free(frame);
 
     if (st != WEBRTC_STATUS_SUCCESS) {
         ESP_LOGE(TAG, "sending verify reply failed: %d", (int) st);
         return -1;
     }
-    ESP_LOGI(TAG, "verify_nonce_hash sent (%u bytes)",
-             (unsigned) (SWSP_HEADER + plen));
+    ESP_LOGI(TAG, "verify_nonce_hash sent to %s (%u bytes)",
+             peer_id, (unsigned) (SWSP_HEADER + plen));
     return 0;
 }
 
 void bitbang_verify_reset(void)
 {
-    memset(&v, 0, sizeof(v));
+    portENTER_CRITICAL(&s_pending_lock);
+    memset(s_pending, 0, sizeof(s_pending));
+    portEXIT_CRITICAL(&s_pending_lock);
 }
 
 
@@ -283,8 +381,14 @@ static void bb_sender_task(void *arg)
          * then out through ICE. If this is where a stream's time goes, no
          * amount of work above it -- the httpd hop, the bridge -- matters. */
         int64_t t0 = esp_timer_get_time();
+        /* A frame that names no peer is not sent anywhere. This used to fall
+         * back to whichever browser's answer had arrived most recently -- and
+         * the send selects the session by that name, so with two browsers
+         * connected a frame could go out through the wrong one. Nothing queues
+         * without a peer today; if something starts to, it fails loudly here
+         * instead of quietly picking a recipient. */
         WEBRTC_STATUS st = app_webrtc_send_data_channel_message(
-            it.peer[0] ? it.peer : v.peer, it.dc, true, it.frame, it.len);
+            it.peer[0] ? it.peer : NULL, it.dc, true, it.frame, it.len);
         int64_t dt = esp_timer_get_time() - t0;
         if (st != WEBRTC_STATUS_SUCCESS) {
             /* Once per run of failures, not once per frame.
@@ -304,8 +408,7 @@ static void bb_sender_task(void *arg)
             if (s_send_failed_fn != NULL) {
                 uint32_t sid = it.frame[0] | (it.frame[1] << 8) |
                                (it.frame[2] << 16) | ((uint32_t) it.frame[3] << 24);
-                s_send_failed_fn(it.peer[0] ? it.peer : v.peer, it.dc, sid,
-                                 (int) st);
+                s_send_failed_fn(it.peer, it.dc, sid, (int) st);
             }
         } else if (s_send_fail_run != 0) {
             ESP_LOGI(TAG, "send recovered after %u failures",
