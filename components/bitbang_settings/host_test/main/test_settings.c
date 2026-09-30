@@ -49,6 +49,62 @@ static const bitbang_setting_t TABLE[] = {
       .get_int = gain_get, .set_int = gain_set, .refine = gain_refine },
 };
 
+/* A second table, for what registration does about defaults and saved values.
+ * Separate from TABLE because those two declare defaults of their own and these
+ * two deliberately do not -- declaring none is how a table says "the default is
+ * whatever this reads as when you register me", which is the case a sensor's
+ * controls are in and the case worth testing.
+ *
+ * Its own keys, too: two settings under one key is ambiguous and registration
+ * says so, and a test that tripped that warning would be testing the warning. */
+static long s_kept = 0;
+static long s_bounded = 0;
+
+static long kept_get(void) { return s_kept; }
+static esp_err_t kept_set(long v, char *e, size_t n) { (void) e; (void) n; s_kept = v; return ESP_OK; }
+static long bounded_get(void) { return s_bounded; }
+static esp_err_t bounded_set(long v, char *e, size_t n) { (void) e; (void) n; s_bounded = v; return ESP_OK; }
+
+static const bitbang_setting_t KEPT[] = {
+    { .key = "kept", .type = BITBANG_SETTING_INT, .group = "K",
+      .get_int = kept_get, .set_int = kept_set },
+    { .key = "bounded", .type = BITBANG_SETTING_INT, .group = "K",
+      .min = 0, .max = 30, .step = 1,
+      .get_int = bounded_get, .set_int = bounded_set },
+};
+
+/* A third table, for INIT_DEFAULTS: one row that declares a default and one
+ * that does not, so registration has both cases in front of it and has to tell
+ * them apart. The declared one should be applied, the other left alone. */
+static long s_forced = 0;
+static long s_untouched = 0;
+
+static long forced_get(void) { return s_forced; }
+static esp_err_t forced_set(long v, char *e, size_t n) { (void) e; (void) n; s_forced = v; return ESP_OK; }
+static long untouched_get(void) { return s_untouched; }
+static esp_err_t untouched_set(long v, char *e, size_t n) { (void) e; (void) n; s_untouched = v; return ESP_OK; }
+
+static long s_chosen = 0;
+static long chosen_get(void) { return s_chosen; }
+static esp_err_t chosen_set(long v, char *e, size_t n) { (void) e; (void) n; s_chosen = v; return ESP_OK; }
+
+static const bitbang_setting_t FORCED[] = {
+    { .key = "forced", .type = BITBANG_SETTING_INT, .group = "F", .defval = "5",
+      .get_int = forced_get, .set_int = forced_set },
+    { .key = "untouched", .type = BITBANG_SETTING_INT, .group = "F",
+      .get_int = untouched_get, .set_int = untouched_set },
+    /* Declares a default and has a saved value, so it is where the two meet. */
+    { .key = "chosen", .type = BITBANG_SETTING_INT, .group = "F", .defval = "5",
+      .get_int = chosen_get, .set_int = chosen_set },
+};
+
+/* From src/settings_store.h, which is the component's own and not on this
+ * project's include path. Declared rather than included, because one prototype
+ * is less coupling than a directory: what a test needs from the store is the
+ * ability to put a value there before registration, and nothing else. */
+bool bb_store_put(const char *key, const char *text);
+bool bb_store_get(const char *key, char *buf, size_t n);
+
 /* -- helpers, so an assertion reads as the claim it is making -- */
 
 static cJSON *req(const char *method, const char *query, const char *body, int *status)
@@ -91,7 +147,11 @@ void tearDown(void) {}
 static void test_a_declaration_carries_a_revision_and_every_setting(void)
 {
     reset_state();
-    cJSON *d = req("GET", NULL, NULL, NULL);
+    /* Asked for by group, so this stays an assertion about one table however
+       many others the harness registers. It counted the whole document until
+       KEPT was added for the restore tests, at which point it was asserting how
+       many tables this file happens to have. */
+    cJSON *d = req("GET", "g=G", NULL, NULL);
     TEST_ASSERT_EQUAL_INT(2, cJSON_GetArraySize(cJSON_GetObjectItem(d, "settings")));
     rev_of(d);
     TEST_ASSERT_EQUAL_STRING("Gain", cJSON_GetObjectItem(row_for(d, "gain"), "sec")->valuestring);
@@ -221,9 +281,128 @@ static void test_export_round_trips_through_import(void)
     TEST_ASSERT_EQUAL_INT(0, skipped);
 }
 
+/* -- keeping values across a reboot -- */
+
+/*
+ * Both of these run against a second table registered after the store has been
+ * seeded, which is what a reboot looks like from inside this module: flash
+ * already holds what somebody set last time, the hardware has come up at
+ * whatever value it comes up at, and registration has to take the second as the
+ * default and then apply the first.
+ *
+ * Reachable at all because the linux build swaps store_nvs.c for store_mem.c.
+ * On a device this is a power cycle and somebody watching a page.
+ */
+
+/* a saved value comes back, and the default is still what the device boots at */
+static void test_a_saved_value_is_restored_without_becoming_the_default(void)
+{
+    /* Restored: 19 was in the store before the table registered. */
+    TEST_ASSERT_EQUAL_INT(19, s_kept);
+
+    /* And the default is 3, which is what the setting read as when the table
+       registered -- not the 19 that landed a moment afterwards. This is the
+       ordering the arrangement exists for: backwards, and a device configured
+       once has that configuration as its factory state for good. */
+    cJSON *doc = req("GET", NULL, NULL, NULL);
+    cJSON *row = row_for(doc, "kept");
+    TEST_ASSERT_NOT_NULL(row);
+    TEST_ASSERT_EQUAL_STRING("3", cJSON_GetObjectItem(row, "d")->valuestring);
+    cJSON_Delete(doc);
+
+    /* So a reset goes back past the saved value, to how the thing arrived. */
+    TEST_ASSERT_EQUAL(ESP_OK, bitbang_settings_reset("kept", NULL));
+    TEST_ASSERT_EQUAL_INT(3, s_kept);
+}
+
+/* INIT_DEFAULTS puts the declared defaults on, and leaves the rest alone */
+static void test_init_defaults_applies_a_declared_default_only(void)
+{
+    /* Declared "5", and the variable was 99 when the table registered. The
+       table is the authority under this mode, so the device was moved to it --
+       which is the point: after registration a page cannot report a default
+       the device is not actually in. */
+    TEST_ASSERT_EQUAL_INT(5, s_forced);
+
+    /* No declared default, so nothing was applied and 42 stands. A default was
+       read off it, though, and that reading is what reset goes back to. */
+    TEST_ASSERT_EQUAL_INT(42, s_untouched);
+    TEST_ASSERT_EQUAL(ESP_OK, bitbang_settings_set("untouched",
+                                                   cJSON_CreateNumber(7),
+                                                   NULL, 0));
+    TEST_ASSERT_EQUAL_INT(7, s_untouched);
+    TEST_ASSERT_EQUAL(ESP_OK, bitbang_settings_reset("untouched", NULL));
+    TEST_ASSERT_EQUAL_INT(42, s_untouched);
+}
+
+/* a saved value beats a declared default, even under INIT_DEFAULTS */
+static void test_a_saved_value_outranks_a_declared_default(void)
+{
+    /* "13" was in the store before FORCED registered, so it won over the
+       declared "5". Which is the precedence the whole arrangement rests on:
+       what somebody chose on this device beats what the table says a fresh one
+       should look like. */
+    TEST_ASSERT_EQUAL_INT(13, s_chosen);
+}
+
+/* a write is not in the store until it is flushed, and then it is */
+static void test_a_write_is_batched_and_a_flush_writes_it(void)
+{
+    char text[32];
+
+    TEST_ASSERT_EQUAL(ESP_OK, bitbang_settings_reset("kept", NULL));
+    bitbang_settings_flush();
+
+    cJSON *v = cJSON_CreateNumber(23);
+    char err[BITBANG_SETTINGS_ERR_MAX] = "";
+    TEST_ASSERT_EQUAL(ESP_OK, bitbang_settings_set("kept", v, err, sizeof(err)));
+    cJSON_Delete(v);
+
+    /* Still the old value in the store: this is the batching, and it is the
+       whole reason a slider drag is one flash write instead of ten. */
+    TEST_ASSERT_TRUE(bb_store_get("kept", text, sizeof(text)));
+    TEST_ASSERT_EQUAL_STRING("3", text);
+
+    bitbang_settings_flush();
+    TEST_ASSERT_TRUE(bb_store_get("kept", text, sizeof(text)));
+    TEST_ASSERT_EQUAL_STRING("23", text);
+}
+
+/* a saved value the declaration no longer allows is refused, not applied */
+static void test_a_saved_value_outside_the_declaration_is_refused(void)
+{
+    /* 999 was seeded against a setting declared 0..30, which is what a build
+       that narrowed a range looks like to the values already in the field.
+       Restoring goes through the check a POST would meet, so it is refused and
+       the setting keeps the value the hardware came up with. */
+    TEST_ASSERT_EQUAL_INT(7, s_bounded);
+}
+
 void app_main(void)
 {
-    bitbang_settings_register(TABLE, sizeof(TABLE) / sizeof(TABLE[0]));
+    /* AS_FOUND: these two declare defaults and the tests above assert on the
+       values the variables start at, not on the declared ones. */
+    bitbang_settings_register(TABLE, sizeof(TABLE) / sizeof(TABLE[0]),
+                              BITBANG_SETTINGS_INIT_AS_FOUND);
+
+    /* Seeded before the second table registers, and in this order, because the
+       order is the thing under test. */
+    bb_store_put("kept", "19");
+    bb_store_put("bounded", "999");
+    s_kept = 3;
+    s_bounded = 7;
+    bitbang_settings_register(KEPT, sizeof(KEPT) / sizeof(KEPT[0]),
+                              BITBANG_SETTINGS_INIT_AS_FOUND);
+
+    /* And the other mode. "forced" declares 5 and holds 99, so registration
+       should move it; "untouched" declares nothing and should be left at 42;
+       "chosen" declares 5 and has 13 in the store, so the store should win. */
+    bb_store_put("chosen", "13");
+    s_forced = 99;
+    s_untouched = 42;
+    s_chosen = 99;
+    bitbang_settings_register(FORCED, sizeof(FORCED) / sizeof(FORCED[0]),
+                              BITBANG_SETTINGS_INIT_DEFAULTS);
 
     /* _exit rather than returning. On the linux target FreeRTOS supplies main
      * and runs this as a task, so returning leaves the scheduler spinning with
@@ -239,5 +418,10 @@ void app_main(void)
     RUN_TEST(test_a_disabled_setting_is_still_writable);
     RUN_TEST(test_reset_restores_a_gated_setting_too);
     RUN_TEST(test_export_round_trips_through_import);
+    RUN_TEST(test_a_saved_value_is_restored_without_becoming_the_default);
+    RUN_TEST(test_a_saved_value_outside_the_declaration_is_refused);
+    RUN_TEST(test_a_write_is_batched_and_a_flush_writes_it);
+    RUN_TEST(test_init_defaults_applies_a_declared_default_only);
+    RUN_TEST(test_a_saved_value_outranks_a_declared_default);
     _exit(UNITY_END());
 }

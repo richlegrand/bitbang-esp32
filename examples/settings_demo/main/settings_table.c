@@ -506,5 +506,10 @@ static const bitbang_setting_t TABLE[] = {
 
 esp_err_t settings_table_register(void)
 {
-    return bitbang_settings_register(TABLE, sizeof(TABLE) / sizeof(TABLE[0]));
+    /* INIT_DEFAULTS, because these settings back nothing but their own static
+       variables -- there is no hardware whose state could be a better authority
+       than the declaration. It also means the example shows the mode a table
+       usually wants, which is part of what an example is for. */
+    return bitbang_settings_register(TABLE, sizeof(TABLE) / sizeof(TABLE[0]),
+                                     BITBANG_SETTINGS_INIT_DEFAULTS);
 }

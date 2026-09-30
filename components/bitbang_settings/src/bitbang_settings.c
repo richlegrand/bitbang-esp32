@@ -9,6 +9,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "bitbang_settings.h"
+#include "settings_private.h"
 
 static const char *TAG = "bb_settings";
 
@@ -22,6 +23,10 @@ static struct {
     size_t count;
 } s_tables[MAX_TABLES];
 static size_t s_table_count;
+
+/* Defined below registration, which is near the top because it is what a
+ * reader looks for first. */
+static const bitbang_setting_t *find(const char *key);
 
 /* What a setter asked to have re-read, belonging to the write in progress.
  *
@@ -74,6 +79,13 @@ static SemaphoreHandle_t s_lock;
 static inline void lock(void)   { if (s_lock) xSemaphoreTakeRecursive(s_lock, portMAX_DELAY); }
 static inline void unlock(void) { if (s_lock) xSemaphoreGiveRecursive(s_lock); }
 
+/* The same pair as plain functions, because persist.c holds this across a
+ * flush and an inline one does not cross a translation unit. Wrappers rather
+ * than a rename, so the eight call sites in here stay as short as what they
+ * are doing deserves. */
+void bb_settings_lock(void)   { lock(); }
+void bb_settings_unlock(void) { unlock(); }
+
 void bitbang_settings_invalidate(const char *group)
 {
     s_invalidate_group = group;
@@ -81,7 +93,8 @@ void bitbang_settings_invalidate(const char *group)
 }
 
 esp_err_t bitbang_settings_register(const bitbang_setting_t *settings,
-                                  size_t count)
+                                  size_t count,
+                                  bitbang_settings_init_t init)
 {
     if (settings == NULL || count == 0) {
         return ESP_ERR_INVALID_ARG;
@@ -99,9 +112,30 @@ esp_err_t bitbang_settings_register(const bitbang_setting_t *settings,
             return ESP_ERR_NO_MEM;
         }
     }
+    /* Before the table is visible, so a duplicate is reported against the
+     * table that brought it rather than found later by whichever lookup got
+     * there first. Two settings under one key were always ambiguous -- find()
+     * returns the earlier and the later one is unreachable -- and saving makes
+     * it worse, because they would share a slot in NVS and overwrite each
+     * other. Reported and left alone: refusing the whole table over one key
+     * would take a device's entire page away. */
+    for (size_t i = 0; i < count; i++) {
+        if (find(settings[i].key) != NULL) {
+            ESP_LOGE(TAG, "%s: already declared by another table; "
+                          "the earlier one wins and this one is unreachable",
+                     settings[i].key);
+        }
+    }
+
     s_tables[s_table_count].settings = settings;
     s_tables[s_table_count].count = count;
     s_table_count++;
+
+    /* Read the defaults, then apply -- the declared ones if this table asked
+     * for them, the saved ones always. All of it in one place and in that
+     * order; see bb_persist_adopt, and the note on this function in the
+     * header. */
+    bb_persist_adopt(settings, count, init);
     return ESP_OK;
 }
 
@@ -117,9 +151,38 @@ static const bitbang_setting_t *find(const char *key)
     return NULL;
 }
 
+/*
+ * A setting's default: what its table declared, or failing that what it read as
+ * when its table was registered.
+ *
+ * Everything that asks about a default goes through here rather than reading
+ * `defval`, because from outside this module the two are the same thing. A page
+ * shows one, reset applies one, and neither has any business knowing that a
+ * camera's twenty-two came off the sensor at boot while its framesize was
+ * written down by hand.
+ *
+ * The table is const to us -- it is somebody's static array -- so the taken
+ * ones live beside it rather than in it, and the index comes from the pointer's
+ * offset into the table it belongs to.
+ */
+static const char *default_of(const bitbang_setting_t *s)
+{
+    if (s == NULL) {
+        return NULL;
+    }
+    if (s->defval != NULL) {
+        return s->defval;
+    }
+    /* Nothing declared, so whatever it read as when its table registered --
+     * which persist.c took down and is the only thing that remembers. From
+     * here on out the two are the same thing: a page shows one, reset applies
+     * one, and neither has any business knowing which kind it got. */
+    return bb_persist_default(s);
+}
+
 /* -- the declaration -- */
 
-static bool writable(const bitbang_setting_t *s)
+bool bb_setting_writable(const bitbang_setting_t *s)
 {
     if (s->readonly) {
         return false;
@@ -202,7 +265,8 @@ static cJSON *describe(const bitbang_setting_t *s)
      * and may offer a revert, and both want the same string the table wrote.
      * Absent when there is no default, which is how a page knows not to
      * offer one. */
-    if (s->defval != NULL) cJSON_AddStringToObject(o, "d", s->defval);
+    const char *dflt = default_of(s);
+    if (dflt != NULL) cJSON_AddStringToObject(o, "d", dflt);
 
     switch (s->type) {
     case BITBANG_SETTING_BOOL:
@@ -250,7 +314,7 @@ static cJSON *describe(const bitbang_setting_t *s)
     /* This value moves with nobody writing it, so the version counter says
      * nothing about it. A page that wants it current has to ask. */
     if (s->live) cJSON_AddBoolToObject(o, "live", true);
-    if (!writable(s)) {
+    if (!bb_setting_writable(s)) {
         if (s->ro_reason) cJSON_AddStringToObject(o, "ro", s->ro_reason);
         else              cJSON_AddBoolToObject(o, "ro", true);
     }
@@ -404,7 +468,7 @@ static esp_err_t dispatch_value(const bitbang_setting_t *s, const cJSON *v,
 {
     /* Re-checked here, never trusted from the caller: the declaration is a
      * rendering hint and the request arrives from whatever asked. */
-    if (!writable(s)) {
+    if (!bb_setting_writable(s)) {
         snprintf(err, errlen, "%s", s->ro_reason ? s->ro_reason : "read-only");
         return ESP_ERR_NOT_SUPPORTED;
     }
@@ -511,13 +575,19 @@ static esp_err_t dispatch_value(const bitbang_setting_t *s, const cJSON *v,
  * forgot. Every door -- a POST, a reset, an import, bitbang_settings_set from
  * the application -- reaches a write only through here, which is the property
  * that makes a single counter believable. */
-static esp_err_t apply_value(const bitbang_setting_t *s, const cJSON *v,
-                             char *err, size_t errlen)
+esp_err_t bb_setting_apply(const bitbang_setting_t *s, const cJSON *v,
+                           char *err, size_t errlen)
 {
     lock();
     esp_err_t rc = dispatch_value(s, v, err, errlen);
     if (rc == ESP_OK) {
         s_version++;
+        /* After the setter said yes, never before: flash has no business
+         * remembering a value the hardware refused. Reading the value back
+         * rather than saving `v` for the same reason -- a setter is entitled to
+         * clamp or round what it was given, and what comes back is what the
+         * device will actually be restored to. */
+        bb_persist_on_write(s);
     }
     unlock();
     return rc;
@@ -597,7 +667,7 @@ esp_err_t bitbang_settings_import(const cJSON *doc, int *applied, int *skipped)
             /* Readonly keys are expected, not anomalies. Export carries them
                on purpose, so counting them as skipped would report "6
                applied, 5 skipped" on a clean round trip and read as damage. */
-            if (!writable(s)) {
+            if (!bb_setting_writable(s)) {
                 expected++;
                 continue;
             }
@@ -607,7 +677,7 @@ esp_err_t bitbang_settings_import(const cJSON *doc, int *applied, int *skipped)
                information rather than a reason to discard the rest of the
                document -- and nothing can be rolled back once a setter has
                touched hardware. */
-            esp_err_t rc = apply_value(s, v, err, sizeof(err));
+            esp_err_t rc = bb_setting_apply(s, v, err, sizeof(err));
             if (rc == ESP_OK) {
                 ok++;
             } else {
@@ -629,26 +699,27 @@ esp_err_t bitbang_settings_import(const cJSON *doc, int *applied, int *skipped)
     return ESP_OK;
 }
 
-/* A declared default as a value of the setting's own type.
+/* Text as a value of the setting's own type.
  *
- * The same text a caller would have sent, so it goes through apply_value
- * like anything else -- which means a default outside its own declared range
- * is refused rather than quietly applied, and the table author hears about
- * it the first time anyone resets. */
-static cJSON *defval_of(const bitbang_setting_t *s)
+ * The one parser for the three places a value arrives as a string: a declared
+ * default, a default read at registration, and a value loaded back out of NVS.
+ * All three then go through bb_setting_apply like anything else -- which means a
+ * value outside its own declared range is refused rather than quietly applied,
+ * and whoever wrote it down hears about it. */
+cJSON *bb_setting_text_as_value(const bitbang_setting_t *s, const char *text)
 {
-    if (s->defval == NULL) {
+    if (text == NULL) {
         return NULL;
     }
     switch (s->type) {
     case BITBANG_SETTING_BOOL:
-        return cJSON_CreateBool(strcmp(s->defval, "true") == 0 ||
-                                strcmp(s->defval, "1") == 0);
+        return cJSON_CreateBool(strcmp(text, "true") == 0 ||
+                                strcmp(text, "1") == 0);
     case BITBANG_SETTING_INT:
-        return cJSON_CreateNumber((double) strtol(s->defval, NULL, 10));
+        return cJSON_CreateNumber((double) strtol(text, NULL, 10));
     case BITBANG_SETTING_ENUM:
     case BITBANG_SETTING_STR:
-        return cJSON_CreateString(s->defval);
+        return cJSON_CreateString(text);
     case BITBANG_SETTING_ACTION:
     default:
         return NULL;            /* a verb has no value to go back to */
@@ -657,12 +728,12 @@ static cJSON *defval_of(const bitbang_setting_t *s)
 
 static esp_err_t reset_one(const bitbang_setting_t *s, char *err, size_t errlen)
 {
-    cJSON *v = defval_of(s);
+    cJSON *v = bb_setting_text_as_value(s, default_of(s));
     if (v == NULL) {
         snprintf(err, errlen, "no default");
         return ESP_ERR_INVALID_STATE;
     }
-    esp_err_t rc = apply_value(s, v, err, errlen);
+    esp_err_t rc = bb_setting_apply(s, v, err, errlen);
     cJSON_Delete(v);
     return rc;
 }
@@ -678,7 +749,7 @@ esp_err_t bitbang_settings_reset(const char *key, const char *group)
         }
         esp_err_t rc = reset_one(s, err, sizeof(err));
         if (rc == ESP_OK) {
-            ESP_LOGI(TAG, "reset %s to %s", s->key, s->defval);
+            ESP_LOGI(TAG, "reset %s to %s", s->key, default_of(s));
         }
         return rc;
     }
@@ -691,7 +762,7 @@ esp_err_t bitbang_settings_reset(const char *key, const char *group)
     for (size_t t = 0; t < s_table_count; t++) {
         for (size_t i = 0; i < s_tables[t].count; i++) {
             const bitbang_setting_t *s = &s_tables[t].settings[i];
-            if (s->defval == NULL) {
+            if (default_of(s) == NULL) {
                 continue;
             }
             if (group != NULL &&
@@ -728,14 +799,14 @@ esp_err_t bitbang_settings_set(const char *key, const cJSON *value,
         snprintf(err, errlen, "unknown");
         return ESP_ERR_NOT_FOUND;
     }
-    esp_err_t rc = apply_value(s, value, err, errlen);
+    esp_err_t rc = bb_setting_apply(s, value, err, errlen);
     if (rc == ESP_OK) {
         ESP_LOGI(TAG, "set %s", key);
     }
     return rc;
 }
 
-/* Status for a failure from apply_value, so the two doors agree on which
+/* Status for a failure from bb_setting_apply, so the two doors agree on which
  * refusals are the caller's fault. */
 static int status_for(esp_err_t rc, const char *err)
 {
@@ -949,3 +1020,4 @@ char *bitbang_settings_handle(const char *method, const char *query,
     *status = 200;
     return doc;
 }
+

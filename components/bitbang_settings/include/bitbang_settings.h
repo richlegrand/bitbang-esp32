@@ -162,19 +162,50 @@ typedef struct bitbang_setting {
      * its own declaration is refused like any other bad value, which is the
      * right way to find out.
      *
-     * NULL means there is no default, and reset skips the setting rather than
-     * inventing one. That is the honest answer for a readonly identity, or a
-     * server address whose default is a build-time constant this module has
-     * no business restating. An ACTION has no value and so no default.
+     * NULL does not mean there is no default. For anything writable it means
+     * "whatever this reads as at startup", which registration takes down and
+     * uses from then on -- see bitbang_settings_register. A table only has to
+     * write a default down when it wants one *other* than the value the device
+     * comes up with: a framesize the application chose rather than inherited,
+     * a log level that should go back to the shipped one.
      *
-     * This is what reset means, not what the value is at boot: an owner loads
-     * from NVS in its own init, so at boot the value is usually a saved one. */
+     * That leaves nothing to state for a value that lives in hardware. It was
+     * stated as nothing, once, and the result was a "Restore defaults" button
+     * that moved two of a camera's twenty-four rows and reported success.
+     *
+     * A readonly setting and an ACTION still have no default, declared or
+     * taken: there is nothing to write a value back through. */
     const char *defval;
 
     bool secret;                /* STR: never send the value back */
     bool reboot;                /* takes effect after a restart */
     bool readonly;              /* not editable; ro_reason says why */
     const char *ro_reason;
+
+    /*
+     * Do not keep this value across a reboot.
+     *
+     * Saving is the default, because a setting that forgets is not much of a
+     * setting. The camera made the case: its sensor is reprogrammed from
+     * scratch by the driver every boot, so every control on its page quietly
+     * reverted, and a device on a shelf loses the only settings anybody
+     * bothered to change.
+     *
+     * Nothing needs this today. The cases that will are worth naming, since
+     * each one is a value this module would otherwise be wrong about:
+     *
+     *  - a value whose owner already keeps it somewhere of its own, which would
+     *    be written in two places and disagree with itself as soon as one of
+     *    them was edited;
+     *  - a secret, whose owner may well prefer to choose where it is kept
+     *    rather than have it land in this module's namespace as plain text;
+     *  - something meant for this session only.
+     *
+     * A readonly setting, an ACTION and a `live` value need not say so. The
+     * first two have nothing to write a value back through, and the third is a
+     * reading rather than a choice, so none of the three is ever saved.
+     */
+    bool no_save;
 
     /* This value changes with nobody writing it: uptime, free memory, an
      * address acquired by DHCP.
@@ -225,12 +256,86 @@ typedef struct bitbang_setting {
 
 } bitbang_setting_t;
 
-/* Register a table. The table must outlive the call -- it is kept by
+/*
+ * What a table's settings should be worth at startup, when nothing has been
+ * saved for them yet.
+ *
+ * Only ever the fallback. A setting with a value in the store gets that value
+ * whichever of these is chosen -- the whole point of keeping it was that it
+ * outranks anything the device or the table would otherwise have said.
+ *
+ * So there are two questions here and they are deliberately separate: what the
+ * device does on its very first boot, and what it does on every boot after
+ * somebody configured it. This answers the first.
+ */
+typedef enum {
+    /*
+     * Leave everything where it is, and take what the getters report.
+     *
+     * Right when something else has already put the hardware in a known state
+     * and this table is a window onto it. Costs nothing at startup -- no
+     * setter runs -- and the risk is the mirror image: a table that declares a
+     * default nobody applied describes a device that is not in that state, and
+     * a page will happily report the difference as fact.
+     */
+    BITBANG_SETTINGS_INIT_AS_FOUND = 0,
+
+    /*
+     * Put the device into the state the table declares.
+     *
+     * Every setting with a declared `defval` and nothing saved is applied
+     * through its own setter, so after registration the declaration and the
+     * device agree by construction rather than by everyone remembering to keep
+     * them in step. This is what to pick when the table is meant to be the
+     * authority on how the thing comes up -- which is usually, because a table
+     * that bothered to write a default down generally meant it.
+     *
+     * A value already equal to its default is not written, so this costs a
+     * read per row and a setter call only where the two differ. It is not free
+     * of consequence, though: a setter runs at startup, and some of them do
+     * more than set a register -- a camera's framesize reprograms the sensor.
+     * Applying a default that the hardware cannot reach from where it is (a
+     * frame size larger than the buffers allocated at init) fails here and is
+     * logged, which is the right place to find out.
+     */
+    BITBANG_SETTINGS_INIT_DEFAULTS,
+} bitbang_settings_init_t;
+
+/*
+ * Register a table. The table must outlive the call -- it is kept by
  * reference, not copied, because these are static in practice and copying
  * would put a second authority on the heap. Tables register in order and
- * render in order, which is how tab order is decided. */
+ * render in order, which is how tab order is decided.
+ *
+ * Three things happen here, in this order, and the order is the whole of why
+ * they are in one place:
+ *
+ *   1. every writable setting that declared no `defval` is read once, and
+ *      that reading becomes its default;
+ *   2. with INIT_DEFAULTS, every setting that declared one and has nothing
+ *      saved is put into it;
+ *   3. every setting with a saved value gets it applied.
+ *
+ * Steps 2 and 3 go through the same dispatch a POST would, so a setter runs,
+ * a range is checked, and the result is saved like any other write.
+ *
+ * Read first. So "restore defaults" means the state the device came up in, even
+ * for a setting about to be set to something a person chose three reboots ago:
+ * the reading is taken before that value lands. Split across two layers, that
+ * ordering is a trap for every caller in turn; here it is arranged once.
+ *
+ * Which means: call this when the thing being configured is ready to be read
+ * and written. For a camera that is after esp_camera_init, because before it
+ * every getter answers for a sensor nobody has programmed.
+ *
+ * A setting that should not be saved says `no_save`. A saved value that no
+ * longer fits its declaration -- a range narrowed by a later build, a choice
+ * withdrawn -- is refused by the same check that would refuse it from a POST,
+ * and logged rather than applied.
+ */
 esp_err_t bitbang_settings_register(const bitbang_setting_t *settings,
-                                  size_t count);
+                                  size_t count,
+                                  bitbang_settings_init_t init);
 
 /* Hold a tag at or below `ceiling`, and keep it there when the log level
  * setting later raises everything.
@@ -296,7 +401,7 @@ esp_err_t bitbang_settings_set(const char *key, const cJSON *value,
 cJSON *bitbang_settings_get(const char *key);
 
 /*
- * Put settings back to their declared defaults.
+ * Put settings back to their defaults -- declared, or read at registration.
  *
  *   (key, NULL)    that one setting
  *   (NULL, group)  every setting on that tab
@@ -304,22 +409,45 @@ cJSON *bitbang_settings_get(const char *key);
  *
  * Generic, so a table does not hand-roll its own reset and get it subtly
  * different from the declaration the page is rendering. The value goes
- * through the same dispatch as any other write, so the setter runs and the
- * hardware and any persistence follow without this knowing how either works.
+ * through the same dispatch as any other write, so the setter runs and it is
+ * saved, without this knowing how either works.
+ *
+ * Which means a reset is kept like any other write: what the device comes up
+ * with next boot is what the reset put there, and no separate "forget the
+ * saved values" step is needed or offered.
  *
  * The group form is what a page offers: a "restore defaults" button belongs
  * on the tab it applies to, because a button's scope should be visible from
  * where it sits, and one floating above the tab bar is not.
  *
  * For one key: ESP_OK, ESP_ERR_NOT_FOUND if there is no such setting,
- * ESP_ERR_INVALID_STATE if it declares no default, or whatever refused it.
- * For a group or for everything: always ESP_OK. One setting refusing is not a
- * reason to leave the rest as they were, and the refusals are logged.
- *
- * An owner that wants defaults applied at first boot can have them without a
- * second mechanism: register, then call this when its NVS namespace is empty.
+ * ESP_ERR_INVALID_STATE if it has no default at all -- readonly, or an ACTION
+ * -- or whatever refused it. For a group or for everything: always ESP_OK. One
+ * setting refusing is not a reason to leave the rest as they were, and the
+ * refusals are logged.
  */
 esp_err_t bitbang_settings_reset(const char *key, const char *group);
+
+/*
+ * Write out anything set in the last second and a half.
+ *
+ * Writes are batched, because a dragged slider is one setting written about
+ * three times a second with a different value each time and only the value it
+ * is let go on is of any interest. So a write marks the setting and a timer
+ * puts it in the store shortly after the last one -- which leaves a window
+ * where the newest value is in the device but not yet in flash.
+ *
+ * Call this before deliberately ending that window: a restart, an OTA switching
+ * partitions, a power-down a device can see coming. Nobody has to call it to be
+ * correct in the ordinary case, and calling it when nothing is pending costs a
+ * walk over the tables.
+ *
+ * No status, because there is nothing a caller could do about a store that
+ * would not take a value -- and a function returning a code it never varies
+ * teaches people to stop reading codes. A failure is logged by the store,
+ * against the key it happened to.
+ */
+void bitbang_settings_flush(void);
 
 /*
  * Say, from inside a setter, that other settings changed with this one.

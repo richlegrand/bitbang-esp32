@@ -50,10 +50,12 @@ static const char *TAG = "camera_settings";
 
 #define GROUP "Camera"
 
-/* Every getter reads s->status, which the driver keeps in step with the
- * registers, and every setter calls the driver and reports what it said. The
- * range was already checked against the declaration before we are called, so
- * anything left is the sensor's own refusal.
+/* Almost every getter reads s->status, which the driver mostly keeps in step
+ * with the registers, and every setter calls the driver and reports what it
+ * said. The range was already checked against the declaration before we are
+ * called, so anything left is the sensor's own refusal.
+ *
+ * "Mostly": aec2 is the exception and reads the register instead. See it below.
  *
  * A macro because the alternative is 24 pairs of five identical lines, where
  * the interesting part of each is three tokens. Spelling them out would bury
@@ -78,12 +80,10 @@ static const char *TAG = "camera_settings";
         return ESP_OK;                                                         \
     }
 
-#define CAM_BOOL(name, field, setter)                                          \
-    static bool name##_get(void)                                               \
-    {                                                                          \
-        sensor_t *s = esp_camera_sensor_get();                                  \
-        return s ? s->status.field != 0 : false;                               \
-    }                                                                          \
+/* The setter on its own, because aec2 needs this half and writes its own
+ * getter. Only the setter is separable: a third macro for the getter would have
+ * had exactly one caller, CAM_BOOL, which is a name for nothing. */
+#define CAM_BOOL_SET(name, setter)                                             \
     static esp_err_t name##_set(bool v, char *err, size_t errlen)              \
     {                                                                          \
         sensor_t *s = esp_camera_sensor_get();                                 \
@@ -98,6 +98,14 @@ static const char *TAG = "camera_settings";
         return ESP_OK;                                                         \
     }
 
+#define CAM_BOOL(name, field, setter)                                          \
+    static bool name##_get(void)                                               \
+    {                                                                          \
+        sensor_t *s = esp_camera_sensor_get();                                 \
+        return s ? s->status.field != 0 : false;                               \
+    }                                                                          \
+    CAM_BOOL_SET(name, setter)
+
 CAM_INT (brightness, brightness, set_brightness)
 CAM_INT (contrast,   contrast,   set_contrast)
 CAM_INT (saturation, saturation, set_saturation)
@@ -108,16 +116,70 @@ CAM_INT (agc_gain,   agc_gain,   set_agc_gain)
 CAM_BOOL(hmirror,  hmirror,  set_hmirror)
 CAM_BOOL(vflip,    vflip,    set_vflip)
 CAM_BOOL(aec,      aec,      set_exposure_ctrl)
-CAM_BOOL(aec2,     aec2,     set_aec2)
 CAM_BOOL(agc,      agc,      set_gain_ctrl)
-CAM_BOOL(awb,      awb,      set_whitebal)
-CAM_BOOL(awb_gain, awb_gain, set_awb_gain)
+/* No CAM_BOOL for awb or awb_gain: neither is a control any more, and the one
+   that replaced them drives all three sensor calls itself. */
 CAM_BOOL(bpc,      bpc,      set_bpc)
 CAM_BOOL(wpc,      wpc,      set_wpc)
 CAM_BOOL(raw_gma,  raw_gma,  set_raw_gma)
 CAM_BOOL(lenc,     lenc,     set_lenc)
 CAM_BOOL(dcw,      dcw,      set_dcw)
 CAM_BOOL(colorbar, colorbar, set_colorbar)
+
+/* -- night mode, whose cached status is not to be trusted -- */
+
+/*
+ * The one getter that reads a register instead of s->status, because for this
+ * bit the driver's two halves disagree. set_aec2 stores what it was told and
+ * writes the bit inverted:
+ *
+ *     sensor->status.aec2 = enable;
+ *     set_reg_bits(sensor, BANK_DSP, CTRL0, 6, 1, enable?0:1);
+ *
+ * while init_status, which runs once at the end of esp_camera_init, reads it
+ * straight:
+ *
+ *     sensor->status.aec2 = get_reg_bits(sensor, BANK_DSP, CTRL0, 6, 1);
+ *
+ * So a device reports the opposite of what it is doing until someone writes the
+ * setting, after which the two agree again. arduino-esp32's CameraWebServer
+ * prints status.aec2 as well, so its AEC DSP checkbox has always done this --
+ * which is presumably why nobody has fixed the driver.
+ *
+ * Here and not there because esp32-camera is a dependency we do not carry
+ * patches against, and a page that chose to show a bit is the thing that owes
+ * the truth about it.
+ *
+ * 0xC2 is CTRL0 and bit 6 is its AEC_SEL. get_reg takes the bank in bit 8 of
+ * the address and BANK_DSP is 0, so the address is the bare register. Both
+ * names are in the driver's private_include and not ours to include, hence the
+ * literals.
+ */
+#define OV2640_CTRL0          0xC2
+#define OV2640_CTRL0_AEC_SEL  0x40
+
+CAM_BOOL_SET(aec2, set_aec2)
+
+static bool aec2_get(void)
+{
+    sensor_t *s = esp_camera_sensor_get();
+    if (s == NULL) {
+        return false;
+    }
+    /* Only the OV2640 is wrong in this particular way -- another sensor's
+       set_aec2 writes a different register with its own polarity, and reading
+       0xC2 there would answer about something else entirely. */
+    if (s->id.PID != OV2640_PID || s->get_reg == NULL) {
+        return s->status.aec2 != 0;
+    }
+    int v = s->get_reg(s, OV2640_CTRL0, OV2640_CTRL0_AEC_SEL);
+    if (v < 0) {
+        /* A failed read, not a value. Neither answer is right; "off" at least
+           does not claim a mode is running when we could not find out. */
+        return false;
+    }
+    return (v & OV2640_CTRL0_AEC_SEL) == 0;
+}
 
 /* -- quality, which is the sensor's register upside down -- */
 
@@ -168,6 +230,9 @@ static const char *const EFFECTS[] = {
 static const char *const CEILINGS[] = {
     "2x", "4x", "8x", "16x", "32x", "64x", "128x", NULL,
 };
+/* The names the sensor's wb_mode register uses, index 0..4. Not a control of
+ * its own any more -- see WHITE_BALANCE below -- but still the mapping from
+ * register value to name, so it stays here with the other two. */
 static const char *const WB_MODES[] = {
     "Auto", "Sunny", "Cloudy", "Office", "Home", NULL,
 };
@@ -214,7 +279,86 @@ static const char *name_at(const char *const *names, int i)
 
 CAM_ENUM(special_effect, special_effect, set_special_effect, EFFECTS)
 CAM_ENUM(gainceiling,    gainceiling,    set_gainceiling,    CEILINGS)
-CAM_ENUM(wb_mode,        wb_mode,        set_wb_mode,        WB_MODES)
+
+/* -- white balance, as one control instead of three -- */
+
+/*
+ * The ESP32-CAM page has three: AWB, AWB Gain, and WB Mode. They are three
+ * because the sensor has three bits, not because there are three decisions.
+ *
+ *     awb      -> CTRL1 bit 3, the algorithm that computes per-channel gains
+ *     awb_gain -> CTRL1 bit 2, the stage that applies them
+ *     wb_mode  -> 0xC7 bit 6, plus three literals into 0xCC, 0xCD and 0xCE --
+ *                 the red, green and blue gain registers. Set for any named
+ *                 light, clear for Auto.
+ *
+ * Laid out that way, Mode's "Auto" and the AWB checkbox say the same thing
+ * twice, a named light does nothing at all unless AWB Gain is on -- which is
+ * why upstream's page hides Mode behind it -- and a preset is liable to be
+ * recomputed away by an algorithm nobody turned off. Three controls, one of
+ * them redundant, one of them inert on its own, and two orderings that give
+ * different pictures.
+ *
+ * There is one decision here: where the gains come from. Nowhere, the sensor,
+ * or a named light. So one control with those choices, which is every state the
+ * hardware has, once each:
+ *
+ *     Off      stage off, and the algorithm too -- it has nothing to feed
+ *     Auto     stage on, algorithm on, manual select off
+ *     a light  stage on, algorithm off, manual select on, preset gains written
+ *
+ * The algorithm goes off for a named light deliberately. Upstream leaves it
+ * running, and a running AWB is entitled to recompute the gains a preset just
+ * wrote.
+ *
+ * This is a departure from the vocabulary the rest of this table matches on
+ * purpose, and the reason for the departure is the same one that made the
+ * vocabulary worth matching: someone should find the control they are looking
+ * for. Three switches encoding a redundant two-bit state is not that.
+ */
+static const char *const WHITE_BALANCE[] = {
+    "Off", "Auto", "Sunny", "Cloudy", "Office", "Home", NULL,
+};
+
+static const char *white_balance_get(void)
+{
+    sensor_t *s = esp_camera_sensor_get();
+    if (s == NULL || !s->status.awb_gain) {
+        return "Off";               /* nothing is applied, whatever computed it */
+    }
+    /* wb_mode 0 is the register's own "Auto" and names the same thing this
+       control's "Auto" does, so one table serves both after the offset. */
+    return name_at(WB_MODES, (int) s->status.wb_mode);
+}
+
+static esp_err_t white_balance_set(const char *v, char *err, size_t errlen)
+{
+    sensor_t *s = esp_camera_sensor_get();
+    if (s == NULL) {
+        snprintf(err, errlen, "no camera");
+        return ESP_FAIL;
+    }
+
+    const bool off   = strcmp(v, "Off") == 0;
+    const bool auto_ = strcmp(v, "Auto") == 0;
+    const long mode  = off ? 0 : index_of(WB_MODES, v);
+    if (mode < 0) {
+        /* The registry already checked v against WHITE_BALANCE, so a name that
+           is in that list and not in WB_MODES means the two have drifted. */
+        snprintf(err, errlen, "no such light");
+        return ESP_FAIL;
+    }
+
+    /* The algorithm first, so it is not running while the gains change, and the
+       gains last, so nothing recomputes them after they land. */
+    if (s->set_whitebal(s, auto_ ? 1 : 0) < 0
+        || s->set_awb_gain(s, off ? 0 : 1) < 0
+        || s->set_wb_mode(s, (int) mode) < 0) {
+        snprintf(err, errlen, "the sensor refused it");
+        return ESP_FAIL;
+    }
+    return ESP_OK;
+}
 
 /* -- framesize, whose numbers are not its own -- */
 
@@ -308,6 +452,19 @@ static void gainceiling_refine(bitbang_setting_view_t *v)
     }
 }
 
+/* Automatic exposure is the only thing that disables this one. Automatic gain
+ * does not, though it is what makes the slider look broken: with AEC off and
+ * AGC on, shortening the exposure makes the frame darker, the gain loop reads
+ * the same luminance windows AEC was reading and pushes gain up to hit the same
+ * target, and the picture comes back to where it was. How much of the change it
+ * can absorb is the gain ceiling, which is 2x out of the box: the sensor's own
+ * init table asks for 8x and esp_camera_init overrides it to GAINCEILING_2X for
+ * this sensor, right before it reads the status back. So one stop by default,
+ * and as much as seven if Gain ceiling is raised.
+ *
+ * Not disabled, because the setting does work -- drag it to zero and the frame
+ * goes black, which is how this was confirmed. A control that works is the
+ * wrong thing to grey out, so the hint says it instead. */
 static void aec_value_refine(bitbang_setting_view_t *v)
 {
     if (aec_get()) {
@@ -316,13 +473,13 @@ static void aec_value_refine(bitbang_setting_view_t *v)
     }
 }
 
-static void wb_mode_refine(bitbang_setting_view_t *v)
-{
-    if (!awb_gain_get()) {
-        v->enabled = false;
-        v->why = "only applies while white balance gain is on";
-    }
-}
+/* There was a fourth hook here, greying Mode out while white balance gain was
+ * off. Folding the three white balance controls into one took the dependency
+ * with it: there is nothing left to be inconsistent with. Worth noticing that a
+ * refine hook can be a sign the controls are wrong rather than that they need
+ * explaining -- two of the three remaining ones describe a real relationship
+ * between separate decisions, and that one was describing an accident of how
+ * many bits the sensor uses. */
 
 /* A master's setter has to say that its dependents changed, or the row that
  * just went inert keeps rendering as live until something else refetches. The
@@ -342,22 +499,19 @@ static esp_err_t aec_set_and_tell(bool v, char *err, size_t errlen)
     return rc;
 }
 
-static esp_err_t awb_gain_set_and_tell(bool v, char *err, size_t errlen)
-{
-    esp_err_t rc = awb_gain_set(v, err, errlen);
-    if (rc == ESP_OK) bitbang_settings_invalidate(NULL);
-    return rc;
-}
-
 /*
  * One tab, six sections, in the order the ESP32-CAM page has always used -- so
  * the control someone is looking for is where they expect it.
  *
- * Defaults are what camera_init configures, which is what "restore defaults"
- * should mean on this device: VGA, and jpeg_quality 12, which is 52 in the
- * declared scale. The rest have no default here, because the sensor's own
- * power-on values are the driver's business and this table inventing them would
- * make "restore defaults" mean something different from "as the camera starts".
+ * Two rows declare a default: framesize and quality, the two camera_init
+ * chooses rather than inherits. The other twenty-two declare none, which means
+ * "whatever this reads as at startup" -- bitbang_settings_register takes that
+ * down, and this table does not have to state a sensor's power-on values or
+ * have an opinion about them.
+ *
+ * Nothing here saves anything either. Every writable setting is kept across a
+ * reboot because that is the module's default, and the sensor forgetting all of
+ * it on every boot is what made it the default.
  */
 static const bitbang_setting_t CAMERA[] = {
     /* -- Resolution -- */
@@ -442,7 +596,8 @@ static const bitbang_setting_t CAMERA[] = {
         .key = "aec_value", .type = BITBANG_SETTING_INT, .group = GROUP,
         .section = "Exposure", .name = "Exposure", .render = "slider",
         .hint = "Exposure held by hand. Longer is brighter and blurs movement "
-                "more",
+                "more. Turn Automatic gain off too, or it raises the gain to "
+                "cancel the change and the picture looks the same",
         .min = 0, .max = 1200, .step = 1,
         .get_int = aec_value_get, .set_int = aec_value_set,
         .refine = aec_value_refine,
@@ -474,25 +629,20 @@ static const bitbang_setting_t CAMERA[] = {
     },
 
     /* -- White balance -- */
+    /* One row where the ESP32-CAM page has three. See WHITE_BALANCE above for
+       what the three were and why they are not three decisions. */
     {
-        .key = "awb", .type = BITBANG_SETTING_BOOL, .group = GROUP,
-        .section = "White balance", .name = "Automatic white balance",
-        .hint = "Corrects the color cast of whatever light you are in",
-        .get_bool = awb_get, .set_bool = awb_set,
-    },
-    {
-        .key = "awb_gain", .type = BITBANG_SETTING_BOOL, .group = GROUP,
-        .section = "White balance", .name = "White balance gain",
-        .hint = "Lets white balance move the per-channel gains, and is what the "
-                "Mode presets act on",
-        .get_bool = awb_gain_get, .set_bool = awb_gain_set_and_tell,
-    },
-    {
-        .key = "wb_mode", .type = BITBANG_SETTING_ENUM, .group = GROUP,
-        .section = "White balance", .name = "Mode", .choices = WB_MODES,
-        .hint = "A named light source to assume instead of working it out",
-        .get_str = wb_mode_get, .set_str = wb_mode_set,
-        .refine = wb_mode_refine,
+        .key = "white_balance", .type = BITBANG_SETTING_ENUM, .group = GROUP,
+        /* "Source" rather than "White balance", which the heading above it
+           already says. The heading stays even over one row: it is what makes
+           this findable by the name everyone knows it by, and losing it would
+           leave the row under Gain with nothing to separate them. */
+        .section = "White balance", .name = "Source",
+        .choices = WHITE_BALANCE,
+        .hint = "Where the red, green and blue gains come from. Auto lets the "
+                "sensor judge the light; a named light is a fixed set of three "
+                "gains for it; Off applies none",
+        .get_str = white_balance_get, .set_str = white_balance_set,
     },
 
     /* -- Correction -- */
@@ -544,6 +694,27 @@ esp_err_t camera_settings_register(void)
     }
     FRAMESIZE_NAMES[FRAMESIZE_COUNT] = NULL;
 
+    /* Called after esp_camera_init, which is why app_main starts the camera
+       server first -- and it matters more than it looks. Registration is where
+       every setting that declared no default is read once and that reading
+       becomes its default, and where anything saved on a previous boot is put
+       back. Before the sensor is programmed, both would be answering for a
+       camera that is not there yet. */
+    /* INIT_DEFAULTS, so this table is the authority on how the camera comes up
+       rather than a description of it that might be wrong.
+
+       framesize and quality are the two rows that declare a default, and both
+       were also being set by camera_init -- the same two facts written in two
+       places, free to drift, with the page reporting one and the sensor running
+       the other. Now the table states them and registration applies them, and
+       camera_init's values are just what gets the driver as far as allocating
+       buffers. Which it still has to do: set_framesize cannot go above the size
+       the buffers were allocated for, so camera_init's frame size remains the
+       ceiling this default has to fit under.
+
+       Costs nothing when they already agree, which is the normal case -- a
+       value equal to its default is not written. */
     ESP_LOGI(TAG, "%u sensor controls", (unsigned) (sizeof(CAMERA) / sizeof(CAMERA[0])));
-    return bitbang_settings_register(CAMERA, sizeof(CAMERA) / sizeof(CAMERA[0]));
+    return bitbang_settings_register(CAMERA, sizeof(CAMERA) / sizeof(CAMERA[0]),
+                                     BITBANG_SETTINGS_INIT_DEFAULTS);
 }

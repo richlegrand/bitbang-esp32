@@ -238,6 +238,13 @@ static const bitbang_setting_t BUILTINS[] = {
 
 esp_err_t bitbang_settings_register_builtins(void)
 {
+    /* AS_FOUND, and the one writable builtin is the reason. log_level's setter
+     * calls esp_log_level_set("*", ...), which overwrites every per-tag level
+     * -- including the ceilings bitbang_settings_log_pin installs to keep a
+     * chatty component quiet. Applying its default at startup would undo them
+     * on a device that had asked for nothing. Everything else in this table is
+     * readonly and unaffected either way. */
     return bitbang_settings_register(BUILTINS,
-                                   sizeof(BUILTINS) / sizeof(BUILTINS[0]));
+                                   sizeof(BUILTINS) / sizeof(BUILTINS[0]),
+                                   BITBANG_SETTINGS_INIT_AS_FOUND);
 }
