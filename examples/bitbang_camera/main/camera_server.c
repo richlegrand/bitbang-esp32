@@ -279,14 +279,33 @@ static const char INDEX_HTML[] =
        from the picture it describes -- which is where the signal strength went
        when the line stopped being centered text. */
     "#vid{display:inline-block;max-width:100%;text-align:left}"
-    /* One line under the video, the two ends pushed apart. */
-    "#under{display:flex;align-items:center;justify-content:space-between;"
-    "gap:12px;margin-top:.6rem;color:#888}"
+    /* One line under the video, the two ends pushed apart.
+
+       width:0 with min-width:100% is what keeps it from deciding how wide the
+       box is. #vid shrink-wraps its contents, and this line's contents are an
+       audio player and two numbers -- around 300px whatever the video is doing.
+       At VGA that is narrower than the picture and invisible; drop the sensor to
+       QQVGA and the picture is 160px, so the line became the wider of the two,
+       #vid grew to fit it, and the frame rate sat at the right edge of a box
+       twice the width of the video it was describing. A percentage min-width
+       contributes nothing to that calculation and still fills the box once the
+       video has settled it.
+
+       Which leaves the narrow case wrapping instead: at QQVGA the numbers drop
+       below the player rather than stretching anything. */
+    "#under{display:flex;flex-wrap:wrap;align-items:center;"
+    "justify-content:space-between;gap:4px 12px;margin-top:.6rem;color:#888;"
+    "width:0;min-width:100%}"
     "#a{display:flex;align-items:center;gap:6px;white-space:nowrap}"
     "#s{white-space:nowrap}"
-    /* Its natural width now that it is not in a 300px column. Height pinned so
-       the line under the video does not jump when the player appears. */
-    "audio{height:32px}"
+    /* Narrower than the browser's default, which is around 300px and sized for
+       a player with a seek bar in the middle of it. There is nothing to seek in
+       a live stream, so that middle was empty space between the play button and
+       a volume slider that only reached halfway across the element. 200px is
+       about what the two controls that do something need.
+
+       Height pinned so the line does not jump when the player appears. */
+    "audio{width:200px;height:32px}"
     "</style>"
     /* Both elements name the presentation, "cam", and each ends up bound to
        the component whose codec has a renderer for that tag: the canvas takes
