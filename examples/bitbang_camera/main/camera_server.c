@@ -347,8 +347,16 @@ static const char INDEX_HTML[] =
        Open, a line along its top and a little room under it, so the toolbar
        does not sit flush against whatever ends above it -- the last setting,
        or the line under the video. Folded there is only a button in a corner,
-       and a line across the window above it would be separating nothing. */
-    "#con{flex:1 1 auto;height:auto;min-height:12rem;margin:0 10px 10px;"
+       and a line across the window above it would be separating nothing.
+
+       A basis of 0, not auto. With auto the console's starting size was its
+       content, so it grew a line at a time with the log and never scrolled
+       inside itself: Follow scrolled a box with nothing to scroll, the window
+       scrolled instead, and folding shrank the page and put the window back at
+       the top -- so on reopening, the oldest lines were on screen and what had
+       arrived meanwhile was thousands of pixels below them (2026-10-01). From 0
+       it is the leftover height and no more, and the log scrolls within it. */
+    "#con{flex:1 1 0;height:auto;min-height:12rem;margin:0 10px 10px;"
     "border-top:1px solid #666;padding-top:8px;"
     "color:#ccc;font-size:12px;color-scheme:dark;"
     "--accent:#4a9eff;--dim:#888;--line:#3a3a3a;--bad:#e5484d;--ok:#30a46c}"
