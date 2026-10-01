@@ -43,6 +43,7 @@ static void gain_refine(bitbang_setting_view_t *v)
 
 static const bitbang_setting_t TABLE[] = {
     { .key = "auto", .type = BITBANG_SETTING_BOOL, .group = "G", .defval = "true",
+      .panel = "elsewhere",
       .get_bool = auto_get, .set_bool = auto_set },
     { .key = "gain", .type = BITBANG_SETTING_INT, .group = "G", .section = "Gain",
       .min = 0, .max = 30, .step = 1, .defval = "8",
@@ -155,6 +156,10 @@ static void test_a_declaration_carries_a_revision_and_every_setting(void)
     TEST_ASSERT_EQUAL_INT(2, cJSON_GetArraySize(cJSON_GetObjectItem(d, "settings")));
     rev_of(d);
     TEST_ASSERT_EQUAL_STRING("Gain", cJSON_GetObjectItem(row_for(d, "gain"), "sec")->valuestring);
+    /* A setting that names its panel says so, and one that does not says
+       nothing -- the settings panel reads absent as "mine". */
+    TEST_ASSERT_EQUAL_STRING("elsewhere", cJSON_GetObjectItem(row_for(d, "auto"), "p")->valuestring);
+    TEST_ASSERT_NULL(cJSON_GetObjectItem(row_for(d, "gain"), "p"));
     cJSON_Delete(d);
 }
 

@@ -108,6 +108,14 @@ typedef struct bitbang_setting {
     bitbang_setting_type_t type;
     const char *group;          /* tab label, used verbatim */
 
+    /* Which page renders this setting. NULL, which is almost always, means the
+     * settings panel. A setting that belongs beside something else names that
+     * panel instead -- "console" for log level, which is a control on the log
+     * it changes -- and the settings panel leaves it out. It is still an
+     * ordinary setting everywhere else: written, validated, saved and exported
+     * the same way. Sent as "p". */
+    const char *panel;
+
     /* A heading within the tab, used verbatim. NULL for a row that sits under
      * no heading, which is every row today.
      *

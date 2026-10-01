@@ -231,8 +231,29 @@ static const char INDEX_HTML[] =
     "<meta name=viewport content='width=device-width,initial-scale=1'>"
     "<style>"
     "*{box-sizing:border-box}"
-    "body{margin:0;background:#111;color:#ccc;font:13px system-ui;display:flex;"
-    "flex-wrap:wrap;align-items:flex-start}"
+    /* Two rows: settings and video on top, the console along the bottom, the
+       width of the whole window. The top is as tall as the video column but
+       never less than 60% of the window, and the console takes the rest,
+       never less than a minimum -- so on a short window the page grows past
+       it and the window scrolls. Folding the console gives its height back to
+       the top row, the way folding settings gives the video its width.
+
+       The floor is for the settings column, which shares the top row's height.
+       Sized by the video alone, the camera's resolution decided how many
+       settings fit: at QQVGA the column was 206px tall.
+
+       min-height on body, not height, so it can grow past the window. */
+    "html{height:100%}"
+    "body{margin:0;min-height:100%;background:#111;color:#ccc;font:13px system-ui;"
+    "display:flex;flex-direction:column}"
+    /* A grid rather than a wrapping flex row, for what #side does with it
+       below: a grid item's percentage height resolves against its row, and a
+       flex item's does not. */
+    "#top{flex:none;min-height:60vh;display:grid;grid-template-columns:auto 1fr;"
+    "align-items:start}"
+    /* The console folded is a button, and the top row has the window. */
+    "body:has(#con[data-bb-collapsed]) #top{flex:1}"
+    "@media(max-width:639px){#top{grid-template-columns:1fr}}"
     /* Custom properties cross a shadow boundary where ordinary rules do not, so
        these five are how the panel is told it is in a dark column. It is the
        whole styling contract: appearance here, structure the panel's own. */
@@ -258,17 +279,22 @@ static const char INDEX_HTML[] =
        and standalone it should scroll with the window like any page. The column
        is this page's layout and so is the decision that it scrolls.
        
-       max-height, not height: a short panel then leaves no empty strip with a
-       scrollbar down it, which is why the original rule was dropped when this
-       sidebar briefly held only the audio element.
-       
-       Only when the two sit side by side. Below the wrap width the sidebar is
-       above the video, and a 100vh column there would push the video off
-       screen. overscroll-behavior stops a flick past the end of the settings
-       from carrying on into the page. */
-    "@media(min-width:640px){#side{max-height:100vh;overflow-y:auto;"
+       height:0 and min-height:100% is what bounds it. The height is the row's,
+       which the video column and #top's floor decide: height:0 means the 24
+       settings add nothing to how tall the row is, and min-height then fills
+       it. So the column is as tall as the top row -- the whole window less the
+       button, when the console folds -- and its own scrollbar is at its own
+       right edge. It was max-height:100vh while this
+       page had one row; with the console there, that let the settings make the
+       row tall and the scrollbar went to the edge of the window.
+
+       Only when the two sit side by side. Below that width the sidebar is
+       above the video, and a bounded column there would hide most of it.
+       overscroll-behavior stops a flick past the end of the settings from
+       carrying on into the page. */
+    "@media(min-width:640px){#side{height:0;min-height:100%;overflow-y:auto;"
     "overscroll-behavior:contain}}"
-    "#main{flex:1;min-width:320px;padding:10px;text-align:center}"
+    "#main{min-width:320px;padding:10px;text-align:center}"
     /* #m is the img the LAN path swaps in for the canvas, and it is now inside
        a shrink-to-fit box, so it needs the same cap or a large frame sets the
        box's width and the video runs off the side. */
@@ -306,6 +332,27 @@ static const char INDEX_HTML[] =
 
        Height pinned so the line does not jump when the player appears. */
     "audio{width:200px;height:32px}"
+    /* The console, the bottom row. The same five properties the settings column
+       gets, for the same reason, and color-scheme because this page is dark
+       whatever the viewer's system is -- without it the panel's scrollbar and
+       checkbox follow the OS and come out light on a dark page.
+
+       Open, it takes all the height the top row leaves, but never less than
+       12rem: past that the page outgrows the window and the window scrolls.
+       height:auto replaces the panel's own fixed default. Folded, it is a
+       button and wants nothing. The margin matches #side's padding, so folded,
+       the Console button sits as far in from the bottom-left corner as the
+       Settings button does from the top-left.
+
+       Open, a line along its top and a little room under it, so the toolbar
+       does not sit flush against whatever ends above it -- the last setting,
+       or the line under the video. Folded there is only a button in a corner,
+       and a line across the window above it would be separating nothing. */
+    "#con{flex:1 1 auto;height:auto;min-height:12rem;margin:0 10px 10px;"
+    "border-top:1px solid #666;padding-top:8px;"
+    "color:#ccc;font-size:12px;color-scheme:dark;"
+    "--accent:#4a9eff;--dim:#888;--line:#3a3a3a;--bad:#e5484d;--ok:#30a46c}"
+    "#con[data-bb-collapsed]{flex:none;min-height:0;border-top:none;padding-top:0}"
     "</style>"
     /* Both elements name the presentation, "cam", and each ends up bound to
        the component whose codec has a renderer for that tag: the canvas takes
@@ -341,6 +388,7 @@ static const char INDEX_HTML[] =
        data-bitbang-collapsible asks for the toggle. It is opt-in because the
        panel cannot tell it is beside something worth uncovering, and this page
        can. */
+    "<div id=top>"
     "<div id=side data-bitbang-page=settings data-bitbang-collapsible></div>"
     "<div id=main><div id=vid>"
     "<canvas id=v width=640 height=480 data-bitbang-stream=cam></canvas>"
@@ -351,7 +399,12 @@ static const char INDEX_HTML[] =
     "<div id=under>"
     "<span id=a>Audio <audio data-bitbang-stream=cam controls></audio></span>"
     "<span id=s>waiting for frames</span>"
-    "</div></div></div>"
+    "</div></div></div></div>"
+    /* The device's log, the full width of the window below everything else.
+       One element, like the settings column: console-panel.js fills it,
+       fetched by bitbang.js because the element is here, and
+       data-bitbang-collapsible asks for the fold, as it does there. */
+    "<div id=con data-bitbang-page=console data-bitbang-collapsible></div>"
     "<script>"
     /* Nothing here decodes anything any more.
      *
@@ -405,10 +458,10 @@ static const char INDEX_HTML[] =
     /* One line, and the only asset path this firmware knows.
      *
        It reads the markup above -- data-bitbang-stream for where a stream
-       renders, data-bitbang-page for where the settings panel goes -- and
-       fetches only what is there. Everything behind this name can be renamed or
-       split without touching a device that was flashed years earlier, which is
-       why it is a name and not the file that does the work.
+       renders, data-bitbang-page for where the settings and console panels
+       go -- and fetches only what is there. Everything behind this name can be
+       renamed or split without touching a device that was flashed years
+       earlier, which is why it is a name and not the file that does the work.
 
        xhr-shim and ws-shim are still prepended by the service worker, because
        those replace window.fetch and window.WebSocket and have to be in place
