@@ -106,21 +106,45 @@ size_t bitbang_console_read(uint64_t *cursor, void *out, size_t max,
     return n;
 }
 
+/* Log output is formatted straight into the ring, through a stdio stream whose
+ * write function is bitbang_console_write.
+ *
+ * It used to be formatted into a line buffer first -- CONFIG_BITBANG_CONSOLE_
+ * LINE_MAX, 256 bytes, on the stack of whichever task logged -- and copied in.
+ * That cut every longer line, newline and color reset with it, so the next line
+ * ran on from the middle of it: the camera's audio stats are longer than that,
+ * and each one swallowed the line after it (2026-10-01). Raising it was the
+ * obvious fix and the wrong one: the buffer is on every logging task's stack,
+ * system ones included -- the event loop's is 2304 bytes -- and the camera task
+ * had just overflowed its own on log lines.
+ *
+ * A stream has no length limit and needs no line buffer at all, so this both
+ * stops the truncation and takes 256 bytes off every log call's stack. The
+ * stream's lock keeps lines from different tasks whole, and its small static
+ * buffer, flushed after every call, lands a normal line in the ring in one
+ * write. */
+static FILE *s_stream;
+static char  s_stream_buf[256];
+
+static ssize_t stream_write(void *cookie, const char *data, size_t len)
+{
+    (void) cookie;
+    bitbang_console_write(data, len);
+    return (ssize_t) len;
+}
+
 /* Chained, not replaced: serial output has to survive, or capturing the log
  * would mean losing the log. */
 static int console_vprintf(const char *fmt, va_list ap)
 {
-    char line[CONFIG_BITBANG_CONSOLE_LINE_MAX];
-    va_list copy;
-    va_copy(copy, ap);
-    int n = vsnprintf(line, sizeof(line), fmt, copy);
-    va_end(copy);
-
-    if (n > 0) {
-        /* vsnprintf returns what it would have written, so a long line is
-         * captured truncated rather than overrunning. */
-        bitbang_console_write(line, (n < (int) sizeof(line)) ? (size_t) n
-                                                            : sizeof(line) - 1);
+    if (s_stream != NULL) {
+        va_list copy;
+        va_copy(copy, ap);
+        flockfile(s_stream);
+        vfprintf(s_stream, fmt, copy);
+        fflush(s_stream);
+        funlockfile(s_stream);
+        va_end(copy);
     }
     /* The original va_list, untouched, so what reaches the terminal is
      * byte-identical to what it would have been. */
@@ -144,6 +168,13 @@ esp_err_t bitbang_console_init(void)
     }
     s_cap = CONFIG_BITBANG_CONSOLE_RING_BYTES;
     s_head = 0;
+
+    s_stream = fopencookie(NULL, "w", (cookie_io_functions_t) { .write = stream_write });
+    if (s_stream == NULL) {
+        ESP_LOGE("bb_console", "no stream to capture into; the console will be empty");
+        return ESP_ERR_NO_MEM;
+    }
+    setvbuf(s_stream, s_stream_buf, _IOFBF, sizeof(s_stream_buf));
 
     s_prev_vprintf = esp_log_set_vprintf(console_vprintf);
     ESP_LOGI("bb_console", "capturing into a %u byte ring", (unsigned) s_cap);

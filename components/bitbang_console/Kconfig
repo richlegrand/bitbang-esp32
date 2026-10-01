@@ -18,15 +18,4 @@ config BITBANG_CONSOLE_RING_BYTES
         64 KB is under 1% of an 8 MB PSRAM -- but a build that wants BitBang
         without the console should not pay for one.
 
-config BITBANG_CONSOLE_LINE_MAX
-    int "Longest log line captured whole (bytes)"
-    default 256
-    range 64 1024
-    depends on BITBANG_CONSOLE_RING_BYTES != 0
-    help
-        Each captured line is formatted into a buffer this size on the stack of
-        whichever task is logging, so raising it raises every task's stack
-        requirement. A longer line is captured truncated; what reaches the
-        serial port is unaffected either way.
-
 endmenu
