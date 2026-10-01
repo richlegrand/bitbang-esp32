@@ -66,6 +66,8 @@ typedef struct {
     uint64_t cursor;
     uint64_t live_at;   /* cursor reaches here and the history is done */
     bool     announced_live;
+    bool     syn_owed;  /* the SYN reply has not gone out yet; see the open */
+    uint64_t first;     /* the oldest byte in the ring when it opened, for that reply */
     uint32_t fail_first_ms;   /* start of the current run of failures; 0 when none */
     uint32_t fail_last_ms;    /* the latest failure in it */
 } viewer_t;
@@ -210,9 +212,27 @@ static void console_pump(void *arg)
             xSemaphoreGive(s_lock);
             bool failed = false;
 
+            /* The reply to the viewer's SYN, owed since the open and sent from
+             * here because this task can afford to wait for queue space. Ahead
+             * of any data, and none goes until it has: the browser takes its
+             * resume point from it. */
+            if (v.syn_owed) {
+                int m = snprintf(s_frame, sizeof(s_frame),
+                                 "{\"first_seq\":%llu,\"head\":%llu,\"from\":%llu}",
+                                 (unsigned long long) v.first,
+                                 (unsigned long long) v.live_at,
+                                 (unsigned long long) v.cursor);
+                if (bitbang_swsp_send_frame(v.peer, v.dc, v.stream, SWSP_FLAG_SYN,
+                                            s_frame, (size_t) m) == 0) {
+                    v.syn_owed = false;
+                } else {
+                    failed = true;
+                }
+            }
+
             /* Bounded, so one viewer catching up on a full ring cannot starve
              * the others or outrun the sender queue. */
-            for (int sent = 0; sent < 8; sent++) {
+            for (int sent = 0; sent < 8 && !failed; sent++) {
                 uint64_t dropped = 0;
                 /* Straight into the frame, after the tag byte. */
                 size_t n = bitbang_console_read(&v.cursor, s_frame + 1, CHUNK,
@@ -258,6 +278,7 @@ static void console_pump(void *arg)
             if (s_viewers[i].in_use && s_viewers[i].stream == v.stream) {
                 s_viewers[i].cursor = v.cursor;
                 s_viewers[i].announced_live = v.announced_live;
+                s_viewers[i].syn_owed = v.syn_owed;
                 if (failed) {
                     mark_failed_locked(&s_viewers[i]);
                 }
@@ -318,17 +339,23 @@ int bitbang_console_stream_open(const char *peer_id, void *dc, uint32_t stream,
     v->stream = stream;
     v->cursor = cursor;
     v->live_at = head;
+    v->first = first;
     strlcpy(v->peer, peer_id ? peer_id : "", sizeof(v->peer));
-    xSemaphoreGive(s_lock);
 
-    /* Answer with the state a viewer needs to be honest about gaps: what it is
-     * about to receive, and what it could not have. */
-    char meta[96];
-    int n = snprintf(meta, sizeof(meta),
-                     "{\"first_seq\":%llu,\"head\":%llu,\"from\":%llu}",
-                     (unsigned long long) first, (unsigned long long) head,
-                     (unsigned long long) cursor);
-    bitbang_swsp_send_frame(v->peer, dc, stream, SWSP_FLAG_SYN, meta, (size_t) n);
+    /* The reply -- the state a viewer needs to be honest about gaps: what it
+     * is about to receive, and what it could not have -- is the pump's to
+     * send, not this function's.
+     *
+     * This runs on the thread that receives every inbound packet, and a send
+     * waits up to 10 s for room in a four-slot queue that the video shares.
+     * It used to send the reply right here. With the video filling the queue,
+     * the receiver sat in that wait; the browser's acknowledgements went
+     * unread, so nothing drained and the queue stayed full; and five seconds
+     * in, the session was dropped for delivering nothing. Reopening the
+     * console killed the connection -- twice on 2026-10-01, the reply each
+     * time stuck the full 10 s and then dropped as "send queue full". */
+    v->syn_owed = true;
+    xSemaphoreGive(s_lock);
 
     if (s_pump == NULL) {
         bitbang_swsp_set_send_failed_handler(on_send_failed);
