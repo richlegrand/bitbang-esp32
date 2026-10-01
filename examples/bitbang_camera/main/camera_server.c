@@ -611,6 +611,14 @@ static bool paused_for_update(void)
     return updating;
 }
 
+/* 6 KB, up from 4. The loop itself is small, but every log line from this task
+ * -- its own stats, and whatever the driver logs from inside fb_get -- is
+ * formatted twice on this stack: once into the console's capture buffer and
+ * once for the serial port. 4 KB held until the driver started logging every
+ * frame; the stats line below reports the margin now rather than leaving it to
+ * be found the same way again. */
+#define CAMERA_TASK_STACK 6144
+
 static void camera_task(void *arg)
 {
     (void) arg;
@@ -655,9 +663,14 @@ static void camera_task(void *arg)
             if (displaced != NULL) dropped++;
             if (win == 0) win = now;
             else if (now - win > 5000000) {
-                ESP_LOGW(TAG, "camera: %u captured, %u displaced, fb_get wait avg %.0f ms worst %.0f ms",
+                /* The stack's low-water mark rides along: this task logs
+                   through the console's capture hook, and the driver logs on
+                   it from inside fb_get, so its margin is worth seeing. */
+                ESP_LOGW(TAG, "camera: %u captured, %u displaced, fb_get wait avg %.0f ms worst %.0f ms, "
+                         "stack %u of %u free",
                          (unsigned) n, (unsigned) dropped,
-                         sum_wait / 1000.0 / n, worst_wait / 1000.0);
+                         sum_wait / 1000.0 / n, worst_wait / 1000.0,
+                         (unsigned) uxTaskGetStackHighWaterMark(NULL), (unsigned) CAMERA_TASK_STACK);
                 n = dropped = 0; sum_wait = worst_wait = 0; win = now;
             }
         }
@@ -905,14 +918,25 @@ static esp_err_t camera_init(void)
         /* JPEG straight from the sensor: the alternative is converting every
          * frame on the CPU, which this does not have the time for. */
         .pixel_format = PIXFORMAT_JPEG,
-        .frame_size = FRAMESIZE_VGA,
+        /* The largest size the settings offer, not the size it runs at. The
+         * driver sizes every frame buffer here, once, at width x height / 5
+         * (cam_hal.c), and set_framesize later moves the sensor but not the
+         * buffers. Started at VGA, the buffers were 61 KB and the menu offered
+         * five sizes above it: at XGA every frame overflowed (FB-OVF, NO-EOI),
+         * the driver logged each one on the camera task, and that task's stack
+         * overflowed -- on every boot, since the size is a saved setting.
+         *
+         * Settings registration then sets the size actually wanted: the saved
+         * one, or its declared default, VGA. */
+        .frame_size = FRAMESIZE_UXGA,
         .jpeg_quality = 12,
         /* Four. Three things hold a buffer at any moment -- one in the
          * hand-off slot, one being sent, one being filled -- which leaves the
          * driver with exactly one and no room to start the next capture while
          * the current one is still queued. Three works only if nothing ever
          * overlaps; four gives the driver a spare so capture keeps running
-         * while the network holds a frame. 61 KB each in PSRAM. */
+         * while the network holds a frame. 384 KB each in PSRAM, sized for
+         * UXGA above: 1.5 MB of the 8 MB. */
         .fb_count = 4,
         .fb_location = CAMERA_FB_IN_PSRAM,
         /* Shortest queue the driver will give us for this fb_count. It
@@ -1005,7 +1029,7 @@ esp_err_t camera_server_start(void)
     /* Above the httpd task that sends, so a finished capture is published
      * before the sender goes looking for it, and below the driver's own
      * cam_task. */
-    xTaskCreate(camera_task, "camera", 4096, NULL, 6, NULL);
+    xTaskCreate(camera_task, "camera", CAMERA_TASK_STACK, NULL, 6, NULL);
 
     /* PSRAM stack.
      *

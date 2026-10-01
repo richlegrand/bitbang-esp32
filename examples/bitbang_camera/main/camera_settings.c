@@ -709,8 +709,11 @@ esp_err_t camera_settings_register(void)
        the other. Now the table states them and registration applies them, and
        camera_init's values are just what gets the driver as far as allocating
        buffers. Which it still has to do: set_framesize cannot go above the size
-       the buffers were allocated for, so camera_init's frame size remains the
-       ceiling this default has to fit under.
+       the buffers were allocated for, so camera_init's frame size is the
+       ceiling for every choice in FRAMESIZES, not just the default. It is
+       UXGA, the largest here, for that reason; it was VGA, and choosing
+       anything above it crash-looped the device. Adding a larger size to
+       FRAMESIZES means raising camera_init's to match.
 
        Costs nothing when they already agree, which is the normal case -- a
        value equal to its default is not written. */
