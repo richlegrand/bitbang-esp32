@@ -40,6 +40,24 @@ static const char *TAG = "bb_console";
 
 #define CHUNK 1024
 
+/* A send failure is not a departure.
+ *
+ * It used to be: one failed send marked the viewer dead and the next tick
+ * dropped it -- without telling the browser, whose stream then looked open
+ * forever and never reconnected. One frame dropped while the link was
+ * congested (2026-10-01: srtt 151 -> 346 ms, the video's sends failing too)
+ * stopped the console for good, while the device went on logging.
+ *
+ * So failures are a run. While a run is fresh the pump leaves that viewer
+ * alone for BACKOFF_MS, so it is not adding to the congestion that caused it;
+ * the output waits in the ring. A run that goes RECOVERED_MS without another
+ * failure is over. One that lasts GIVE_UP_MS is a viewer that is gone, and it
+ * is dropped -- with a FIN, so a browser that is in fact still there sees the
+ * close and reconnects, resuming from where it read to. */
+#define BACKOFF_MS   1000
+#define RECOVERED_MS 2000
+#define GIVE_UP_MS   5000
+
 typedef struct {
     bool     in_use;
     char     peer[64];
@@ -48,8 +66,25 @@ typedef struct {
     uint64_t cursor;
     uint64_t live_at;   /* cursor reaches here and the history is done */
     bool     announced_live;
-    bool     dead;      /* a send to it failed; reaped on the next tick */
+    uint32_t fail_first_ms;   /* start of the current run of failures; 0 when none */
+    uint32_t fail_last_ms;    /* the latest failure in it */
 } viewer_t;
+
+static uint32_t now_ms(void)
+{
+    uint32_t t = (uint32_t) (xTaskGetTickCount() * portTICK_PERIOD_MS);
+    return t ? t : 1;          /* 0 means "no failures" in fail_first_ms */
+}
+
+/* Caller holds the lock. */
+static void mark_failed_locked(viewer_t *v)
+{
+    uint32_t t = now_ms();
+    if (v->fail_first_ms == 0 || t - v->fail_last_ms > RECOVERED_MS) {
+        v->fail_first_ms = t;
+    }
+    v->fail_last_ms = t;
+}
 
 static viewer_t s_viewers[MAX_VIEWERS];
 static SemaphoreHandle_t s_lock;
@@ -111,7 +146,7 @@ static void on_send_failed(const char *peer_id, void *dc, uint32_t stream,
     for (int i = 0; i < MAX_VIEWERS; i++) {
         if (s_viewers[i].in_use && s_viewers[i].stream == stream &&
             strcmp(s_viewers[i].peer, peer_id ? peer_id : "") == 0) {
-            s_viewers[i].dead = true;
+            mark_failed_locked(&s_viewers[i]);
             break;
         }
     }
@@ -143,15 +178,37 @@ static void console_pump(void *arg)
                 xSemaphoreGive(s_lock);
                 continue;
             }
-            if (s_viewers[i].dead) {
-                uint32_t gone = s_viewers[i].stream;
-                drop_locked(&s_viewers[i]);
-                xSemaphoreGive(s_lock);
-                ESP_LOGI(TAG, "viewer on stream %u left", (unsigned) gone);
-                continue;
+            viewer_t *s = &s_viewers[i];
+            if (s->fail_first_ms != 0) {
+                uint32_t t = now_ms();
+                if (s->fail_last_ms - s->fail_first_ms >= GIVE_UP_MS) {
+                    /* Gone, or as good as. Closed rather than forgotten, so a
+                       browser that is still there reconnects. Best effort:
+                       the FIN can be lost to the same congestion, but a
+                       forgotten stream is certain to hang. */
+                    char peer[sizeof(s->peer)];
+                    strlcpy(peer, s->peer, sizeof(peer));
+                    void *dc = s->dc;
+                    uint32_t gone = s->stream;
+                    drop_locked(s);
+                    xSemaphoreGive(s_lock);
+                    bitbang_swsp_send_frame(peer, dc, gone, SWSP_FLAG_FIN, "", 0);
+                    ESP_LOGI(TAG, "viewer on stream %u closed: sends failing for %d ms",
+                             (unsigned) gone, GIVE_UP_MS);
+                    continue;
+                }
+                if (t - s->fail_last_ms < BACKOFF_MS) {
+                    /* Backing off. Output waits in the ring. */
+                    xSemaphoreGive(s_lock);
+                    continue;
+                }
+                if (t - s->fail_last_ms > RECOVERED_MS) {
+                    s->fail_first_ms = 0;          /* the run is over */
+                }
             }
-            v = s_viewers[i];
+            v = *s;
             xSemaphoreGive(s_lock);
+            bool failed = false;
 
             /* Bounded, so one viewer catching up on a full ring cannot starve
              * the others or outrun the sender queue. */
@@ -185,7 +242,12 @@ static void console_pump(void *arg)
                     tag = TAG_LIVE;
                 }
                 if (send_tagged(&v, tag, n) != 0) {
-                    v.dead = true;
+                    /* Refused outright, so never queued: back up and send it
+                       again after the backoff. A frame that is queued and
+                       dropped later reports through on_send_failed instead,
+                       and that one is lost -- nothing says which it was. */
+                    v.cursor -= n;
+                    failed = true;
                     break;
                 }
             }
@@ -196,8 +258,8 @@ static void console_pump(void *arg)
             if (s_viewers[i].in_use && s_viewers[i].stream == v.stream) {
                 s_viewers[i].cursor = v.cursor;
                 s_viewers[i].announced_live = v.announced_live;
-                if (v.dead) {
-                    s_viewers[i].dead = true;
+                if (failed) {
+                    mark_failed_locked(&s_viewers[i]);
                 }
             }
             xSemaphoreGive(s_lock);
