@@ -1,9 +1,16 @@
 #include <stdio.h>
 #include <string.h>
-#include <stdarg.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/reent.h>
+#include <sys/stat.h>
 #include "freertos/FreeRTOS.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_rom_caps.h"
+#include "esp_rom_sys.h"
+#include "esp_vfs.h"
 #include "bitbang_console.h"
 #include "bitbang_verify.h"
 
@@ -13,7 +20,6 @@ static uint8_t *s_buf;
 static size_t   s_cap;
 static uint64_t s_head;            /* absolute, never wraps in practice */
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
-static vprintf_like_t s_prev_vprintf;
 
 void bitbang_console_write(const void *data, size_t len)
 {
@@ -107,49 +113,121 @@ size_t bitbang_console_read(uint64_t *cursor, void *out, size_t max,
     return n;
 }
 
-/* Log output is formatted straight into the ring, through a stdio stream whose
- * write function is bitbang_console_write.
+/* Capture is at stdout: a VFS device that stdout and stderr are reopened onto,
+ * whose write puts the bytes in the ring and passes them on to the console
+ * they were going to. device-console.md, "Capture at stdout".
  *
- * It used to be formatted into a line buffer first -- CONFIG_BITBANG_CONSOLE_
- * LINE_MAX, 256 bytes, on the stack of whichever task logged -- and copied in.
- * That cut every longer line, newline and color reset with it, so the next line
- * ran on from the middle of it: the camera's audio stats are longer than that,
- * and each one swallowed the line after it (2026-10-01). Raising it was the
- * obvious fix and the wrong one: the buffer is on every logging task's stack,
- * system ones included -- the event loop's is 2304 bytes -- and the camera task
- * had just overflowed its own on log lines.
+ * It replaces a hook on ESP_LOG's output function. ESP_LOG writes through
+ * vprintf to stdout anyway, so this sees every log line with no hook -- and
+ * printf and puts as well, which the hook never did -- and it gives the console
+ * a real file descriptor, which linenoise's raw writes need.
  *
- * A stream has no length limit and needs no line buffer at all, so this both
- * stops the truncation and takes 256 bytes off every log call's stack. The
- * stream's lock keeps lines from different tasks whole, and its small static
- * buffer, flushed after every call, lands a normal line in the ring in one
- * write. */
-static FILE *s_stream;
-static char  s_stream_buf[256];
+ * Nothing in here may log: write runs inside a write to stdout, holding its
+ * lock. */
+#define CONSOLE_DEV "/dev/bbconsole"
 
-static ssize_t stream_write(void *cookie, const char *data, size_t len)
+/* The console stdout pointed at before the redirect, so the serial port keeps
+ * seeing exactly what it did. Through its VFS rather than the driver, so this
+ * does not care which driver it is or whether a REPL has installed one. */
+static int s_out_fd = -1;
+
+static ssize_t dev_write(int fd, const void *data, size_t size)
 {
-    (void) cookie;
-    bitbang_console_write(data, len);
-    return (ssize_t) len;
+    (void) fd;
+    bitbang_console_write(data, size);
+    if (s_out_fd >= 0) {
+        const char *p = data;
+        size_t left = size;
+        while (left > 0) {
+            ssize_t n = write(s_out_fd, p, left);
+            if (n <= 0) {
+                break;          /* the serial side is best effort */
+            }
+            p += n;
+            left -= (size_t) n;
+        }
+    }
+    /* All of it, whatever the serial side did: the bytes are in the ring, and
+     * a short count would have stdio retry them into the ring twice. */
+    return (ssize_t) size;
 }
 
-/* Chained, not replaced: serial output has to survive, or capturing the log
- * would mean losing the log. */
-static int console_vprintf(const char *fmt, va_list ap)
+static int dev_open(const char *path, int flags, int mode)
 {
-    if (s_stream != NULL) {
-        va_list copy;
-        va_copy(copy, ap);
-        flockfile(s_stream);
-        vfprintf(s_stream, fmt, copy);
-        fflush(s_stream);
-        funlockfile(s_stream);
-        va_end(copy);
+    (void) path;
+    (void) flags;
+    (void) mode;
+    return 0;                   /* one device, one local fd */
+}
+
+static int dev_close(int fd)
+{
+    (void) fd;
+    return 0;
+}
+
+/* A character device, so stdio treats it as a terminal and line-buffers it,
+ * as it did the console. */
+static int dev_fstat(int fd, struct stat *st)
+{
+    (void) fd;
+    memset(st, 0, sizeof(*st));
+    st->st_mode = S_IFCHR;
+    return 0;
+}
+
+/* esp_console's REPL constructors set and read the descriptor's flags; there
+ * are none to keep. */
+static int dev_fcntl(int fd, int cmd, int arg)
+{
+    (void) fd;
+    (void) arg;
+    if (cmd == F_GETFL) {
+        return O_RDWR;
     }
-    /* The original va_list, untouched, so what reaches the terminal is
-     * byte-identical to what it would have been. */
-    return s_prev_vprintf ? s_prev_vprintf(fmt, ap) : vprintf(fmt, ap);
+    if (cmd == F_SETFL) {
+        return 0;
+    }
+    errno = ENOSYS;
+    return -1;
+}
+
+static int dev_fsync(int fd)
+{
+    (void) fd;
+    if (s_out_fd >= 0) {
+        fsync(s_out_fd);
+    }
+    return 0;
+}
+
+static const esp_vfs_t s_dev = {
+    .flags = ESP_VFS_FLAG_DEFAULT,
+    .write = dev_write,
+    .open  = dev_open,
+    .close = dev_close,
+    .fstat = dev_fstat,
+    .fcntl = dev_fcntl,
+    .fsync = dev_fsync,
+};
+
+/* Reopen one standard stream onto the device, in place: every task's stream
+ * pointers are copies of the global ones (newlib/src/reent_init.c), so every
+ * task follows, including those already running. */
+static esp_err_t redirect(FILE *stream, int mode)
+{
+    if (freopen(CONSOLE_DEV, "w", stream) == NULL) {
+        return ESP_FAIL;
+    }
+    setvbuf(stream, NULL, mode, 0);
+#if ESP_ROM_NEEDS_SWSETUP_WORKAROUND
+    /* As IDF does for the streams it opens (newlib_init.c): the ROM's printf
+     * uses a 32-bit time_t and would set the stream up itself on first use,
+     * which crashes. Done here, with the toolchain's version, first. */
+    extern int __swsetup_r(struct _reent *, FILE *);
+    __swsetup_r(_GLOBAL_REENT, stream);
+#endif
+    return ESP_OK;
 }
 
 esp_err_t bitbang_console_init(void)
@@ -170,14 +248,32 @@ esp_err_t bitbang_console_init(void)
     s_cap = CONFIG_BITBANG_CONSOLE_RING_BYTES;
     s_head = 0;
 
-    s_stream = fopencookie(NULL, "w", (cookie_io_functions_t) { .write = stream_write });
-    if (s_stream == NULL) {
-        ESP_LOGE("bb_console", "no stream to capture into; the console will be empty");
-        return ESP_ERR_NO_MEM;
+    /* The way back to the serial port, opened before stdout stops being it.
+     * Without it the redirect would capture the log by taking it off the
+     * serial port, which is worse than not capturing it, so no way back means
+     * no redirect. */
+    s_out_fd = open("/dev/console", O_WRONLY);
+    if (s_out_fd < 0) {
+        ESP_LOGE("bb_console", "cannot open /dev/console (errno %d); not capturing",
+                 errno);
+        return ESP_FAIL;
     }
-    setvbuf(s_stream, s_stream_buf, _IOFBF, sizeof(s_stream_buf));
 
-    s_prev_vprintf = esp_log_set_vprintf(console_vprintf);
+    esp_err_t err = esp_vfs_register(CONSOLE_DEV, &s_dev, NULL);
+    if (err != ESP_OK) {
+        ESP_LOGE("bb_console", "cannot register %s (%s); the console will be empty",
+                 CONSOLE_DEV, esp_err_to_name(err));
+        return err;
+    }
+
+    fflush(stdout);
+    fflush(stderr);
+    if (redirect(stdout, _IOLBF) != ESP_OK || redirect(stderr, _IONBF) != ESP_OK) {
+        /* Past this point stdout may be closed, so the complaint goes out the
+         * way the bootloader's do. */
+        esp_rom_printf("bb_console: cannot reopen stdout onto %s\n", CONSOLE_DEV);
+        return ESP_FAIL;
+    }
     /* Only now, with a ring to serve from: a build with the console off, or
      * one that found no PSRAM for it, does not claim a stream type it would
      * answer with nothing. */

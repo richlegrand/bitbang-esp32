@@ -6,13 +6,18 @@
  * message they missed. This keeps the last N bytes, so connecting late still
  * shows the crash.
  *
- * What is captured today is everything that goes through esp_log -- ESP_LOGx,
- * and Arduino's log_x when CONFIG_ARDUHAL_ESP_LOG is on. Not captured:
- * printf/stdout, ESP_EARLY_LOGx and anything from an ISR (both go to ROM's
- * ets_printf), and Arduino's Serial.print, which reaches the UART driver
- * without passing anything an application can hook. Serial needs a tee inside
- * the core, which is a change in the board package rather than here; see
- * device-console.md.
+ * What is captured is everything written to stdout or stderr after
+ * bitbang_console_init: ESP_LOGx (whose default output is vprintf to stdout),
+ * printf, puts, and Arduino's log_x when CONFIG_ARDUHAL_ESP_LOG is on. Init
+ * reopens both streams onto a VFS device that keeps a copy and passes
+ * everything on to the serial console unchanged.
+ *
+ * Not captured: anything before init, ESP_EARLY_LOGx and anything from an ISR
+ * (both go to ROM's ets_printf), output written straight to a serial driver,
+ * an application's own esp_log_set_vprintf function that does not chain to
+ * vprintf, and Arduino's Serial.print, which reaches the UART driver without
+ * passing stdio. Serial needs a tee inside the core, which is a change in the
+ * board package rather than here; see device-console.md.
  *
  * Reading is cursor-based so a viewer can resume rather than re-read, and a
  * reader that falls behind is told how many bytes it lost rather than being
