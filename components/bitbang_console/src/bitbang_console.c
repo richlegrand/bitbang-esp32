@@ -6,6 +6,8 @@
 #include <sys/reent.h>
 #include <sys/stat.h>
 #include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/task.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_rom_caps.h"
@@ -152,18 +154,72 @@ static ssize_t dev_write(int fd, const void *data, size_t size)
     return (ssize_t) size;
 }
 
+/* Each open gets a descriptor of its own, because the flags are per descriptor:
+ * linenoise switches stdin to non-blocking to probe the terminal, and stdout
+ * must not follow it. Four is stdin, stdout, stderr and one spare. */
+#define DEV_FDS 4
+static bool s_fd_used[DEV_FDS];
+static bool s_fd_nonblock[DEV_FDS];
+
 static int dev_open(const char *path, int flags, int mode)
 {
     (void) path;
-    (void) flags;
     (void) mode;
-    return 0;                   /* one device, one local fd */
+    for (int fd = 0; fd < DEV_FDS; fd++) {
+        if (!s_fd_used[fd]) {
+            s_fd_used[fd] = true;
+            s_fd_nonblock[fd] = (flags & O_NONBLOCK) != 0;
+            return fd;
+        }
+    }
+    errno = ENFILE;
+    return -1;
 }
 
 static int dev_close(int fd)
 {
-    (void) fd;
+    if (fd < 0 || fd >= DEV_FDS) {
+        errno = EBADF;
+        return -1;
+    }
+    s_fd_used[fd] = false;
     return 0;
+}
+
+/* -- input --
+ *
+ * One queue of bytes, fed by viewers (bitbang_console_input_push, from the
+ * thread that receives every packet) and by the local serial console (a small
+ * task of our own). A queue rather than a stream buffer because there are two
+ * writers, and a FreeRTOS queue is safe for any number of them. */
+#define INPUT_QUEUE_BYTES 512
+static QueueHandle_t s_in;
+static uint32_t s_in_dropped;
+
+static ssize_t dev_read(int fd, void *dst, size_t size)
+{
+    if (s_in == NULL) {
+        errno = EIO;            /* stdin is only ours once input is enabled */
+        return -1;
+    }
+    if (size == 0) {
+        return 0;
+    }
+    uint8_t *out = dst;
+    bool nonblock = (fd >= 0 && fd < DEV_FDS) && s_fd_nonblock[fd];
+
+    /* Block for the first byte unless asked not to, then take whatever else is
+     * already waiting -- a read returns what there is, it does not wait for
+     * `size`. */
+    if (xQueueReceive(s_in, &out[0], nonblock ? 0 : portMAX_DELAY) != pdTRUE) {
+        errno = EAGAIN;
+        return -1;
+    }
+    size_t n = 1;
+    while (n < size && xQueueReceive(s_in, &out[n], 0) == pdTRUE) {
+        n++;
+    }
+    return (ssize_t) n;
 }
 
 /* A character device, so stdio treats it as a terminal and line-buffers it,
@@ -176,16 +232,20 @@ static int dev_fstat(int fd, struct stat *st)
     return 0;
 }
 
-/* esp_console's REPL constructors set and read the descriptor's flags; there
- * are none to keep. */
+/* esp_console's REPL constructors set and read the descriptor's flags, and
+ * linenoise sets O_NONBLOCK on stdin while it probes. That is the only flag
+ * kept. */
 static int dev_fcntl(int fd, int cmd, int arg)
 {
-    (void) fd;
-    (void) arg;
+    if (fd < 0 || fd >= DEV_FDS) {
+        errno = EBADF;
+        return -1;
+    }
     if (cmd == F_GETFL) {
-        return O_RDWR;
+        return O_RDWR | (s_fd_nonblock[fd] ? O_NONBLOCK : 0);
     }
     if (cmd == F_SETFL) {
+        s_fd_nonblock[fd] = (arg & O_NONBLOCK) != 0;
         return 0;
     }
     errno = ENOSYS;
@@ -204,6 +264,7 @@ static int dev_fsync(int fd)
 static const esp_vfs_t s_dev = {
     .flags = ESP_VFS_FLAG_DEFAULT,
     .write = dev_write,
+    .read  = dev_read,
     .open  = dev_open,
     .close = dev_close,
     .fstat = dev_fstat,
@@ -214,9 +275,9 @@ static const esp_vfs_t s_dev = {
 /* Reopen one standard stream onto the device, in place: every task's stream
  * pointers are copies of the global ones (newlib/src/reent_init.c), so every
  * task follows, including those already running. */
-static esp_err_t redirect(FILE *stream, int mode)
+static esp_err_t redirect(FILE *stream, const char *how, int mode)
 {
-    if (freopen(CONSOLE_DEV, "w", stream) == NULL) {
+    if (freopen(CONSOLE_DEV, how, stream) == NULL) {
         return ESP_FAIL;
     }
     setvbuf(stream, NULL, mode, 0);
@@ -268,7 +329,8 @@ esp_err_t bitbang_console_init(void)
 
     fflush(stdout);
     fflush(stderr);
-    if (redirect(stdout, _IOLBF) != ESP_OK || redirect(stderr, _IONBF) != ESP_OK) {
+    if (redirect(stdout, "w", _IOLBF) != ESP_OK ||
+        redirect(stderr, "w", _IONBF) != ESP_OK) {
         /* Past this point stdout may be closed, so the complaint goes out the
          * way the bootloader's do. */
         esp_rom_printf("bb_console: cannot reopen stdout onto %s\n", CONSOLE_DEV);
@@ -280,4 +342,95 @@ esp_err_t bitbang_console_init(void)
     bitbang_swsp_advertise("console");
     ESP_LOGI("bb_console", "capturing into a %u byte ring", (unsigned) s_cap);
     return ESP_OK;
+}
+
+void bitbang_console_input_push(const void *data, size_t len)
+{
+    if (s_in == NULL) {
+        return;
+    }
+    const uint8_t *p = data;
+    for (size_t i = 0; i < len; i++) {
+        uint8_t c = p[i];
+        /* The same translation the serial console applies to what is typed at
+         * the bench, so Enter means one thing whichever end it came from. A
+         * terminal sends CR for it; a program reading stdin expects LF. */
+#if CONFIG_LIBC_STDIN_LINE_ENDING_CR
+        if (c == '\r') {
+            c = '\n';
+        }
+#elif CONFIG_LIBC_STDIN_LINE_ENDING_CRLF
+        if (c == '\r') {
+            continue;
+        }
+#endif
+        if (xQueueSend(s_in, &c, 0) != pdTRUE) {
+            s_in_dropped++;     /* typed faster than anything is reading */
+        }
+    }
+}
+
+/* What is typed at the bench, into the same queue. Through the /dev/console
+ * VFS, which has already turned CR into LF, and not the serial driver: a REPL
+ * may install that driver, and two readers of it would split the bytes.
+ *
+ * Without a driver a read returns at once with nothing, so this polls; once a
+ * REPL installs one, reads block and the poll stops by itself. */
+static void local_input_task(void *arg)
+{
+    int fd = (int) (intptr_t) arg;
+    uint8_t buf[32];
+    for (;;) {
+        ssize_t n = read(fd, buf, sizeof(buf));
+        if (n <= 0) {
+            vTaskDelay(pdMS_TO_TICKS(20));
+            continue;
+        }
+        for (ssize_t i = 0; i < n; i++) {
+            if (xQueueSend(s_in, &buf[i], pdMS_TO_TICKS(100)) != pdTRUE) {
+                s_in_dropped++;
+            }
+        }
+    }
+}
+
+esp_err_t bitbang_console_input_enable(void)
+{
+    if (s_in != NULL) {
+        return ESP_OK;
+    }
+    if (s_buf == NULL) {
+        /* No console device to read from: init failed or never ran. */
+        return ESP_ERR_INVALID_STATE;
+    }
+    s_in = xQueueCreate(INPUT_QUEUE_BYTES, 1);
+    if (s_in == NULL) {
+        return ESP_ERR_NO_MEM;
+    }
+
+    /* The bench keeps its keyboard. Without it only viewers can type, which
+     * is worth saying but not worth refusing input over. */
+    int in_fd = open("/dev/console", O_RDONLY);
+    if (in_fd < 0 ||
+        xTaskCreate(local_input_task, "bb_con_in", 2560, (void *) (intptr_t) in_fd,
+                    tskIDLE_PRIORITY + 2, NULL) != pdPASS) {
+        if (in_fd >= 0) {
+            close(in_fd);
+        }
+        ESP_LOGW("bb_console", "local serial input unavailable; only viewers can type");
+    }
+
+    /* Unbuffered, as esp_console sets it anyway: a keystroke is wanted now. */
+    if (redirect(stdin, "r", _IONBF) != ESP_OK) {
+        ESP_LOGE("bb_console", "cannot reopen stdin onto %s", CONSOLE_DEV);
+        return ESP_FAIL;
+    }
+    ESP_LOGW("bb_console", "input enabled: anyone with this device's access code "
+                           "can type into its console");
+    return ESP_OK;
+}
+
+bool bitbang_console_input_enabled(void)
+{
+    return s_in != NULL;
 }

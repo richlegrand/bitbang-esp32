@@ -78,9 +78,38 @@ int bitbang_console_stream_open(const char *peer_id, void *dc, uint32_t stream,
                                 const void *syn);
 
 /* A later frame on a stream the console may own. Returns true when it did,
- * which is how the caller knows not to treat it as an HTTP body. */
+ * which is how the caller knows not to treat it as an HTTP body. A DAT frame
+ * is a viewer's input, framed as shell input is (swsp.md 5.4 and 5.6). */
 bool bitbang_console_stream_frame(const char *peer_id, uint32_t stream,
-                                  uint16_t flags);
+                                  uint16_t flags, const uint8_t *payload,
+                                  size_t len);
+
+/* -- input: what a viewer types, onto the device's stdin -- */
+
+/* Let viewers type. Off until called, and nothing else turns it on.
+ *
+ * Remote stdin turns every serial command handler the firmware has into a
+ * remote capability, and a lot of firmware assumes whoever reaches the serial
+ * port is standing next to the board -- type `reset` and it factory-resets. Only
+ * the firmware knows whether its handlers were written for that, so only the
+ * firmware can agree. And anyone with the access code can then type: the device
+ * has no view-only links yet.
+ *
+ * Reopens stdin onto the console device, which then serves one input queue fed
+ * by viewers and by the local serial console, so the bench and the browser can
+ * both type, as two people on one serial line would. Viewers learn it from
+ * "input": true in the console stream's opening reply.
+ *
+ * Call after bitbang_console_init and before anything reads stdin -- an
+ * esp_console REPL, say, which then needs no knowledge of BitBang. */
+esp_err_t bitbang_console_input_enable(void);
+
+bool bitbang_console_input_enabled(void);
+
+/* Bytes a viewer typed, for the console stream to hand over. Never blocks: it
+ * is called on the thread that receives every packet, and a full queue loses
+ * bytes rather than holding that thread up. */
+void bitbang_console_input_push(const void *data, size_t len);
 
 #ifdef __cplusplus
 }

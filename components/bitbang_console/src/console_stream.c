@@ -217,11 +217,14 @@ static void console_pump(void *arg)
              * of any data, and none goes until it has: the browser takes its
              * resume point from it. */
             if (v.syn_owed) {
+                /* "input" tells the viewer whether to offer a cursor at all. */
                 int m = snprintf(s_frame, sizeof(s_frame),
-                                 "{\"first_seq\":%llu,\"head\":%llu,\"from\":%llu}",
+                                 "{\"first_seq\":%llu,\"head\":%llu,\"from\":%llu,"
+                                 "\"input\":%s}",
                                  (unsigned long long) v.first,
                                  (unsigned long long) v.live_at,
-                                 (unsigned long long) v.cursor);
+                                 (unsigned long long) v.cursor,
+                                 bitbang_console_input_enabled() ? "true" : "false");
                 if (bitbang_swsp_send_frame(v.peer, v.dc, v.stream, SWSP_FLAG_SYN,
                                             s_frame, (size_t) m) == 0) {
                     v.syn_owed = false;
@@ -369,8 +372,16 @@ int bitbang_console_stream_open(const char *peer_id, void *dc, uint32_t stream,
     return 0;
 }
 
+/* Input tags, connector to listener: the same as a shell stream's
+ * (swsp.md 5.4), so one encoder serves both. The other direction has its own
+ * tags above; the two never meet. */
+#define IN_TAG_STDIN  0x00
+#define IN_TAG_SIGNAL 0x03      /* reserved: a device has no process to signal */
+#define IN_TAG_RESIZE 0x04      /* reserved until something wants the width */
+
 bool bitbang_console_stream_frame(const char *peer_id, uint32_t stream,
-                                  uint16_t flags)
+                                  uint16_t flags, const uint8_t *payload,
+                                  size_t len)
 {
     if (s_lock == NULL) {
         return false;
@@ -385,12 +396,18 @@ bool bitbang_console_stream_frame(const char *peer_id, uint32_t stream,
             if (flags & SWSP_FLAG_FIN) {
                 drop_locked(v);
             }
-            /* Anything else is a keystroke, and there is nowhere to put it
-               yet. Claimed rather than ignored, so it is not mistaken for a
-               request and answered with a 404. */
             break;
         }
     }
     xSemaphoreGive(s_lock);
+
+    /* Anything else is input. Handed over after the lock, since the hand-off
+     * is a queue and this is the thread that receives every packet. With input
+     * off it is still claimed, so it is not mistaken for a request and
+     * answered with a 404 -- and dropped, which is what the firmware chose. */
+    if (ours && !(flags & SWSP_FLAG_FIN) && len > 1 &&
+        payload[0] == IN_TAG_STDIN && bitbang_console_input_enabled()) {
+        bitbang_console_input_push(payload + 1, len - 1);
+    }
     return ours;
 }

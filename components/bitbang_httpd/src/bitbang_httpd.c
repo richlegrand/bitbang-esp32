@@ -930,7 +930,7 @@ int bitbang_httpd_on_frame(const char *peer_id, void *dc, uint32_t stream,
      * belongs to a request that has gone away. A viewer's FIN has to reach the
      * console or its slot leaks -- the same mistake the camera's viewer table
      * made when frames stopped flowing through the path that reclaimed it. */
-    if (bitbang_console_stream_frame(peer_id, stream, flags)) {
+    if (bitbang_console_stream_frame(peer_id, stream, flags, payload, len)) {
         return 0;
     }
 
