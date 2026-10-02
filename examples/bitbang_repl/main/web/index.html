@@ -1,0 +1,19 @@
+<!doctype html><meta charset=utf-8><title>BitBang REPL</title>
+<meta name=viewport content='width=device-width,initial-scale=1'>
+<!--
+  The device's one page: its console, the whole window. The REPL in
+  repl_main.c reads and writes the console, so this is the REPL.
+
+  console-panel.js fills the element, fetched by bitbang.js because the
+  element is here. The custom properties are the panel's styling contract --
+  they cross its shadow boundary where ordinary rules do not. No
+  data-bitbang-collapsible: there is nothing on this page for the console to
+  fold away to uncover.
+-->
+<style>
+html,body{height:100%;margin:0;background:#111}
+#con{height:100%;padding:10px;color:#ccc;font-size:13px;color-scheme:dark;
+  --accent:#4a9eff;--dim:#888;--line:#3a3a3a;--bad:#e5484d;--ok:#30a46c}
+</style>
+<div id=con data-bitbang-page=console></div>
+<script src=/__bitbang__/bitbang.js></script>

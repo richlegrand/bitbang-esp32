@@ -1,0 +1,224 @@
+/*
+ * A REPL you can reach from anywhere: esp_console's command line, typed into
+ * from the browser or from the serial port at the bench, both at once.
+ *
+ * Almost everything here is stock ESP-IDF -- esp_console's command table and
+ * its help, linenoise for the line, esp_console_run to dispatch -- because the
+ * BitBang part is underneath stdin and stdout rather than in this file. The
+ * console component reopens stdout onto a device that keeps a copy for viewers
+ * (it always does), and bitbang_console_input_enable reopens stdin onto the
+ * same device, which serves keystrokes from viewers and from the bench in one
+ * queue. Code that reads stdin and writes stdout cannot tell.
+ *
+ * device-console.md, "The input path", has the design.
+ */
+#include <stdio.h>
+#include <string.h>
+#include "esp_log.h"
+#include "esp_app_desc.h"
+#include "esp_console.h"
+#include "esp_heap_caps.h"
+#include "esp_http_server.h"
+#include "esp_system.h"
+#include "esp_timer.h"
+#include "linenoise/linenoise.h"
+#include "nvs_flash.h"
+#include "bitbang.h"
+#include "bitbang_console.h"
+#include "bitbang_settings.h"
+
+static const char *TAG = "repl";
+
+#define PROMPT "bitbang> "
+
+/* -- commands -- */
+
+static int cmd_free(int argc, char **argv)
+{
+    (void) argc;
+    (void) argv;
+    printf("internal  %7u free, %7u at worst\n",
+           (unsigned) heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+           (unsigned) heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
+    printf("psram     %7u free, %7u at worst\n",
+           (unsigned) heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+           (unsigned) heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM));
+    return 0;
+}
+
+static int cmd_uptime(int argc, char **argv)
+{
+    (void) argc;
+    (void) argv;
+    int64_t s = esp_timer_get_time() / 1000000;
+    printf("up %lldd %02lld:%02lld:%02lld\n", s / 86400, (s / 3600) % 24,
+           (s / 60) % 60, s % 60);
+    return 0;
+}
+
+static int cmd_version(int argc, char **argv)
+{
+    (void) argc;
+    (void) argv;
+    const esp_app_desc_t *d = esp_app_get_description();
+    char sha[17];
+    for (int i = 0; i < 8; i++) {
+        snprintf(sha + i * 2, 3, "%02x", d->app_elf_sha256[i]);
+    }
+    printf("%s %s, built %s %s, ELF %s, IDF %s\n", d->project_name, d->version,
+           d->date, d->time, sha, d->idf_ver);
+    return 0;
+}
+
+static int cmd_echo(int argc, char **argv)
+{
+    for (int i = 1; i < argc; i++) {
+        printf("%s%s", argv[i], i + 1 < argc ? " " : "");
+    }
+    printf("\n");
+    return 0;
+}
+
+/* Fine in an example. Remember who can type, though: anyone with this device's
+ * access code. A command that erases or reconfigures something belongs behind
+ * more than that. */
+static int cmd_restart(int argc, char **argv)
+{
+    (void) argc;
+    (void) argv;
+    printf("restarting\n");
+    fflush(stdout);
+    esp_restart();
+    return 0;
+}
+
+static void register_commands(void)
+{
+    const esp_console_cmd_t cmds[] = {
+        { .command = "free",    .help = "Free heap, now and at worst", .func = cmd_free },
+        { .command = "uptime",  .help = "Time since boot",             .func = cmd_uptime },
+        { .command = "version", .help = "What is running",             .func = cmd_version },
+        { .command = "echo",    .help = "Print the arguments",         .func = cmd_echo },
+        { .command = "restart", .help = "Restart the device",          .func = cmd_restart },
+    };
+    for (size_t i = 0; i < sizeof(cmds) / sizeof(cmds[0]); i++) {
+        ESP_ERROR_CHECK(esp_console_cmd_register(&cmds[i]));
+    }
+    ESP_ERROR_CHECK(esp_console_register_help_command());
+}
+
+/* -- the loop --
+ *
+ * Its own, rather than esp_console_new_repl_usb_serial_jtag. That constructor
+ * probes the terminal (linenoiseProbe) by writing a query and waiting briefly
+ * for the answer. With input merged, a terminal at the bench answers -- often
+ * after the wait has ended, so the reply lands in the input queue and the first
+ * command starts with "[0n". It also installs the serial driver, which nothing
+ * here needs. Without it, the same stock pieces in fifteen lines.
+ *
+ * Dumb mode, which echoes and handles backspace and nothing else, because
+ * every viewer sees one stream and the browser panel does not yet render
+ * linenoise's cursor movement. History and arrows come when it does. */
+static void repl_task(void *arg)
+{
+    (void) arg;
+    linenoiseSetDumbMode(1);
+    printf("\nType 'help' for the commands.\n");
+    for (;;) {
+        char *line = linenoise(PROMPT);
+        if (line == NULL) {
+            continue;
+        }
+        if (line[0] != '\0') {
+            int ret;
+            esp_err_t err = esp_console_run(line, &ret);
+            if (err == ESP_ERR_NOT_FOUND) {
+                printf("%s: no such command; try 'help'\n", line);
+            } else if (err == ESP_OK && ret != 0) {
+                printf("exited with %d\n", ret);
+            } else if (err != ESP_OK && err != ESP_ERR_INVALID_ARG) {
+                printf("%s\n", esp_err_to_name(err));
+            }
+        }
+        linenoiseFree(line);
+    }
+}
+
+/* -- the page --
+ *
+ * The device's one page is its console, full window, so the URL opens onto the
+ * REPL. web/index.html, embedded in the image. */
+extern const char index_html_start[] asm("_binary_index_html_start");
+extern const char index_html_end[]   asm("_binary_index_html_end");
+
+static esp_err_t root_get(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "text/html");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
+    return httpd_resp_send(req, index_html_start,
+                           index_html_end - index_html_start - 1);
+}
+
+static httpd_handle_t page_server_start(void)
+{
+    httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
+    cfg.max_uri_handlers = 1;
+    httpd_handle_t server = NULL;
+    ESP_ERROR_CHECK(httpd_start(&server, &cfg));
+    const httpd_uri_t root = { .uri = "/", .method = HTTP_GET, .handler = root_get };
+    ESP_ERROR_CHECK(httpd_register_uri_handler(server, &root));
+    return server;
+}
+
+static void on_state(bitbang_protocol_state_t state, void *user)
+{
+    (void) user;
+    if (state == BITBANG_PROTO_CONNECTED) {
+        ESP_LOGI(TAG, "reachable at https://%s/%s#%s", CONFIG_BITBANG_SERVER,
+                 bitbang_uid(), bitbang_access_code());
+        const char *code = bitbang_protocol_pairing_code();
+        if (code && code[0]) {
+            ESP_LOGI(TAG, "pairing code %s", code);
+        }
+    } else if (state == BITBANG_PROTO_DISCONNECTED) {
+        ESP_LOGW(TAG, "signaling: disconnected");
+    }
+}
+
+void app_main(void)
+{
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        ESP_ERROR_CHECK(nvs_flash_init());
+    }
+
+    bitbang_config_t cfg = BITBANG_CONFIG_DEFAULT();   /* console on */
+    cfg.on_state = on_state;
+    ESP_ERROR_CHECK(bitbang_init(&cfg));
+    httpd_handle_t page = page_server_start();
+
+    /* Every frame the device receives logs a line at INFO, which in a REPL is
+     * a log line per keystroke, printed into the line being typed; and the
+     * transport reports its health on a timer, which lands in the middle of a
+     * command just as well. Pinned so that choosing a log level on the
+     * console's toolbar cannot bring them back. */
+    bitbang_settings_log_pin("bitbang_signaling_if", ESP_LOG_WARN);
+    bitbang_settings_log_pin("kvs_webrtc", ESP_LOG_WARN);
+    bitbang_settings_log_pin("bitbang_httpd", ESP_LOG_WARN);
+    bitbang_settings_log_pin("bb_direct", ESP_LOG_WARN);
+    bitbang_settings_log_pin("sctp", ESP_LOG_WARN);            /* every 10 s */
+    bitbang_settings_log_pin("bitbang_verify", ESP_LOG_WARN);  /* while busy */
+
+    ESP_ERROR_CHECK(bitbang_start(page));   /* the console starts capturing here */
+
+    /* After bitbang_start, which brings the console up, and before anything
+     * reads stdin. The firmware's agreement that viewers may type -- nothing
+     * else can give it. */
+    ESP_ERROR_CHECK(bitbang_console_input_enable());
+
+    esp_console_config_t console_cfg = ESP_CONSOLE_CONFIG_DEFAULT();
+    ESP_ERROR_CHECK(esp_console_init(&console_cfg));
+    register_commands();
+    xTaskCreate(repl_task, "repl", 4096, NULL, tskIDLE_PRIORITY + 2, NULL);
+}
