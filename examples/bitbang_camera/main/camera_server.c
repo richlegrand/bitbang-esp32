@@ -233,14 +233,20 @@ static const char INDEX_HTML[] =
     "*{box-sizing:border-box}"
     /* Two rows: settings and video on top, the console along the bottom, the
        width of the whole window. The top is as tall as the video column but
-       never less than 60% of the window, and the console takes the rest,
-       never less than a minimum -- so on a short window the page grows past
-       it and the window scrolls. Folding the console gives its height back to
-       the top row, the way folding settings gives the video its width.
+       never less than 20rem, and the console takes the rest, never less than
+       a minimum -- so on a short window the page grows past it and the window
+       scrolls. Folding the console gives its height back to the top row, the
+       way folding settings gives the video its width.
 
        The floor is for the settings column, which shares the top row's height.
        Sized by the video alone, the camera's resolution decided how many
        settings fit: at QQVGA the column was 206px tall.
+
+       A fixed floor, not a share of the window. It was 60vh, which on a tall
+       window held the row well below the video and left the gap empty above
+       the console -- 320px at VGA on a 1440px window, 661px at QQVGA. 20rem is
+       what the settings column needs and no more, so at VGA and up the row is
+       the video's height and the console starts right under it (2026-10-02).
 
        min-height on body, not height, so it can grow past the window. */
     "html{height:100%}"
@@ -249,7 +255,7 @@ static const char INDEX_HTML[] =
     /* A grid rather than a wrapping flex row, for what #side does with it
        below: a grid item's percentage height resolves against its row, and a
        flex item's does not. */
-    "#top{flex:none;min-height:60vh;display:grid;grid-template-columns:auto 1fr;"
+    "#top{flex:none;min-height:20rem;display:grid;grid-template-columns:auto 1fr;"
     "align-items:start}"
     /* The console folded is a button, and the top row has the window. */
     "body:has(#con[data-bb-collapsed]) #top{flex:1}"
