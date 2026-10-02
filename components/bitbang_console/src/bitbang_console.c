@@ -5,6 +5,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "bitbang_console.h"
+#include "bitbang_verify.h"
 
 /* Byte-oriented rather than line-oriented, so a partial write never has to be
  * held back waiting for a newline that may never come. */
@@ -177,6 +178,10 @@ esp_err_t bitbang_console_init(void)
     setvbuf(s_stream, s_stream_buf, _IOFBF, sizeof(s_stream_buf));
 
     s_prev_vprintf = esp_log_set_vprintf(console_vprintf);
+    /* Only now, with a ring to serve from: a build with the console off, or
+     * one that found no PSRAM for it, does not claim a stream type it would
+     * answer with nothing. */
+    bitbang_swsp_advertise("console");
     ESP_LOGI("bb_console", "capturing into a %u byte ring", (unsigned) s_cap);
     return ESP_OK;
 }

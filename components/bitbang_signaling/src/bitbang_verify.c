@@ -527,6 +527,31 @@ int bitbang_swsp_send_frame(const char *peer_id, void *dc,
 static bitbang_swsp_control_fn s_control_fn;
 static void *s_control_user;
 
+/* Stream types other components serve, for ready.caps. Four is room for the
+ * console and a few more; a component past that is told so rather than
+ * silently left out. */
+#define MAX_EXTRA_CAPS 4
+static const char *s_extra_caps[MAX_EXTRA_CAPS];
+static int s_extra_cap_count;
+
+void bitbang_swsp_advertise(const char *cap)
+{
+    if (cap == NULL) {
+        return;
+    }
+    for (int i = 0; i < s_extra_cap_count; i++) {
+        if (strcmp(s_extra_caps[i], cap) == 0) {
+            return;
+        }
+    }
+    if (s_extra_cap_count == MAX_EXTRA_CAPS) {
+        ESP_LOGE(TAG, "cannot advertise %s: all %d cap slots are taken",
+                 cap, MAX_EXTRA_CAPS);
+        return;
+    }
+    s_extra_caps[s_extra_cap_count++] = cap;
+}
+
 void bitbang_swsp_set_control_handler(bitbang_swsp_control_fn fn, void *user)
 {
     s_control_fn = fn;
@@ -584,10 +609,14 @@ int bitbang_swsp_handle_control(const char *peer_id, void *dc,
     cJSON_AddStringToObject(r, "type", "ready");
     cJSON_AddNumberToObject(r, "server_version", BITBANG_SWSP_VERSION);
     cJSON_AddNumberToObject(r, "negotiated_version", negotiated);
-    /* One capability: http. The browser opens a stream per request and we
-     * answer every one of them with the same page. */
+    /* http always, plus whatever other components serve: the console's stream
+     * type was reachable but unlisted, so a connector checking caps would
+     * have concluded the device had none. */
     cJSON *caps = cJSON_CreateArray();
     cJSON_AddItemToArray(caps, cJSON_CreateString("http"));
+    for (int i = 0; i < s_extra_cap_count; i++) {
+        cJSON_AddItemToArray(caps, cJSON_CreateString(s_extra_caps[i]));
+    }
     cJSON_AddItemToObject(r, "caps", caps);
     /* "direct", not "target-prefix": the whole path belongs to this device.
      * target-prefix means the first path segment names a LAN host being

@@ -13,9 +13,24 @@ int  bitbang_verify_send_reply(const char *peer_id, void *data_channel);
 
 void bitbang_verify_reset(void);
 
-/* The data-channel wire protocol version this device speaks. Matches
- * protocol.SWSPVersion on the Go side. */
-#define BITBANG_SWSP_VERSION 4
+/* The data-channel wire protocol version this device speaks.
+ *
+ * 3, not the Go side's 4. v4 is per-stream flow control -- window_update and
+ * stream_reset -- and nothing here implements either. It used to say 4 anyway,
+ * which a v3 browser never noticed. A v4 connector did: the Go CLI negotiated
+ * v4, enforced send credit, and would have stopped every stream it sent on
+ * after the 1 MiB initial window, waiting for a window_update this device
+ * never sends (swsp.md, 2026-10-02). Raise it when flow control exists. */
+#define BITBANG_SWSP_VERSION 3
+
+/* Add a stream type to what the device advertises in ready.caps, beside
+ * "http", which is always there.
+ *
+ * For a component that serves a stream type of its own -- the console -- and
+ * may or may not be in the build or enabled, which this component cannot know.
+ * Call it from that component's init, before any session; the string must
+ * outlive the program, and a repeat is ignored. */
+void bitbang_swsp_advertise(const char *cap);
 
 /* Called when a queued frame could not be sent.
  *
