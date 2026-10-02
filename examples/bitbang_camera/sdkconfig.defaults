@@ -37,7 +37,8 @@ CONFIG_MBEDTLS_ASYMMETRIC_CONTENT_LEN=y
 
 CONFIG_BITBANG_SERVER="test.bitba.ng"
 
-# SPIFFS holds index.html and the images.
+# Two app slots for OTA; see partitions.csv. No filesystem: the page is
+# embedded in the app image (main/web/index.html).
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 CONFIG_PARTITION_TABLE_FILENAME="partitions.csv"

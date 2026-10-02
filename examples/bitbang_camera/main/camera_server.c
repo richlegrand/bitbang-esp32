@@ -213,274 +213,20 @@ static const char STREAM_BOUNDARY[] = "\r\n--" PART_BOUNDARY "\r\n";
 static const char STREAM_PART[] =
     "Content-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n";
 
-/* A canvas fed from the video data channel, not an <img> on a multipart
- * stream.
+/* The page, web/index.html, linked into the firmware image by EMBED_TXTFILES
+ * in this component's CMakeLists.txt. The build adds a terminating NUL, which
+ * the end symbol counts.
  *
- * multipart/x-mixed-replace does not render in WebKit, so every browser on iOS
- * shows the page and no video -- the bytes arrive and are discarded. Frames now
- * come over their own data channel as whole JPEGs, one per message. Nothing in
- * that path is multipart, so it works everywhere.
- *
- * This page does not draw them. It declares two elements bound to the "cam"
- * presentation and stops; the browser-side shim matches each to a component by
- * codec and renders it. So the page is markup and the device's own sensor
- * controls, and adding audio to it earlier cost one line rather than a
- * decoder. See av-streaming-api.md. */
-static const char INDEX_HTML[] =
-    "<!doctype html><meta charset=utf-8><title>BitBang Camera</title>"
-    "<meta name=viewport content='width=device-width,initial-scale=1'>"
-    "<style>"
-    "*{box-sizing:border-box}"
-    /* Two rows: settings and video on top, the console along the bottom, the
-       width of the whole window. The top is as tall as the video column but
-       never less than 20rem, and the console takes the rest, never less than
-       a minimum -- so on a short window the page grows past it and the window
-       scrolls. Folding the console gives its height back to the top row, the
-       way folding settings gives the video its width.
-
-       The floor is for the settings column, which shares the top row's height.
-       Sized by the video alone, the camera's resolution decided how many
-       settings fit: at QQVGA the column was 206px tall.
-
-       A fixed floor, not a share of the window. It was 60vh, which on a tall
-       window held the row well below the video and left the gap empty above
-       the console -- 320px at VGA on a 1440px window, 661px at QQVGA. 20rem is
-       what the settings column needs and no more, so at VGA and up the row is
-       the video's height and the console starts right under it (2026-10-02).
-
-       min-height on body, not height, so it can grow past the window. */
-    "html{height:100%}"
-    "body{margin:0;min-height:100%;background:#111;color:#ccc;font:13px system-ui;"
-    "display:flex;flex-direction:column}"
-    /* A grid rather than a wrapping flex row, for what #side does with it
-       below: a grid item's percentage height resolves against its row, and a
-       flex item's does not. */
-    "#top{flex:none;min-height:20rem;display:grid;grid-template-columns:auto 1fr;"
-    "align-items:start}"
-    /* The console folded is a button, and the top row has the window. */
-    "body:has(#con[data-bb-collapsed]) #top{flex:1}"
-    "@media(max-width:639px){#top{grid-template-columns:1fr}}"
-    /* Custom properties cross a shadow boundary where ordinary rules do not, so
-       these five are how the panel is told it is in a dark column. It is the
-       whole styling contract: appearance here, structure the panel's own. */
-    /* No background of its own. It had one while it was a sidebar full of
-       hand-built controls and the lighter panel said where they ended; it is
-       one column of a two-column page now, and a seam down the middle of the
-       page is the only thing that tint says. */
-    "#side{width:300px;padding:10px;color:#ccc;font-size:12px;"
-    "--accent:#4a9eff;--dim:#888;--line:#3a3a3a;--bad:#e5484d;--ok:#30a46c}"
-    /* Folded, the column is whatever the toggle needs and no more, and #main's
-       flex:1 takes back the 300px without anything here knowing what a panel
-       folding away looks like. The panel puts data-bb-collapsed on its host and
-       that is the whole interface between the two -- one declaration, no
-       transition, because the panel animates the column between these two
-       widths itself and a transition here would be a second opinion about the
-       same motion. */
-    "#side[data-bb-collapsed]{width:auto}"
-    /* The column scrolls itself, so the video stays put while you work through
-       24 controls -- which is most of the reason to have them beside it rather
-       than on a page of their own.
-       
-       Here and not in the panel: the panel has no idea it is next to a video,
-       and standalone it should scroll with the window like any page. The column
-       is this page's layout and so is the decision that it scrolls.
-       
-       height:0 and min-height:100% is what bounds it. The height is the row's,
-       which the video column and #top's floor decide: height:0 means the 24
-       settings add nothing to how tall the row is, and min-height then fills
-       it. So the column is as tall as the top row -- the whole window less the
-       button, when the console folds -- and its own scrollbar is at its own
-       right edge. It was max-height:100vh while this
-       page had one row; with the console there, that let the settings make the
-       row tall and the scrollbar went to the edge of the window.
-
-       Only when the two sit side by side. Below that width the sidebar is
-       above the video, and a bounded column there would hide most of it.
-       overscroll-behavior stops a flick past the end of the settings from
-       carrying on into the page. */
-    "@media(min-width:640px){#side{height:0;min-height:100%;overflow-y:auto;"
-    "overscroll-behavior:contain}}"
-    "#main{min-width:320px;padding:10px;text-align:center}"
-    /* #m is the img the LAN path swaps in for the canvas, and it is now inside
-       a shrink-to-fit box, so it needs the same cap or a large frame sets the
-       box's width and the video runs off the side. */
-    "canvas,#m{max-width:100%;background:#000;border:1px solid #333}"
-    /* The video and the line under it, shrink-to-fit around the video, centered
-       in whatever #main has. Without this the line is as wide as #main and the
-       frame rate ends up against the right edge of the window, an arm's length
-       from the picture it describes -- which is where the signal strength went
-       when the line stopped being centered text. */
-    "#vid{display:inline-block;max-width:100%;text-align:left}"
-    /* One line under the video, the two ends pushed apart.
-
-       width:0 with min-width:100% is what keeps it from deciding how wide the
-       box is. #vid shrink-wraps its contents, and this line's contents are an
-       audio player and two numbers -- around 300px whatever the video is doing.
-       At VGA that is narrower than the picture and invisible; drop the sensor to
-       QQVGA and the picture is 160px, so the line became the wider of the two,
-       #vid grew to fit it, and the frame rate sat at the right edge of a box
-       twice the width of the video it was describing. A percentage min-width
-       contributes nothing to that calculation and still fills the box once the
-       video has settled it.
-
-       Which leaves the narrow case wrapping instead: at QQVGA the numbers drop
-       below the player rather than stretching anything. */
-    "#under{display:flex;flex-wrap:wrap;align-items:center;"
-    "justify-content:space-between;gap:4px 12px;margin-top:.6rem;color:#888;"
-    "width:0;min-width:100%}"
-    "#a{display:flex;align-items:center;gap:6px;white-space:nowrap}"
-    "#s{white-space:nowrap}"
-    /* Narrower than the browser's default, which is around 300px and sized for
-       a player with a seek bar in the middle of it. There is nothing to seek in
-       a live stream, so that middle was empty space between the play button and
-       a volume slider that only reached halfway across the element. 200px is
-       about what the two controls that do something need.
-
-       Height pinned so the line does not jump when the player appears. */
-    "audio{width:200px;height:32px}"
-    /* The console, the bottom row. The same five properties the settings column
-       gets, for the same reason, and color-scheme because this page is dark
-       whatever the viewer's system is -- without it the panel's scrollbar and
-       checkbox follow the OS and come out light on a dark page.
-
-       Open, it takes all the height the top row leaves, but never less than
-       12rem: past that the page outgrows the window and the window scrolls.
-       height:auto replaces the panel's own fixed default. Folded, it is a
-       button and wants nothing. The margin matches #side's padding, so folded,
-       the Console button sits as far in from the bottom-left corner as the
-       Settings button does from the top-left.
-
-       Open, a line along its top and a little room under it, so the toolbar
-       does not sit flush against whatever ends above it -- the last setting,
-       or the line under the video. Folded there is only a button in a corner,
-       and a line across the window above it would be separating nothing.
-
-       A basis of 0, not auto. With auto the console's starting size was its
-       content, so it grew a line at a time with the log and never scrolled
-       inside itself: Follow scrolled a box with nothing to scroll, the window
-       scrolled instead, and folding shrank the page and put the window back at
-       the top -- so on reopening, the oldest lines were on screen and what had
-       arrived meanwhile was thousands of pixels below them (2026-10-01). From 0
-       it is the leftover height and no more, and the log scrolls within it. */
-    "#con{flex:1 1 0;height:auto;min-height:12rem;margin:0 10px 10px;"
-    "border-top:1px solid #666;padding-top:8px;"
-    "color:#ccc;font-size:12px;color-scheme:dark;"
-    "--accent:#4a9eff;--dim:#888;--line:#3a3a3a;--bad:#e5484d;--ok:#30a46c}"
-    "#con[data-bb-collapsed]{flex:none;min-height:0;border-top:none;padding-top:0}"
-    "</style>"
-    /* Both elements name the presentation, "cam", and each ends up bound to
-       the component whose codec has a renderer for that tag: the canvas takes
-       cam/video because (canvas, mjpeg) is registered and (canvas, ulaw) is
-       not, and the audio element takes cam/audio for the mirror reason.
-       Neither this page nor this firmware knows which codec that was.
-
-       The audio element carries `controls` for a reason beyond taste: a browser
-       will not start an AudioContext without a user gesture, and pressing play
-       on the element is one. With controls the browser supplies the button and
-       the volume; without them this page would have to, which is what it used
-       to do. Volume stays the browser's because two people watching one camera
-       can legitimately disagree about it, which is also why it is not a
-       setting. */
-    /* data-bitbang-page names where the settings panel goes, and the module
-       loaded at the end of this page fills it in -- one line of markup and one of
-       script, with nothing injected. The panel renders into a shadow root, so
-       these dark styles cannot reach its structure and its light defaults cannot
-       escape into this page; the custom properties below are the seam that is
-       meant to cross.
-
-       The controls used to be built here by script. They are a table in
-       camera_settings.c now, and these two lines are what put them back on
-       screen beside the video.
-
-       Settings alone in the column: audio moved under the video, where it
-       belongs anyway -- it is part of watching rather than part of configuring.
-       That left a wrapper around a single child, so the panel is the column now
-       rather than a thing inside it. Which is also what makes folding work: one
-       element, so the panel collapsing and the column narrowing are the same
-       event and cannot disagree about whether it happened.
-
-       data-bitbang-collapsible asks for the toggle. It is opt-in because the
-       panel cannot tell it is beside something worth uncovering, and this page
-       can. */
-    "<div id=top>"
-    "<div id=side data-bitbang-page=settings data-bitbang-collapsible></div>"
-    "<div id=main><div id=vid>"
-    "<canvas id=v width=640 height=480 data-bitbang-stream=cam></canvas>"
-    "<img id=m style=display:none>"
-    /* Under the video: audio on the left, what the link is doing on the right.
-       A word rather than a heading -- the player says what it is, and an h2 over
-       one control was the sidebar's habit rather than a need. */
-    "<div id=under>"
-    "<span id=a>Audio <audio data-bitbang-stream=cam controls></audio></span>"
-    "<span id=s>waiting for frames</span>"
-    "</div></div></div></div>"
-    /* The device's log, the full width of the window below everything else.
-       One element, like the settings column: console-panel.js fills it,
-       fetched by bitbang.js because the element is here, and
-       data-bitbang-collapsible asks for the fold, as it does there. */
-    "<div id=con data-bitbang-page=console data-bitbang-collapsible></div>"
-    "<script>"
-    /* Nothing here decodes anything any more.
-     *
-     * Rendering moved to /__bitbang__/stream-shim.js, which the service worker
-     * prepends to this page, and to a renderer per codec that the shim fetches
-     * when a channel announces one. What used to live here -- a
-     * BroadcastChannel listener, createImageBitmap, a u-law table, an
-     * AudioWorklet loader, a Listen button and a volume curve -- was the same
-     * code every device sending mjpeg would have to write, in a C string,
-     * changeable only by reflashing. It is a property of the codec, not of
-     * this camera. See av-streaming-api.md.
-     *
-     * What is left is the one genuinely device-specific part: the fallback for
-     * when this page is opened directly on the LAN. */
-    "let s=document.getElementById('s');"
-    /* Reached through bitbang the page is inside bootstrap's iframe; reached
-       directly on the LAN it is top-level. That is synchronous and needs no
-       timeout. __bitbang would be the obvious flag, but bootstrap assigns it
-       on iframe load, after this script has already run.
-       There is no data channel on the LAN, so no frames arrive and the shim
-       binds nothing -- fall back to /stream. Multipart does not render in
-       WebKit, which is why the canvas exists at all, but that only matters for
-       the remote case, which is the one that has the data channel. */
-    /* The placeholder becomes the status line rather than being removed. It
-       is already under the video and already styled, and "18.2 fps, -47 dBm"
-       is a better use of that space than an empty gap. */
-    "let fps=0,rssi=null;"
-    "const draw=()=>{if(!s)return;"
-    "s.textContent=(fps?fps.toFixed(1)+' fps':'')+"
-    "((fps&&rssi!==null)?', ':'')+((rssi!==null)?rssi+' dBm':'');};"
-    /* Only the device knows the signal. Frame rate is counted where frames
-       are drawn, so it says what is on the screen rather than what was sent;
-       the two part company exactly when chunks are being abandoned. */
-    "setInterval(()=>fetch('/stats').then(r=>r.json())"
-    ".then(j=>{rssi=j.rssi;draw();}).catch(()=>{}),2000);"
-    "if(window.self===window.top){"
-    "const c=document.getElementById('v'),m=document.getElementById('m');"
-    "c.style.display='none';m.style.display='';m.src='/stream';"
-    /* No shim on the LAN, so nothing reports a rate -- but the img fires one
-       load per frame, which is the same measurement by another route. */
-    "let n=0,t0=performance.now();"
-    "m.onload=()=>{n++;const d=performance.now()-t0;"
-    "if(d>=1000){fps=n*1000/d;n=0;t0=performance.now();draw();}};"
-    "}else{"
-    /* The renderer says when it has something to show, and how fast; only
-       this page knows what to do with either. */
-    "addEventListener('bitbang-stream-start',()=>draw());"
-    "addEventListener('bitbang-stream-stats',e=>{fps=e.detail.fps;draw();});"
-    "}"
-    "</script>"
-    /* One line, and the only asset path this firmware knows.
-     *
-       It reads the markup above -- data-bitbang-stream for where a stream
-       renders, data-bitbang-page for where the settings and console panels
-       go -- and fetches only what is there. Everything behind this name can be
-       renamed or split without touching a device that was flashed years
-       earlier, which is why it is a name and not the file that does the work.
-
-       xhr-shim and ws-shim are still prepended by the service worker, because
-       those replace window.fetch and window.WebSocket and have to be in place
-       before this page's own script runs. Nothing here does. */
-    "<script src=/__bitbang__/bitbang.js></script>";
+ * It was a C string here, which made a page into something nobody could read
+ * or lint, and once let a CSS comment end a C comment early. Embedded rather
+ * than on a filesystem partition so it stays part of the app image: an OTA
+ * updates the page and the firmware it talks to together, and a rollback
+ * rolls back both. Its comments ship with it -- 15.8 KB, 6.5 KB gzipped,
+ * against 2.7 KB as a stripped string -- which is a page load's worth of
+ * bytes, once, and the price of the explanation living next to what it
+ * explains. */
+extern const char index_html_start[] asm("_binary_index_html_start");
+extern const char index_html_end[]   asm("_binary_index_html_end");
 
 /* What only the device knows, for the page's status line.
  *
@@ -519,7 +265,9 @@ static esp_err_t stats_handler(httpd_req_t *req)
 static esp_err_t index_handler(httpd_req_t *req)
 {
     httpd_resp_set_type(req, "text/html");
-    return httpd_resp_send(req, INDEX_HTML, HTTPD_RESP_USE_STRLEN);
+    /* Less one for the NUL that EMBED_TXTFILES appends. */
+    return httpd_resp_send(req, index_html_start,
+                           index_html_end - index_html_start - 1);
 }
 
 static esp_err_t capture_handler(httpd_req_t *req)
