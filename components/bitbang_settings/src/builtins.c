@@ -97,9 +97,16 @@ esp_err_t bitbang_settings_log_pin(const char *tag, int ceiling)
      * Appending would spend a slot per call and start failing on the ninth,
      * which turns a pin taken and released around some operation into a
      * component that stops working after eight of them. */
+    /* A ceiling only ever lowers a tag. Setting the tag to it outright made a
+     * pin louder than the device when the global level was below it: on a
+     * device booted at error, pinning a tag at warn turned its warnings back
+     * on (2026-10-02). apply_pins already took the lower of the two. */
+    esp_log_level_t lvl = (esp_log_level_t) ceiling < s_global_level
+                              ? (esp_log_level_t) ceiling : s_global_level;
+
     if (at < s_pin_count) {
         s_pins[at].ceiling = ceiling;
-        esp_log_level_set(tag, (esp_log_level_t) ceiling);
+        esp_log_level_set(tag, lvl);
         return ESP_OK;
     }
 
@@ -111,7 +118,7 @@ esp_err_t bitbang_settings_log_pin(const char *tag, int ceiling)
     s_pins[s_pin_count].tag = tag;
     s_pins[s_pin_count].ceiling = ceiling;
     s_pin_count++;
-    esp_log_level_set(tag, (esp_log_level_t) ceiling);
+    esp_log_level_set(tag, lvl);
     return ESP_OK;
 }
 
