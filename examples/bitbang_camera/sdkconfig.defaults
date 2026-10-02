@@ -165,12 +165,3 @@ CONFIG_BITBANG_AUDIO_STREAM=y
 # so a future default cannot quietly hand the 2 KB back.
 CONFIG_PM_SLEEP_FUNC_IN_IRAM=n
 CONFIG_PM_SLP_IRAM_OPT=n
-
-# -- Diagnostics --
-
-# Lets the KVS teardown watchdog list every task and its state when a teardown
-# stalls. Without it the watchdog can say which stage is stuck but not who is
-# holding it up: a session teardown sat in freeSctpSession for over 80 s, no
-# reconnect got through while it did, and all the log could say was "task list
-# unavailable" (2026-10-01). Costs a few bytes per task.
-CONFIG_FREERTOS_USE_TRACE_FACILITY=y
