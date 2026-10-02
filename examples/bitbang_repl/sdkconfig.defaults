@@ -49,3 +49,13 @@ CONFIG_LWIP_MAX_SOCKETS=24
 # A tick of 1 ms, as on the camera: linenoise and the input queue wait in
 # ticks, and keystrokes are small enough that 10 ms of rounding shows.
 CONFIG_FREERTOS_HZ=1000
+
+# Errors only, from boot: anything chattier breaks into the line being typed.
+# A build default rather than a setting the firmware writes at startup,
+# because a setting written is saved to flash -- and restored by whatever is
+# flashed next on the same board, which is how the camera example once booted
+# at error after this one ran (2026-10-02). The log-level setting reports this
+# as its default, and `log info` raises it at runtime, which the maximum below
+# allows; "same as default" would cap it at error.
+CONFIG_LOG_DEFAULT_LEVEL_ERROR=y
+CONFIG_LOG_MAXIMUM_LEVEL_INFO=y

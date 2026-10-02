@@ -21,6 +21,7 @@
 #include "esp_http_server.h"
 #include "esp_system.h"
 #include "esp_timer.h"
+#include "cJSON.h"
 #include "linenoise/linenoise.h"
 #include "nvs_flash.h"
 #include "bitbang.h"
@@ -70,6 +71,44 @@ static int cmd_version(int argc, char **argv)
     return 0;
 }
 
+/* The device's log level -- the console's toolbar dropdown, which this page has
+ * no toolbar for. Through the setting rather than esp_log_level_set, so the
+ * pinned tags stay pinned and the setting reports the level actually in force. */
+static int cmd_log(int argc, char **argv)
+{
+    if (argc < 2) {
+        cJSON *v = bitbang_settings_get("log_level");
+        printf("log level %s; set with: log none|error|warn|info|debug|verbose\n",
+               cJSON_IsString(v) ? cJSON_GetStringValue(v) : "?");
+        cJSON_Delete(v);
+        return 0;
+    }
+    char err[BITBANG_SETTINGS_ERR_MAX] = "";
+    cJSON *v = cJSON_CreateString(argv[1]);
+    esp_err_t e = bitbang_settings_set("log_level", v, err, sizeof(err));
+    cJSON_Delete(v);
+    if (e != ESP_OK) {
+        printf("log: %s\n", err[0] ? err : esp_err_to_name(e));
+        return 1;
+    }
+    return 0;
+}
+
+/* Where this device is, and the code that pairs a CLI with it. Logged when the
+ * device connects too, but at INFO, which this REPL keeps quiet. */
+static int cmd_url(int argc, char **argv)
+{
+    (void) argc;
+    (void) argv;
+    printf("https://%s/%s#%s\n", CONFIG_BITBANG_SERVER, bitbang_uid(),
+           bitbang_access_code());
+    const char *code = bitbang_protocol_pairing_code();
+    if (code && code[0]) {
+        printf("pairing code %s\n", code);
+    }
+    return 0;
+}
+
 static int cmd_echo(int argc, char **argv)
 {
     for (int i = 1; i < argc; i++) {
@@ -98,6 +137,8 @@ static void register_commands(void)
         { .command = "free",    .help = "Free heap, now and at worst", .func = cmd_free },
         { .command = "uptime",  .help = "Time since boot",             .func = cmd_uptime },
         { .command = "version", .help = "What is running",             .func = cmd_version },
+        { .command = "log",     .help = "Show or set the log level",   .func = cmd_log },
+        { .command = "url",     .help = "This device's URL and pairing code", .func = cmd_url },
         { .command = "echo",    .help = "Print the arguments",         .func = cmd_echo },
         { .command = "restart", .help = "Restart the device",          .func = cmd_restart },
     };
@@ -123,7 +164,10 @@ static void repl_task(void *arg)
 {
     (void) arg;
     linenoiseSetDumbMode(1);
-    printf("\nType 'help' for the commands.\n");
+    /* No leading newline: with the startup quiet this is the first thing in
+     * the console's backlog, and the page would open on a blank line. The
+     * serial port has the one after the URL. */
+    printf("Type 'help' for the commands.\n");
     for (;;) {
         char *line = linenoise(PROMPT);
         if (line == NULL) {
@@ -209,6 +253,15 @@ void app_main(void)
     bitbang_settings_log_pin("bb_direct", ESP_LOG_WARN);
     bitbang_settings_log_pin("sctp", ESP_LOG_WARN);            /* every 10 s */
     bitbang_settings_log_pin("bitbang_verify", ESP_LOG_WARN);  /* while busy */
+
+    /* Where to find it, for whoever is at the serial port. printf and not a
+     * log line, because this build logs errors only (sdkconfig.defaults), and
+     * printed before bitbang_start, where the console starts capturing, so it
+     * goes to the serial port and not into the page's backlog. The identity is
+     * ready once bitbang_init has run. `url` prints it again, with the pairing
+     * code. */
+    printf("\nBitBang REPL at https://%s/%s#%s\n\n", CONFIG_BITBANG_SERVER,
+           bitbang_uid(), bitbang_access_code());
 
     ESP_ERROR_CHECK(bitbang_start(page));   /* the console starts capturing here */
 

@@ -9,11 +9,22 @@
   they cross its shadow boundary where ordinary rules do not. No
   data-bitbang-collapsible: there is nothing on this page for the console to
   fold away to uncover.
+
+  data-bitbang-keys=page: typing anywhere on the page goes to the REPL, with
+  no click first. Right here because the console is the page; a page with
+  other things on it should leave it off and let the log take focus on a
+  click.
+
+  data-bitbang-toolbar=none: no toolbar. A REPL always follows, the log level
+  is the `log` command, and clearing the screen will be Ctrl-L once linenoise
+  runs in smart mode, so all that is left of it is the connection state --
+  shown in a corner only while there is something wrong with it, so typing
+  into a device that has gone away is never a mystery.
 -->
 <style>
 html,body{height:100%;margin:0;background:#111}
 #con{height:100%;padding:10px;color:#ccc;font-size:13px;color-scheme:dark;
   --accent:#4a9eff;--dim:#888;--line:#3a3a3a;--bad:#e5484d;--ok:#30a46c}
 </style>
-<div id=con data-bitbang-page=console></div>
+<div id=con data-bitbang-page=console data-bitbang-keys=page data-bitbang-toolbar=none></div>
 <script src=/__bitbang__/bitbang.js></script>

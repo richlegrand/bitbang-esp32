@@ -18,7 +18,11 @@ Wi-Fi credentials are not tracked. Copy the example and fill it in:
 
     idf.py build flash monitor
 
-The monitor prints the device's URL. Opening it shows the console, full window.
+The monitor prints the device's URL. Opening it shows the REPL, full window and
+with no toolbar, and you can type straight away.
+
+The log level starts at `error`, because anything chattier breaks into the line
+being typed. `log info` turns it back up.
 
 ## Commands
 
@@ -26,6 +30,8 @@ The monitor prints the device's URL. Opening it shows the console, full window.
     free      free heap, now and at worst
     uptime    time since boot
     version   what is running
+    log       show the log level; `log warn` and so on sets it
+    url       this device's URL, and the code that pairs a CLI with it
     echo      print the arguments
     restart   restart the device
 
