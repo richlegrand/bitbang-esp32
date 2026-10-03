@@ -133,12 +133,18 @@ size_t bitbang_console_read(uint64_t *cursor, void *out, size_t max,
  * does not care which driver it is or whether a REPL has installed one. */
 static int s_out_fd = -1;
 
-static ssize_t dev_write(int fd, const void *data, size_t size)
+/* Viewers' and the bench's keystrokes; created by bitbang_console_input_enable.
+ * See "input" below. */
+static QueueHandle_t s_in;
+
+/* Into the ring, and on to the serial port. */
+static void emit_out(const char *p, size_t size)
 {
-    (void) fd;
-    bitbang_console_write(data, size);
+    if (size == 0) {
+        return;
+    }
+    bitbang_console_write(p, size);
     if (s_out_fd >= 0) {
-        const char *p = data;
         size_t left = size;
         while (left > 0) {
             ssize_t n = write(s_out_fd, p, left);
@@ -148,6 +154,100 @@ static ssize_t dev_write(int fd, const void *data, size_t size)
             p += n;
             left -= (size_t) n;
         }
+    }
+}
+
+/* -- answering for the terminal --
+ *
+ * linenoise in its full mode measures the terminal at the start of every line:
+ * it asks where the cursor is (ESC[6n), sends it far right (ESC[999C), asks
+ * again -- the answer is the width -- and moves it back (ESC[nD). And it waits,
+ * blocking on stdin, for each answer.
+ *
+ * This console has no one terminal to ask. Every viewer sees the same stream,
+ * so if each answered, the extra answers would land in stdin as typing; and the
+ * serial monitor at the bench would answer too. So the device answers, and the
+ * whole measurement is taken out of what goes to the serial port and the ring:
+ * no terminal ever sees a question, none answers, and nothing has to be
+ * filtered out of the input. The width is a constant, wide enough that
+ * linenoise's horizontal scrolling only starts on a very long line. */
+#define TERM_COLS 256
+static bool s_width_probe;          /* between the ESC[999C and the ESC[nD */
+
+/* Ahead of anything already queued -- a key typed a moment ago would otherwise
+ * be read as the answer -- so last byte first, to the front. */
+static void answer(const char *reply)
+{
+    for (int i = (int) strlen(reply) - 1; i >= 0; i--) {
+        xQueueSendToFront(s_in, &reply[i], 0);
+    }
+}
+
+/* Of the bytes at `p`, which start with ESC, how many form a sequence this
+ * device answers or hides; 0 for anything else, which passes through. */
+static size_t intercept(const char *p, size_t n)
+{
+    if (n < 3 || p[1] != '[') {
+        return 0;
+    }
+    size_t i = 2;
+    int num = 0;
+    bool have = false;
+    while (i < n && p[i] >= '0' && p[i] <= '9' && num < 100000) {
+        num = num * 10 + (p[i] - '0');
+        have = true;
+        i++;
+    }
+    if (i >= n) {
+        return 0;
+    }
+    char final = p[i];
+    size_t len = i + 1;
+    /* linenoise writes sizeof() of its commands, NUL and all. */
+    if (len < n && p[len] == '\0') {
+        len++;
+    }
+    if (final == 'n' && have && num == 6) {
+        char reply[16];
+        snprintf(reply, sizeof(reply), "\x1b[1;%dR", s_width_probe ? TERM_COLS : 1);
+        answer(reply);
+        return len;
+    }
+    if (final == 'C' && num == 999) {
+        s_width_probe = true;
+        return len;
+    }
+    if (final == 'D' && s_width_probe) {
+        s_width_probe = false;
+        return len;
+    }
+    return 0;
+}
+
+static ssize_t dev_write(int fd, const void *data, size_t size)
+{
+    (void) fd;
+    const char *p = data;
+
+    /* Only once input is on, since only then can anything be waiting for an
+     * answer -- and a write with no ESC in it, which is nearly all of them,
+     * goes straight through either way. */
+    if (s_in != NULL && memchr(p, 0x1b, size) != NULL) {
+        size_t start = 0;
+        size_t i = 0;
+        while (i < size) {
+            size_t k = (p[i] == 0x1b) ? intercept(p + i, size - i) : 0;
+            if (k > 0) {
+                emit_out(p + start, i - start);
+                i += k;
+                start = i;
+            } else {
+                i++;
+            }
+        }
+        emit_out(p + start, size - start);
+    } else {
+        emit_out(p, size);
     }
     /* All of it, whatever the serial side did: the bytes are in the ring, and
      * a short count would have stdio retry them into the ring twice. */
@@ -193,7 +293,6 @@ static int dev_close(int fd)
  * task of our own). A queue rather than a stream buffer because there are two
  * writers, and a FreeRTOS queue is safe for any number of them. */
 #define INPUT_QUEUE_BYTES 512
-static QueueHandle_t s_in;
 static uint32_t s_in_dropped;
 
 static ssize_t dev_read(int fd, void *dst, size_t size)
