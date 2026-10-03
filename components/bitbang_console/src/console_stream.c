@@ -99,6 +99,35 @@ static void drop_locked(viewer_t *v)
     memset(v, 0, sizeof(*v));
 }
 
+/* A peer's session has ended: its viewers go now, without a FIN, since there
+ * is no one left to receive one.
+ *
+ * Before this the pump found out by sending -- once a second through its
+ * backoff, then a FIN, five seconds of it -- and app_webrtc logged every one,
+ * "Failed to send data channel message: 0x00000002", seven error lines per
+ * page reload. In a REPL that logs errors only, those were most of what it
+ * printed (2026-10-02). The failure run stays, for a session that is still
+ * there and not taking data. */
+static void on_peer_gone(const char *peer_id)
+{
+    if (s_lock == NULL || peer_id == NULL) {
+        return;
+    }
+    int closed = 0;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    for (int i = 0; i < MAX_VIEWERS; i++) {
+        if (s_viewers[i].in_use && strcmp(s_viewers[i].peer, peer_id) == 0) {
+            drop_locked(&s_viewers[i]);
+            closed++;
+        }
+    }
+    xSemaphoreGive(s_lock);
+    if (closed > 0) {
+        ESP_LOGI(TAG, "%d viewer%s closed: %s's session ended", closed,
+                 closed == 1 ? "" : "s", peer_id);
+    }
+}
+
 /* The pump's working buffer, and the only thing that touches it.
  *
  * Static rather than automatic because there is exactly one pump task, and
@@ -362,6 +391,7 @@ int bitbang_console_stream_open(const char *peer_id, void *dc, uint32_t stream,
 
     if (s_pump == NULL) {
         bitbang_swsp_set_send_failed_handler(on_send_failed);
+        bitbang_add_peer_gone_handler(on_peer_gone);
         /* PSRAM-backed stack: internal RAM is the scarce pool, and this task
          * does nothing that runs with the cache disabled. */
         xTaskCreate(console_pump, "bb_console", 4096, NULL, 3, &s_pump);
