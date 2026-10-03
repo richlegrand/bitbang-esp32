@@ -116,3 +116,15 @@ bitbang_channel_open_fn bitbang_get_channel_open_handler(void);
 typedef void (*bitbang_peer_gone_fn)(const char *peer_id);
 void bitbang_set_peer_gone_handler(bitbang_peer_gone_fn fn);
 bitbang_peer_gone_fn bitbang_get_peer_gone_handler(void);
+
+/* The same notice for a component, beside the application's handler rather
+ * than in place of it -- set_ above takes one handler, and a component taking
+ * it would silently take it from the application. The console uses this to
+ * close a viewer the moment its session ends, instead of finding out by
+ * sending to it for five seconds and logging every failure. Registering twice
+ * is harmless; ESP_ERR_NO_MEM when the few slots are full. */
+esp_err_t bitbang_add_peer_gone_handler(bitbang_peer_gone_fn fn);
+
+/* Tell the application's handler and every component's. For the signaling
+ * layer, which hears about the disconnect. */
+void bitbang_peer_gone_notify(const char *peer_id);

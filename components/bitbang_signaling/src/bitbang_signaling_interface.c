@@ -231,10 +231,8 @@ static void on_webrtc_event(app_webrtc_event_data_t *ev, void *ctx)
         return;
     }
 
-    bitbang_peer_gone_fn fn = bitbang_get_peer_gone_handler();
-    if (fn != NULL) {
-        fn(ev->peer_id);
-    }
+    /* The application's handler and any component's. */
+    bitbang_peer_gone_notify(ev->peer_id);
 }
 
 static void on_dc_message(uint64_t custom, void *dc, const char *peer_id,

@@ -704,6 +704,42 @@ bitbang_peer_gone_fn bitbang_get_peer_gone_handler(void)
     return s_peer_gone_fn;
 }
 
+/* Components' listeners, beside the application's one. Four is the console
+ * and room to spare. */
+#define MAX_PEER_GONE_LISTENERS 4
+static bitbang_peer_gone_fn s_peer_gone_listeners[MAX_PEER_GONE_LISTENERS];
+static int s_peer_gone_listener_count;
+
+esp_err_t bitbang_add_peer_gone_handler(bitbang_peer_gone_fn fn)
+{
+    if (fn == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    for (int i = 0; i < s_peer_gone_listener_count; i++) {
+        if (s_peer_gone_listeners[i] == fn) {
+            return ESP_OK;
+        }
+    }
+    if (s_peer_gone_listener_count == MAX_PEER_GONE_LISTENERS) {
+        return ESP_ERR_NO_MEM;
+    }
+    /* The pointer before the count, so a notify running at the same moment
+     * sees either the old list or the new one, never a hole. */
+    s_peer_gone_listeners[s_peer_gone_listener_count] = fn;
+    s_peer_gone_listener_count++;
+    return ESP_OK;
+}
+
+void bitbang_peer_gone_notify(const char *peer_id)
+{
+    if (s_peer_gone_fn != NULL) {
+        s_peer_gone_fn(peer_id);
+    }
+    for (int i = 0; i < s_peer_gone_listener_count; i++) {
+        s_peer_gone_listeners[i](peer_id);
+    }
+}
+
 int bitbang_http_handle_request(const char *peer_id, void *dc,
                                 uint32_t stream,
                                 const uint8_t *frame, size_t len)
