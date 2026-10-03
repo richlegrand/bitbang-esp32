@@ -155,25 +155,36 @@ static void register_commands(void)
  * for the answer. With input merged, a terminal at the bench answers -- often
  * after the wait has ended, so the reply lands in the input queue and the first
  * command starts with "[0n". It also installs the serial driver, which nothing
- * here needs. Without it, the same stock pieces in fifteen lines.
+ * here needs. Without it, the same stock pieces in a few lines.
  *
- * Dumb mode, which echoes and handles backspace and nothing else, because
- * every viewer sees one stream and the browser panel does not yet render
- * linenoise's cursor movement. History and arrows come when it does. */
+ * linenoise's full mode: history on the arrows, editing anywhere in the line,
+ * Ctrl-L to clear, and esp_console's tab completion and hints, wired the way
+ * esp_console's own REPL wires them. It redraws its line with cursor
+ * movement, which the browser panel renders, and it asks the terminal how wide
+ * it is at the start of every line -- which the console answers itself, since
+ * every viewer sees one stream and no single one of them can (see
+ * bitbang_console.c, "answering for the terminal"). */
+#define HISTORY_LINES 50
+
 static void repl_task(void *arg)
 {
     (void) arg;
-    linenoiseSetDumbMode(1);
+    linenoiseSetMultiLine(0);
+    linenoiseHistorySetMaxLen(HISTORY_LINES);
+    linenoiseSetCompletionCallback(&esp_console_get_completion);
+    linenoiseSetHintsCallback((linenoiseHintsCallback *) &esp_console_get_hint);
+
     /* No leading newline: with the startup quiet this is the first thing in
      * the console's backlog, and the page would open on a blank line. The
      * serial port has the one after the URL. */
-    printf("Type 'help' for the commands.\n");
+    printf("Type 'help' for the commands; up and down for history, Tab to complete.\n");
     for (;;) {
         char *line = linenoise(PROMPT);
         if (line == NULL) {
-            continue;
+            continue;           /* Ctrl-C, or a read that failed: a fresh prompt */
         }
         if (line[0] != '\0') {
+            linenoiseHistoryAdd(line);
             int ret;
             esp_err_t err = esp_console_run(line, &ret);
             if (err == ESP_ERR_NOT_FOUND) {
