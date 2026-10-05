@@ -1,9 +1,14 @@
 # Two app slots, so the device can be updated over BitBang.
 #
-# nvs keeps the offset and size it had in the single-slot table this replaces.
-# The device identity lives there and the UID is what its URL addresses, so
-# moving nvs would hand every device a new identity on the very update that
-# introduced updates.
+# nvs keeps the offset it had in the single-slot table this replaces. The
+# device identity lives there and the UID is what its URL addresses, so moving
+# nvs would hand every device a new identity on the very update that
+# introduced updates. Growing it in place is safe: existing entries stay valid
+# and the new pages start empty. It takes everything before otadata, 84 KB,
+# the same as every other example's.
+#
+# No phy_init. Nothing reads it unless CONFIG_ESP_PHY_INIT_DATA_IN_PARTITION is
+# set, and here the radio's init data is compiled into the app.
 #
 # 3 MB a slot against a 1.6 MB image. Generous on purpose: a slot too small for
 # the next image is a device that can no longer be updated remotely, which is
@@ -14,8 +19,7 @@
 # Without it the bootloader has nothing to roll back to.
 #
 # Name,     Type, SubType, Offset,   Size,     Flags
-nvs,        data, nvs,     0x9000,   0x6000,
-otadata,    data, ota,     0xf000,   0x2000,
-phy_init,   data, phy,     0x11000,  0x1000,
+nvs,        data, nvs,     0x9000,   0x15000,
+otadata,    data, ota,     0x1e000,  0x2000,
 ota_0,      app,  ota_0,   0x20000,  0x300000,
 ota_1,      app,  ota_1,   0x320000, 0x300000,

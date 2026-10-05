@@ -1,5 +1,12 @@
 # One app slot is enough for an example nobody updates over the air.
+#
+# nvs is 84 KB from 0x9000 in every example, so a board's NVS size doesn't
+# depend on which one it was last flashed with -- the camera's otadata takes
+# the 8 KB after it. The app starts at 0x20000, the 64 KB boundary after that.
+# The offset never moves -- the device identity lives there -- so a device
+# reflashed with this table keeps its identity and settings. No phy_init:
+# nothing reads it unless CONFIG_ESP_PHY_INIT_DATA_IN_PARTITION is set.
+#
 # Name,   Type, SubType, Offset,  Size,
-nvs,      data, nvs,     0x9000,  0x6000,
-phy_init, data, phy,     0xf000,  0x1000,
-factory,  app,  factory, 0x10000, 0x400000,
+nvs,      data, nvs,     0x9000,  0x15000,
+factory,  app,  factory, 0x20000, 0x400000,
