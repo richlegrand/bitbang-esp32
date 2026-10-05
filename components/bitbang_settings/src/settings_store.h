@@ -22,9 +22,37 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-/* The longest key a store will take, NUL included. It is NVS's limit, stated
- * here so the portable half can check a key without including nvs.h. */
+/* The longest key NVS will take, NUL included -- and the longest namespace
+ * name, which is the same limit. Stated here so the portable half can check a
+ * key without including nvs.h. */
 #define BB_STORE_KEY_MAX 16
+
+/* A component's keys are `<protocol>.<key>`, and the protocol becomes the
+ * namespace: `console.log_level` is kept as `log_level` in `bb_console`. So the
+ * protocol can be as long as a namespace name less the "bb_" in front of it,
+ * and the part after the dot as long as an NVS key. */
+#define BB_STORE_PREFIX_MAX (BB_STORE_KEY_MAX - 1 - 3)
+
+/* The longest setting key, NUL included: a protocol, a dot, and an NVS key. */
+#define BB_SETTING_KEY_MAX (BB_STORE_PREFIX_MAX + 1 + BB_STORE_KEY_MAX)
+
+/* Where an application's settings are kept: keys with no dot. */
+#define BB_STORE_APP_NAMESPACE "bb_settings"
+
+/*
+ * Where a setting's value is kept: the namespace in `ns`, and in `*nvs_key` a
+ * pointer into `key` at the name it is kept under.
+ *
+ * Portable, and in persist.c rather than in the NVS half, so the host tests can
+ * see which namespace a key lands in -- the one fact about storage that a wrong
+ * answer would hide until a device lost a value.
+ *
+ * False for a key that has no place: a name too long for NVS, an empty or
+ * over-long protocol, more than one dot, or a protocol of "settings", whose
+ * namespace is the application's.
+ */
+bool bb_store_locate(const char *key, char ns[BB_STORE_KEY_MAX],
+                     const char **nvs_key);
 
 /* And the longest value, NUL included. Here rather than in either half,
  * because it is the one number both of them have to agree about: a store with

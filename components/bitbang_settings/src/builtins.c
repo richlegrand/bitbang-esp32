@@ -9,6 +9,7 @@
 #include "bitbang_identity.h"
 #include "esp_heap_caps.h"
 #include "esp_netif.h"
+#include "esp_wifi.h"
 #include <stdio.h>
 
 /* -- log level -- */
@@ -174,6 +175,55 @@ static const char *ip_get(void)
     return ip;
 }
 
+/* -- the Wi-Fi link, whoever brought it up -- */
+
+/* Asked of the driver rather than of BitBang, so these answer the same on the
+ * owned path and on an app's own network (device-wifi.md, *Who owns the
+ * radio*). Three calls per declaration rather than one cached, because the
+ * call is a copy out of the driver and the page asks every few seconds at
+ * most -- not worth a cache that could disagree with itself. */
+static const char *wifi_network_get(void)
+{
+    static char ssid[33];
+    wifi_ap_record_t ap;
+    esp_err_t err = esp_wifi_sta_get_ap_info(&ap);
+    if (err == ESP_OK) {
+        snprintf(ssid, sizeof(ssid), "%s", (const char *) ap.ssid);
+        return ssid;
+    }
+    /* No driver, or no station interface: an Ethernet board, or an app that
+     * runs the radio as an access point only. Different from a station that
+     * is trying and hasn't got there, which is worth telling apart when the
+     * question is why a device is unreachable. */
+    if (err == ESP_ERR_WIFI_NOT_INIT || err == ESP_ERR_WIFI_CONN) {
+        return "not on Wi-Fi";
+    }
+    return "not connected";
+}
+
+static long wifi_rssi_get(void)
+{
+    wifi_ap_record_t ap;
+    return esp_wifi_sta_get_ap_info(&ap) == ESP_OK ? ap.rssi : 0;
+}
+
+static long wifi_channel_get(void)
+{
+    wifi_ap_record_t ap;
+    return esp_wifi_sta_get_ap_info(&ap) == ESP_OK ? ap.primary : 0;
+}
+
+/* Signal and channel only mean something while associated. Hidden rather than
+ * disabled: there is nothing to bring back by doing something on this page,
+ * and a 0 dBm signal would read as a measurement. */
+static void wifi_link_refine(bitbang_setting_view_t *v)
+{
+    wifi_ap_record_t ap;
+    if (esp_wifi_sta_get_ap_info(&ap) != ESP_OK) {
+        v->visible = false;
+    }
+}
+
 /* Free of total, for the two pools that behave differently: internal is the
  * scarce one and is where a connection fails, PSRAM is megabytes and mostly
  * beside the point. Seeing them side by side is what says which is which.
@@ -197,28 +247,56 @@ static const char *mem_psram_get(void)    { return mem_str(MALLOC_CAP_SPIRAM); }
 
 /* One tab. Logging and Network were tabs of their own holding a single row
  * each, which is a tab bar describing how the code is organized rather than
- * anything a reader came for. */
+ * anything a reader came for.
+ *
+ * Every key is <protocol>.<key>, like any component's, so none can meet an
+ * application's -- an app with a setting called `ip` or `url` would otherwise
+ * find its own unreachable. `device.` for what describes the device, and
+ * `console.` for the log level, which is the console's whatever tab it sits
+ * in. */
 static const bitbang_setting_t BUILTINS[] = {
     {
-        .key = "url", .type = BITBANG_SETTING_STR, .group = "Device",
+        .key = "device.url", .type = BITBANG_SETTING_STR, .group = "Device",
         .name = "URL", .get_str = url_get,
         .readonly = true,
     },
     {
-        .key = "ip", .type = BITBANG_SETTING_STR, .group = "Device",
+        .key = "device.ip", .type = BITBANG_SETTING_STR, .group = "Device",
         .name = "IP address", .get_str = ip_get,
         /* Empty until DHCP answers, and it moves when a roaming device
          * reassociates. Nobody writes it, so nothing bumps the version. */
         .readonly = true, .live = true,
     },
     {
-        .key = "server", .type = BITBANG_SETTING_STR, .group = "Device",
+        .key = "wifi.network", .type = BITBANG_SETTING_STR, .group = "Device",
+        .name = "Wi-Fi network", .get_str = wifi_network_get,
+        /* What is connected, not what is configured -- during an outage the
+         * two differ, and this one is the answer to "why can't I reach it". */
+        .readonly = true, .live = true,
+    },
+    {
+        .key = "wifi.rssi", .type = BITBANG_SETTING_INT, .group = "Device",
+        .name = "Signal", .unit = "dBm", .get_int = wifi_rssi_get,
+        .refine = wifi_link_refine,
+        /* The reason to leave the tab open while moving a board around. */
+        .readonly = true, .live = true,
+    },
+    {
+        .key = "wifi.channel", .type = BITBANG_SETTING_INT, .group = "Device",
+        .name = "Channel", .get_int = wifi_channel_get,
+        .refine = wifi_link_refine,
+        /* Live too: a mesh moves a station between nodes on other channels. */
+        .readonly = true, .live = true,
+    },
+    {
+        .key = "device.server", .type = BITBANG_SETTING_STR, .group = "Device",
         .name = "Signaling server", .get_str = server_get,
         /* Not live: a build-time constant, the same for this image's life. */
         .readonly = true,
     },
     {
-        .key = "mem_internal", .type = BITBANG_SETTING_STR, .group = "Device",
+        .key = "device.mem_internal", .type = BITBANG_SETTING_STR,
+        .group = "Device",
         .name = "Internal RAM", .get_str = mem_internal_get,
         /* The reason anyone leaves this tab open. A frozen number here reads as
          * a device that stopped allocating rather than a page that stopped
@@ -226,12 +304,13 @@ static const bitbang_setting_t BUILTINS[] = {
         .readonly = true, .live = true,
     },
     {
-        .key = "mem_psram", .type = BITBANG_SETTING_STR, .group = "Device",
+        .key = "device.mem_psram", .type = BITBANG_SETTING_STR, .group = "Device",
         .name = "PSRAM", .get_str = mem_psram_get,
         .readonly = true, .live = true,
     },
     {
-        .key = "log_level", .type = BITBANG_SETTING_ENUM, .group = "Device",
+        .key = "console.log_level", .type = BITBANG_SETTING_ENUM,
+        .group = "Device",
         .name = "Log level", .choices = LOG_LEVELS,
         /* Rendered on the console, beside the log it changes, rather than on
          * the Device tab. With it gone from there the tab is all readonly, so
@@ -248,13 +327,13 @@ static const bitbang_setting_t BUILTINS[] = {
 
 esp_err_t bitbang_settings_register_builtins(void)
 {
-    /* AS_FOUND, and the one writable builtin is the reason. log_level's setter
-     * calls esp_log_level_set("*", ...), which overwrites every per-tag level
-     * -- including the ceilings bitbang_settings_log_pin installs to keep a
-     * chatty component quiet. Applying its default at startup would undo them
+    /* AS_FOUND, and the one writable builtin is the reason. The log level's
+     * setter calls esp_log_level_set("*", ...), which overwrites every per-tag
+     * level -- including the ceilings bitbang_settings_log_pin installs to keep
+     * a chatty component quiet. Applying its default at startup would undo them
      * on a device that had asked for nothing. Everything else in this table is
      * readonly and unaffected either way. */
-    return bitbang_settings_register(BUILTINS,
-                                   sizeof(BUILTINS) / sizeof(BUILTINS[0]),
-                                   BITBANG_SETTINGS_INIT_AS_FOUND);
+    return bitbang_settings_register_component(BUILTINS,
+                                             sizeof(BUILTINS) / sizeof(BUILTINS[0]),
+                                             BITBANG_SETTINGS_INIT_AS_FOUND);
 }

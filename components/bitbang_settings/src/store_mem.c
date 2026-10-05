@@ -20,7 +20,7 @@
 #define SLOTS 64
 
 static struct {
-    char key[BB_STORE_KEY_MAX];
+    char key[BB_SETTING_KEY_MAX];
     char text[BB_STORE_VALUE_MAX];
     bool used;
 } s_slots[SLOTS];

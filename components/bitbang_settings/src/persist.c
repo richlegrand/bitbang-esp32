@@ -24,6 +24,7 @@
  * registry -- it keeps its own list of the tables it was handed -- and talks to
  * it through the eight functions in settings_private.h.
  */
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -164,19 +165,56 @@ static bool value_text(const bitbang_setting_t *s, char *buf, size_t n)
     return len >= 0 && len < (int) n;
 }
 
-/* The key in the store is the setting's own, which is what lets a later build
- * reorder or rename around it and still find the value. The limit is the
- * store's; the longest key in the tables that exist is "special_effect" at
- * fourteen of a possible fifteen, close enough to check rather than assume,
- * because one character more would fail every save for that setting with
- * nothing but a false to explain it. */
-static bool key_fits(const bitbang_setting_t *s)
+bool bb_store_locate(const char *key, char ns[BB_STORE_KEY_MAX],
+                     const char **nvs_key)
 {
-    if (strlen(s->key) < BB_STORE_KEY_MAX) {
+    const char *dot = strchr(key, '.');
+
+    if (dot == NULL) {
+        if (strlen(key) >= BB_STORE_KEY_MAX) {
+            return false;
+        }
+        snprintf(ns, BB_STORE_KEY_MAX, "%s", BB_STORE_APP_NAMESPACE);
+        *nvs_key = key;
         return true;
     }
-    ESP_LOGE(TAG, "%s: key too long to keep (max %d characters)", s->key,
-             BB_STORE_KEY_MAX - 1);
+
+    size_t plen = (size_t) (dot - key);
+    const char *rest = dot + 1;
+    if (plen == 0 || plen > BB_STORE_PREFIX_MAX ||
+        rest[0] == '\0' || strlen(rest) >= BB_STORE_KEY_MAX ||
+        strchr(rest, '.') != NULL) {
+        return false;
+    }
+    /* "bb_settings" is where keys without a dot go, so a protocol by that name
+     * would share a namespace with the application and could collide with it.
+     * Moot once application settings move to a namespace per project, and
+     * refused until then. */
+    if (plen == strlen("settings") && strncmp(key, "settings", plen) == 0) {
+        return false;
+    }
+    snprintf(ns, BB_STORE_KEY_MAX, "bb_%.*s", (int) plen, key);
+    *nvs_key = rest;
+    return true;
+}
+
+/* The key in the store is the setting's own, which is what lets a later build
+ * reorder or rename around it and still find the value. The limits are NVS's,
+ * on both halves of a dotted key; the longest in the tables that exist is
+ * "special_effect" at fourteen of a possible fifteen, close enough to check
+ * rather than assume, because one character more would fail every save for
+ * that setting with nothing but a false to explain it. */
+static bool key_fits(const bitbang_setting_t *s)
+{
+    char ns[BB_STORE_KEY_MAX];
+    const char *name;
+
+    if (bb_store_locate(s->key, ns, &name)) {
+        return true;
+    }
+    ESP_LOGE(TAG, "%s: no place to keep it -- a key is at most %d characters, "
+                  "or <protocol>.<key> with a protocol of at most %d", s->key,
+             BB_STORE_KEY_MAX - 1, BB_STORE_PREFIX_MAX);
     return false;
 }
 

@@ -77,7 +77,7 @@ static int cmd_version(int argc, char **argv)
 static int cmd_log(int argc, char **argv)
 {
     if (argc < 2) {
-        cJSON *v = bitbang_settings_get("log_level");
+        cJSON *v = bitbang_settings_get("console.log_level");
         printf("log level %s; set with: log none|error|warn|info|debug|verbose\n",
                cJSON_IsString(v) ? cJSON_GetStringValue(v) : "?");
         cJSON_Delete(v);
@@ -85,7 +85,7 @@ static int cmd_log(int argc, char **argv)
     }
     char err[BITBANG_SETTINGS_ERR_MAX] = "";
     cJSON *v = cJSON_CreateString(argv[1]);
-    esp_err_t e = bitbang_settings_set("log_level", v, err, sizeof(err));
+    esp_err_t e = bitbang_settings_set("console.log_level", v, err, sizeof(err));
     cJSON_Delete(v);
     if (e != ESP_OK) {
         printf("log: %s\n", err[0] ? err : esp_err_to_name(e));

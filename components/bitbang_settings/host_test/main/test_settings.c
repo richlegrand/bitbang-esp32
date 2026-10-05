@@ -99,12 +99,26 @@ static const bitbang_setting_t FORCED[] = {
       .get_int = chosen_get, .set_int = chosen_set },
 };
 
+/* A component's table: keys of the form <protocol>.<key>, registered through
+ * bitbang_settings_register_component. One row, seeded before registration
+ * like KEPT's, so restoring under a dotted key is tested the same way. */
+static long s_comp = 0;
+static long comp_get(void) { return s_comp; }
+static esp_err_t comp_set(long v, char *e, size_t n) { (void) e; (void) n; s_comp = v; return ESP_OK; }
+
+static const bitbang_setting_t COMPONENT[] = {
+    { .key = "proto.kept", .type = BITBANG_SETTING_INT, .group = "C",
+      .get_int = comp_get, .set_int = comp_set },
+};
+
 /* From src/settings_store.h, which is the component's own and not on this
  * project's include path. Declared rather than included, because one prototype
  * is less coupling than a directory: what a test needs from the store is the
- * ability to put a value there before registration, and nothing else. */
+ * ability to put a value there before registration, see where a key would be
+ * kept, and nothing else. The 16 is BB_STORE_KEY_MAX. */
 bool bb_store_put(const char *key, const char *text);
 bool bb_store_get(const char *key, char *buf, size_t n);
+bool bb_store_locate(const char *key, char ns[16], const char **nvs_key);
 
 /* -- helpers, so an assertion reads as the claim it is making -- */
 
@@ -383,6 +397,66 @@ static void test_a_saved_value_outside_the_declaration_is_refused(void)
     TEST_ASSERT_EQUAL_INT(7, s_bounded);
 }
 
+/* Where a key is kept, as the NVS half will be told. Asserted here because the
+ * NVS half is device-only, and a key in the wrong namespace is a value that is
+ * written fine and never found again. */
+static void assert_locates(const char *key, const char *ns, const char *name)
+{
+    char got_ns[16] = "";
+    const char *got_name = NULL;
+    TEST_ASSERT_TRUE_MESSAGE(bb_store_locate(key, got_ns, &got_name), key);
+    TEST_ASSERT_EQUAL_STRING(ns, got_ns);
+    TEST_ASSERT_EQUAL_STRING(name, got_name);
+}
+
+static void assert_no_place(const char *key)
+{
+    char ns[16];
+    const char *name;
+    TEST_ASSERT_FALSE_MESSAGE(bb_store_locate(key, ns, &name), key);
+}
+
+/* an application's key and a component's land in different namespaces */
+static void test_a_key_is_kept_in_its_owners_namespace(void)
+{
+    assert_locates("framesize", "bb_settings", "framesize");
+    assert_locates("console.log_level", "bb_console", "log_level");
+    /* The limits, exactly: a 12-character protocol and a 15-character name. */
+    assert_locates("abcdefghijkl.x", "bb_abcdefghijkl", "x");
+    assert_locates("p.abcdefghijklmno", "bb_p", "abcdefghijklmno");
+    assert_locates("abcdefghijklmno", "bb_settings", "abcdefghijklmno");
+}
+
+/* and a key with no place is refused, not truncated into someone else's */
+static void test_a_key_without_a_place_is_refused(void)
+{
+    assert_no_place("abcdefghijklm.x");      /* protocol of 13 */
+    assert_no_place("p.abcdefghijklmnop");   /* name of 16 */
+    assert_no_place("abcdefghijklmnop");     /* application key of 16 */
+    assert_no_place(".x");
+    assert_no_place("x.");
+    assert_no_place("a.b.c");                /* plugin keys are not stored here yet */
+    /* bb_settings is the application's namespace, so "settings.x" would be
+       kept beside an application key called "x". */
+    assert_no_place("settings.x");
+}
+
+/* a component's setting is restored and saved under its dotted key */
+static void test_a_component_setting_round_trips(void)
+{
+    /* 41 was seeded under "proto.kept" before the table registered. */
+    TEST_ASSERT_EQUAL_INT(41, s_comp);
+
+    char text[16];
+    char err[BITBANG_SETTINGS_ERR_MAX] = "";
+    cJSON *v = cJSON_CreateNumber(12);
+    TEST_ASSERT_EQUAL(ESP_OK, bitbang_settings_set("proto.kept", v, err, sizeof(err)));
+    cJSON_Delete(v);
+    bitbang_settings_flush();
+    TEST_ASSERT_TRUE(bb_store_get("proto.kept", text, sizeof(text)));
+    TEST_ASSERT_EQUAL_STRING("12", text);
+}
+
 void app_main(void)
 {
     /* AS_FOUND: these two declare defaults and the tests above assert on the
@@ -409,6 +483,11 @@ void app_main(void)
     bitbang_settings_register(FORCED, sizeof(FORCED) / sizeof(FORCED[0]),
                               BITBANG_SETTINGS_INIT_DEFAULTS);
 
+    bb_store_put("proto.kept", "41");
+    bitbang_settings_register_component(COMPONENT,
+                                        sizeof(COMPONENT) / sizeof(COMPONENT[0]),
+                                        BITBANG_SETTINGS_INIT_AS_FOUND);
+
     /* _exit rather than returning. On the linux target FreeRTOS supplies main
      * and runs this as a task, so returning leaves the scheduler spinning with
      * nothing to schedule and the process hangs with every test already passed.
@@ -428,5 +507,8 @@ void app_main(void)
     RUN_TEST(test_a_write_is_batched_and_a_flush_writes_it);
     RUN_TEST(test_init_defaults_applies_a_declared_default_only);
     RUN_TEST(test_a_saved_value_outranks_a_declared_default);
+    RUN_TEST(test_a_key_is_kept_in_its_owners_namespace);
+    RUN_TEST(test_a_key_without_a_place_is_refused);
+    RUN_TEST(test_a_component_setting_round_trips);
     _exit(UNITY_END());
 }

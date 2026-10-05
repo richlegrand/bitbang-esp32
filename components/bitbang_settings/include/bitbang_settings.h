@@ -340,10 +340,29 @@ typedef enum {
  * longer fits its declaration -- a range narrowed by a later build, a choice
  * withdrawn -- is refused by the same check that would refuse it from a POST,
  * and logged rather than applied.
+ *
+ * An application's keys contain no dot: the dot is reserved for BitBang's
+ * components (bitbang_settings_register_component). A key is at most 15
+ * characters, NVS's limit, or it is not saved.
  */
 esp_err_t bitbang_settings_register(const bitbang_setting_t *settings,
                                   size_t count,
                                   bitbang_settings_init_t init);
+
+/*
+ * Register a table of a BitBang component's settings: the same as
+ * bitbang_settings_register, for keys of the form `<protocol>.<key>` --
+ * `console.log_level`, `wifi.ssid`.
+ *
+ * The protocol keeps a component's keys apart from an application's and from
+ * every other component's, and it is where the values are kept: one NVS
+ * namespace per protocol, `bb_<protocol>`, holding the part after the dot. So
+ * the protocol is at most 12 characters and the part after the dot at most 15,
+ * or the setting is not saved.
+ */
+esp_err_t bitbang_settings_register_component(const bitbang_setting_t *settings,
+                                            size_t count,
+                                            bitbang_settings_init_t init);
 
 /* Hold a tag at or below `ceiling`, and keep it there when the log level
  * setting later raises everything.
@@ -376,8 +395,8 @@ esp_err_t bitbang_settings_register_builtins(void);
  * function is a type assertion the module cannot answer with anything better
  * than "wrong function". Here the type is data, checked against the
  * declaration, and a mismatch comes back as "expected a number" -- the same
- * answer the browser gets, which is the point. `log_level` is an ENUM, and
- * nothing in the name would have told a caller to reach for set_str.
+ * answer the browser gets, which is the point. `console.log_level` is an ENUM,
+ * and nothing in the name would have told a caller to reach for set_str.
  *
  * An ACTION takes no value: pass NULL and the verb runs.
  *

@@ -92,9 +92,8 @@ void bitbang_settings_invalidate(const char *group)
     s_invalidate_asked = true;
 }
 
-esp_err_t bitbang_settings_register(const bitbang_setting_t *settings,
-                                  size_t count,
-                                  bitbang_settings_init_t init)
+static esp_err_t register_table(const bitbang_setting_t *settings, size_t count,
+                                bitbang_settings_init_t init, bool component)
 {
     if (settings == NULL || count == 0) {
         return ESP_ERR_INVALID_ARG;
@@ -125,6 +124,19 @@ esp_err_t bitbang_settings_register(const bitbang_setting_t *settings,
                           "the earlier one wins and this one is unreachable",
                      settings[i].key);
         }
+        /* The dot is what keeps the two kinds of key apart: an application's
+         * setting called `enabled` must not meet a component's the day that
+         * component ships. Reported and left alone, for the same reason as a
+         * duplicate. */
+        bool dotted = strchr(settings[i].key, '.') != NULL;
+        if (dotted && !component) {
+            ESP_LOGE(TAG, "%s: a dot is reserved for BitBang's components, "
+                          "whose keys are <protocol>.<key>; rename it",
+                     settings[i].key);
+        } else if (!dotted && component) {
+            ESP_LOGE(TAG, "%s: a component's keys are <protocol>.<key>",
+                     settings[i].key);
+        }
     }
 
     s_tables[s_table_count].settings = settings;
@@ -137,6 +149,20 @@ esp_err_t bitbang_settings_register(const bitbang_setting_t *settings,
      * header. */
     bb_persist_adopt(settings, count, init);
     return ESP_OK;
+}
+
+esp_err_t bitbang_settings_register(const bitbang_setting_t *settings,
+                                  size_t count,
+                                  bitbang_settings_init_t init)
+{
+    return register_table(settings, count, init, false);
+}
+
+esp_err_t bitbang_settings_register_component(const bitbang_setting_t *settings,
+                                            size_t count,
+                                            bitbang_settings_init_t init)
+{
+    return register_table(settings, count, init, true);
 }
 
 static const bitbang_setting_t *find(const char *key)

@@ -4,7 +4,7 @@
 # each is swapped on the linux target so the component still builds for host
 # tests:
 #
-#   builtins.c    reads netif and heap_caps, so it is left out entirely
+#   builtins.c    reads netif, Wi-Fi and heap_caps, so it is left out entirely
 #   store_nvs.c   is flash, and store_mem.c answers the same two functions out
 #                 of memory for the life of the process
 #
@@ -22,6 +22,6 @@ else()
     idf_component_register(
         SRCS "src/bitbang_settings.c" "src/persist.c" "src/builtins.c" "src/store_nvs.c"
         INCLUDE_DIRS "include"
-        REQUIRES bitbang_signaling esp_netif esp_timer json nvs_flash
+        REQUIRES bitbang_signaling esp_netif esp_timer esp_wifi json nvs_flash
     )
 endif()

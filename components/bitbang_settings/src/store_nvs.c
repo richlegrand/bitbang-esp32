@@ -1,9 +1,11 @@
 /* The device half of settings_store.h: NVS.
  *
- * Its own namespace, so a device's settings can be erased without touching the
- * identity keypair, and so a key here cannot collide with one somebody else
- * chose. nvs_flash_init has already run -- bitbang_init does it unconditionally
- * and before anything that registers a setting. */
+ * Namespaces of its own, so a device's settings can be erased without touching
+ * the identity keypair, and so a key here cannot collide with one somebody else
+ * chose. Which one a key goes in is bb_store_locate's decision, in the portable
+ * half: an application's in bb_settings, a component's in bb_<protocol>.
+ * nvs_flash_init has already run -- bitbang_init does it unconditionally and
+ * before anything that registers a setting. */
 #include "settings_store.h"
 
 #include "esp_log.h"
@@ -12,15 +14,23 @@
 
 static const char *TAG = "bb_store";
 
-#define NAMESPACE "bb_settings"
-
 _Static_assert(BB_STORE_KEY_MAX == NVS_KEY_NAME_MAX_SIZE,
                "the portable half checks keys against the wrong limit");
+_Static_assert(BB_STORE_KEY_MAX == NVS_NS_NAME_MAX_SIZE,
+               "a namespace is built to the key limit, which is no longer "
+               "the namespace limit");
 
 bool bb_store_put(const char *key, const char *text)
 {
+    char ns[BB_STORE_KEY_MAX];
+    const char *name;
+    if (!bb_store_locate(key, ns, &name)) {
+        ESP_LOGW(TAG, "%s: no place to keep it", key);
+        return false;
+    }
+
     nvs_handle_t h;
-    esp_err_t err = nvs_open(NAMESPACE, NVS_READWRITE, &h);
+    esp_err_t err = nvs_open(ns, NVS_READWRITE, &h);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "%s: nvs_open: %s", key, esp_err_to_name(err));
         return false;
@@ -33,7 +43,7 @@ bool bb_store_put(const char *key, const char *text)
      * sends a different value every time. The coalescing that actually matters
      * is in bitbang_settings.c, which is why this function is allowed to be the
      * blunt thing that it is. */
-    err = nvs_set_str(h, key, text);
+    err = nvs_set_str(h, name, text);
     if (err == ESP_OK) {
         err = nvs_commit(h);
     }
@@ -86,14 +96,20 @@ bool bb_store_defer(void (*fn)(void), unsigned ms)
 
 bool bb_store_get(const char *key, char *buf, size_t n)
 {
+    char ns[BB_STORE_KEY_MAX];
+    const char *name;
+    if (!bb_store_locate(key, ns, &name)) {
+        return false;
+    }
+
     nvs_handle_t h;
     /* Nothing saved on this device yet is the ordinary first-boot case and not
      * worth a line of log; the caller says so once for the whole table. */
-    if (nvs_open(NAMESPACE, NVS_READONLY, &h) != ESP_OK) {
+    if (nvs_open(ns, NVS_READONLY, &h) != ESP_OK) {
         return false;
     }
     size_t len = n;
-    esp_err_t err = nvs_get_str(h, key, buf, &len);
+    esp_err_t err = nvs_get_str(h, name, buf, &len);
     nvs_close(h);
     return err == ESP_OK;
 }
