@@ -92,6 +92,17 @@ void bitbang_settings_invalidate(const char *group)
     s_invalidate_asked = true;
 }
 
+void bitbang_settings_touch(void)
+{
+    /* Before any table registers there is no lock and nothing to describe. */
+    if (s_lock == NULL) {
+        return;
+    }
+    lock();
+    s_version++;
+    unlock();
+}
+
 static esp_err_t register_table(const bitbang_setting_t *settings, size_t count,
                                 bitbang_settings_init_t init, bool component)
 {
@@ -329,6 +340,13 @@ static cJSON *describe(const bitbang_setting_t *s)
         } else if (s->get_str) {
             const char *sv = s->get_str();
             if (sv) cJSON_AddStringToObject(o, "v", sv);
+            /* Written but not in force yet. Only when it differs, so the
+             * absence of `pv` says nothing is waiting. Never for a secret, which
+             * would be the value by another name. */
+            const char *pv = s->get_pending_str ? s->get_pending_str() : NULL;
+            if (pv && (!sv || strcmp(pv, sv) != 0)) {
+                cJSON_AddStringToObject(o, "pv", pv);
+            }
         }
         if (s->maxlen) cJSON_AddNumberToObject(o, "maxlen", s->maxlen);
         break;

@@ -30,9 +30,27 @@
 extern "C" {
 #endif
 
+/* Where the network is, on the owned path. Reported to on_net as it moves. */
+typedef enum {
+    BITBANG_NET_CONNECTING,     /* station trying the stored network */
+    BITBANG_NET_CONNECTED,      /* an address, and the server reachable */
+    BITBANG_NET_PROVISIONING,   /* access point and portal up; info->ap_ssid set */
+    BITBANG_NET_APPLYING,       /* trying a network staged on the settings page */
+} bitbang_net_state_t;
+
 typedef struct {
-    /* NULL: bring up netif and Wi-Fi from sdkconfig and connect, and wait for
-     * an address before returning.
+    const char *ap_ssid;        /* PROVISIONING: the access point to join */
+    const char *ap_ip;          /* PROVISIONING: where the portal is, "192.168.4.1" */
+} bitbang_net_info_t;
+
+typedef void (*bitbang_net_cb_t)(bitbang_net_state_t state,
+                                 const bitbang_net_info_t *info, void *user);
+
+typedef struct {
+    /* NULL: BitBang owns Wi-Fi. It connects to the network stored in settings
+     * (wifi.ssid and wifi.pass, seeded on first boot from Kconfig
+     * BITBANG_WIFI_SSID when that is set), declares the Wi-Fi settings, and
+     * provisions a device that cannot get online -- see bitbang_init.
      *
      * Non-NULL: a network is already up, and BitBang touches nothing -- no
      * esp_netif_init, no esp_wifi_start, no waiting. Named for the netif
@@ -97,6 +115,31 @@ typedef struct {
     bitbang_state_cb_t on_state;
     bitbang_msg_cb_t   on_message;
     void              *observer_user;
+
+    /* -- provisioning, on the owned path only (netif NULL) -- */
+
+    /* The access point a device opens when it cannot get online. NULL is
+     * "bitbang-" and the first four characters of the uid. */
+    const char *ap_ssid;
+
+    /* Its password, 8 to 63 characters, or NULL for an open access point.
+     *
+     * The library cannot choose this for you. Open is the easiest to use and
+     * lets anyone in range give a new device a network -- which is all the
+     * portal does: it shows no link and grants no access. A per-device password
+     * printed on the console suits a developer and fails a device in a box. A
+     * product prints one on its label. */
+    const char *ap_password;
+
+    /* How long boot tries the stored network before opening the access point
+     * beside it. 0 is five minutes -- long enough for a router that lost power
+     * with the device to come back first. */
+    uint32_t ap_after_ms;
+
+    /* Network state, as it moves: where a board shows a QR code for the access
+     * point, or starts blinking. Called with observer_user. May be called from
+     * inside bitbang_init, which is where provisioning happens. */
+    bitbang_net_cb_t on_net;
 } bitbang_config_t;
 
 #define BITBANG_CONFIG_DEFAULT() (bitbang_config_t){  \
@@ -125,6 +168,19 @@ typedef struct {
  * Identity comes next, because everything downstream reads the uid. On a
  * blank device this generates a keypair, which takes long enough to be worth
  * the log line it prints.
+ *
+ * On the owned path, a device that cannot get online is provisioned here,
+ * before this returns. With no network stored, or a stored one that hasn't
+ * answered within ap_after_ms, it opens an access point (ap_ssid,
+ * ap_password) with a captive portal: join it, and a phone shows a page for
+ * choosing a network. The station keeps trying the stored network meanwhile,
+ * and whichever succeeds first -- the stored network coming back, or one given
+ * in the portal and confirmed to reach the server -- closes the access point
+ * and lets this return. So this still returns only with an address.
+ *
+ * Here rather than after, because the sketch's own server starts once this
+ * returns and listens on port 80 on every interface; the portal needs port 80
+ * for a phone to find it, and has it only until then.
  *
  * `cfg` NULL is BITBANG_CONFIG_DEFAULT().
  */

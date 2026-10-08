@@ -1,0 +1,786 @@
+/*
+ * Wi-Fi on the owned path: the stored network, changing it from the settings
+ * page, and provisioning a device that cannot get online.
+ *
+ * device-wifi.md in bitbang-docs is the design. Three things worth knowing
+ * before reading the rest:
+ *
+ *   - Credentials are settings, wifi.ssid and wifi.pass, kept in NVS namespace
+ *     bb_wifi by this file rather than by the settings component (no_save):
+ *     a write only stages a value, and only a network that has been proved to
+ *     work is ever stored. ESP-IDF's own copy is off (WIFI_STORAGE_RAM), so
+ *     there is one place credentials live, not two that can disagree.
+ *
+ *   - "Works" means the signaling server is reachable from it -- a TCP
+ *     connection to it on 443 -- not that it handed out an address. A network
+ *     with a captive portal of its own, or no route out, gives an address and
+ *     nothing else, and has to count as failing. The same test serves Apply
+ *     and the portal; the portal runs before signaling exists, so it could not
+ *     wait for `registered` anyway.
+ *
+ *   - Provisioning happens inside bitbang_init, before the sketch's own server
+ *     starts, because that server listens on port 80 on every interface and
+ *     the portal needs port 80 for a phone to find it.
+ */
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "freertos/FreeRTOS.h"
+#include "freertos/event_groups.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "esp_event.h"
+#include "esp_log.h"
+#include "esp_netif.h"
+#include "esp_timer.h"
+#include "esp_wifi.h"
+#include "lwip/netdb.h"
+#include "lwip/sockets.h"
+#include "nvs.h"
+
+#include "bitbang_identity.h"
+#include "bitbang_settings.h"
+#include "bb_wifi.h"
+
+static const char *TAG = "bb_wifi";
+
+#define NVS_NS "bb_wifi"
+
+/* How long a network gets to prove itself: associate, get an address, reach
+ * the server. Long enough for a slow DHCP server, short enough that someone
+ * watching the page isn't left wondering. */
+#define TRY_MS          30000
+#define REACH_MS        10000
+
+/* While the access point is up, the station retries this often rather than at
+ * once. Each attempt scans every channel and the access point has to follow
+ * the station's channel, so a phone on the portal is dropped every time. */
+#define AP_RETRY_MS     30000
+
+/* After the portal reports success, the access point stays up this long so the
+ * phone can show it, then closes. */
+#define DONE_LINGER_MS  30000
+
+#define B_GOT_IP  BIT0
+#define B_ASSOC   BIT1
+#define B_DISCONN BIT2
+#define B_DONE    BIT3   /* the portal's network is stored: provisioning is over */
+
+static struct {
+    const bitbang_config_t *cfg;
+    EventGroupHandle_t ev;
+    SemaphoreHandle_t  mu;          /* the strings below */
+    esp_timer_handle_t retry;
+
+    /* In force, and stored. */
+    char ssid[BB_WIFI_SSID_MAX + 1];
+    char pass[BB_WIFI_PASS_MAX + 1];
+
+    /* Staged on the settings page, waiting for Apply. */
+    char st_ssid[BB_WIFI_SSID_MAX + 1];
+    char st_pass[BB_WIFI_PASS_MAX + 1];
+    bool st_ssid_set, st_pass_set;
+
+    /* Why the last Apply failed, or empty. wifi.result. */
+    char result[48];
+
+    /* A test owns the station: the event handler leaves reconnecting to it. */
+    volatile bool testing;
+    volatile bool applying;
+    volatile bool ap_up;
+    volatile uint8_t last_reason;
+
+    char ap_ssid[33];
+    char ap_ip[16];
+
+    /* The portal's try. */
+    volatile bb_try_t try_state;
+    const char *try_reason;
+    char try_ssid[BB_WIFI_SSID_MAX + 1];
+    char try_pass[BB_WIFI_PASS_MAX + 1];
+} s;
+
+static void lock(void)   { xSemaphoreTake(s.mu, portMAX_DELAY); }
+static void unlock(void) { xSemaphoreGive(s.mu); }
+
+static int64_t now_ms(void) { return esp_timer_get_time() / 1000; }
+
+static void notify(bitbang_net_state_t st)
+{
+    if (s.cfg == NULL || s.cfg->on_net == NULL) {
+        return;
+    }
+    bitbang_net_info_t info = {
+        .ap_ssid = s.ap_up ? s.ap_ssid : NULL,
+        .ap_ip   = s.ap_up ? s.ap_ip : NULL,
+    };
+    s.cfg->on_net(st, &info, s.cfg->observer_user);
+}
+
+/* -- the station -- */
+
+static void set_sta(const char *ssid, const char *pass)
+{
+    /* Fixed fields, filled to the end by a maximum-length name or password and
+     * then not NUL-terminated -- which the driver expects. Copied, not
+     * strncpy'd, since a string is not what they are. */
+    wifi_config_t wc = { 0 };
+    memcpy(wc.sta.ssid, ssid, strnlen(ssid, sizeof(wc.sta.ssid)));
+    memcpy(wc.sta.password, pass, strnlen(pass, sizeof(wc.sta.password)));
+
+    /* Pick the strongest access point, not the first one found.
+     *
+     * Zeroing the config leaves scan_method at WIFI_FAST_SCAN, which stops at
+     * the first AP matching the SSID -- and it scans in channel order, so on
+     * a network with more than one node the choice comes down to which
+     * channel the weakest member happens to sit on.
+     *
+     * Measured: three nodes, one at 80% on channel 5 and two near 30% on
+     * channel 1. The board took a channel 1 node at -81 dBm and stayed there,
+     * delivering not one video frame -- every viewer stalled and was dropped
+     * at the 5 s threshold, repeatedly, for half an hour. Nothing about the
+     * board changed; only the scan order did.
+     *
+     * Mesh and extender networks are the normal case in a house, so a station
+     * that attaches to whichever node answers first will eventually attach to
+     * a bad one and stay there -- it does not roam. ALL_CHANNEL costs a
+     * slower first connect, once per boot.
+     *
+     * This is why the network is worth owning at all: no sketch author sets
+     * this, and nothing about the symptom points at it. */
+    wc.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+    wc.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
+    esp_wifi_set_config(WIFI_IF_STA, &wc);
+}
+
+static void retry_fired(void *arg)
+{
+    (void) arg;
+    if (!s.testing && s.ssid[0]) {
+        esp_wifi_connect();
+    }
+}
+
+static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    (void) arg;
+    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
+        if (s.ssid[0] && !s.testing) {
+            esp_wifi_connect();
+        }
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED) {
+        xEventGroupSetBits(s.ev, B_ASSOC);
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        const wifi_event_sta_disconnected_t *d = data;
+        s.last_reason = d->reason;
+        xEventGroupClearBits(s.ev, B_GOT_IP | B_ASSOC);
+        xEventGroupSetBits(s.ev, B_DISCONN);
+        /* A test retries on its own terms, and with nothing stored there is
+         * nothing to retry. */
+        if (s.testing || s.ssid[0] == '\0') {
+            return;
+        }
+        if (s.ap_up) {
+            esp_timer_stop(s.retry);
+            esp_timer_start_once(s.retry, (uint64_t) AP_RETRY_MS * 1000);
+        } else {
+            ESP_LOGW(TAG, "wifi dropped (reason %u), retrying", d->reason);
+            esp_wifi_connect();
+        }
+    } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+        const ip_event_got_ip_t *e = data;
+        ESP_LOGI(TAG, "got ip " IPSTR, IP2STR(&e->ip_info.ip));
+        xEventGroupSetBits(s.ev, B_GOT_IP);
+    }
+}
+
+/* -- stored credentials -- */
+
+static void load_stored(void)
+{
+    nvs_handle_t h;
+    if (nvs_open(NVS_NS, NVS_READONLY, &h) != ESP_OK) {
+        return;     /* nothing stored yet: the ordinary first boot */
+    }
+    size_t n = sizeof(s.ssid);
+    if (nvs_get_str(h, "ssid", s.ssid, &n) != ESP_OK) {
+        s.ssid[0] = '\0';
+    }
+    n = sizeof(s.pass);
+    if (nvs_get_str(h, "pass", s.pass, &n) != ESP_OK) {
+        s.pass[0] = '\0';
+    }
+    nvs_close(h);
+}
+
+static esp_err_t store(const char *ssid, const char *pass)
+{
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(NVS_NS, NVS_READWRITE, &h);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = nvs_set_str(h, "ssid", ssid);
+    if (err == ESP_OK) err = nvs_set_str(h, "pass", pass);
+    if (err == ESP_OK) err = nvs_commit(h);
+    nvs_close(h);
+    return err;
+}
+
+/* -- proving a network -- */
+
+/* Whether the signaling server answers a TCP connection from here. The same
+ * host signaling dials, on the port wss uses. */
+static bool server_reachable(int timeout_ms)
+{
+    struct addrinfo hints = { .ai_family = AF_UNSPEC, .ai_socktype = SOCK_STREAM };
+    struct addrinfo *res = NULL;
+    if (getaddrinfo(CONFIG_BITBANG_SERVER, "443", &hints, &res) != 0 || res == NULL) {
+        return false;
+    }
+    bool ok = false;
+    for (struct addrinfo *ai = res; ai != NULL && !ok; ai = ai->ai_next) {
+        int fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (fd < 0) {
+            continue;
+        }
+        fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+        int r = connect(fd, ai->ai_addr, ai->ai_addrlen);
+        if (r == 0) {
+            ok = true;
+        } else if (errno == EINPROGRESS) {
+            fd_set w;
+            FD_ZERO(&w);
+            FD_SET(fd, &w);
+            struct timeval tv = { .tv_sec = timeout_ms / 1000,
+                                  .tv_usec = (timeout_ms % 1000) * 1000 };
+            if (select(fd + 1, NULL, &w, NULL, &tv) > 0) {
+                int soerr = 0;
+                socklen_t len = sizeof(soerr);
+                getsockopt(fd, SOL_SOCKET, SO_ERROR, &soerr, &len);
+                ok = (soerr == 0);
+            }
+        }
+        close(fd);
+    }
+    freeaddrinfo(res);
+    return ok;
+}
+
+/* The reason a station gave up, in words someone can act on. */
+static const char *reason_text(uint8_t r)
+{
+    switch (r) {
+    case WIFI_REASON_NO_AP_FOUND:
+    case WIFI_REASON_NO_AP_FOUND_IN_RSSI_THRESHOLD:
+        return "network not found";
+    case WIFI_REASON_NO_AP_FOUND_W_COMPATIBLE_SECURITY:
+    case WIFI_REASON_NO_AP_FOUND_IN_AUTHMODE_THRESHOLD:
+        return "network found, but its security doesn't match";
+    case WIFI_REASON_AUTH_FAIL:
+    case WIFI_REASON_AUTH_EXPIRE:
+    case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT:
+    case WIFI_REASON_HANDSHAKE_TIMEOUT:
+        return "wrong password";
+    default:
+        return "could not connect";
+    }
+}
+
+/*
+ * Point the station at a network and see whether it works: associated, an
+ * address, and the server reachable, within TRY_MS. NULL for yes, or the
+ * reason for no.
+ *
+ * Leaves s.testing set and the station on the network it tried, either way:
+ * the caller decides what to keep and what to go back to, and clears it.
+ */
+static const char *try_network(const char *ssid, const char *pass)
+{
+    s.testing = true;
+    esp_timer_stop(s.retry);
+    esp_wifi_disconnect();
+    vTaskDelay(pdMS_TO_TICKS(200));     /* let the disconnect event land */
+
+    set_sta(ssid, pass);
+    xEventGroupClearBits(s.ev, B_GOT_IP | B_ASSOC | B_DISCONN);
+    s.last_reason = 0;
+    bool associated = false;
+    const int64_t deadline = now_ms() + TRY_MS;
+    esp_wifi_connect();
+
+    for (;;) {
+        int64_t left = deadline - now_ms();
+        if (left <= 0) {
+            break;
+        }
+        EventBits_t b = xEventGroupWaitBits(s.ev, B_GOT_IP | B_DISCONN, pdFALSE,
+                                            pdFALSE, pdMS_TO_TICKS(left));
+        if (xEventGroupGetBits(s.ev) & B_ASSOC) {
+            associated = true;
+        }
+        if (b & B_GOT_IP) {
+            left = deadline - now_ms();
+            int reach = left < REACH_MS ? (left > 1000 ? (int) left : 1000) : REACH_MS;
+            return server_reachable(reach) ? NULL : "connected, but the server is unreachable";
+        }
+        if (b & B_DISCONN) {
+            /* An access point can refuse the first attempt and take the
+             * second; keep trying until the deadline, remembering why. */
+            xEventGroupClearBits(s.ev, B_DISCONN);
+            vTaskDelay(pdMS_TO_TICKS(1000));
+            if (now_ms() < deadline) {
+                esp_wifi_connect();
+            }
+        }
+    }
+    if (associated && (xEventGroupGetBits(s.ev) & B_ASSOC)) {
+        return "connected, but got no address";
+    }
+    return reason_text(s.last_reason);
+}
+
+/* Back to the stored network after a try that failed. */
+static void back_to_stored(void)
+{
+    esp_wifi_disconnect();
+    vTaskDelay(pdMS_TO_TICKS(200));
+    set_sta(s.ssid, s.pass);
+    s.testing = false;
+    if (s.ssid[0]) {
+        esp_wifi_connect();
+    }
+}
+
+/* -- Apply, from the settings page -- */
+
+static void apply_task(void *arg)
+{
+    (void) arg;
+    /* The reply to Apply goes out over the network about to change. Give it a
+     * moment, or the page sees no answer and reports a failure that wasn't. */
+    vTaskDelay(pdMS_TO_TICKS(500));
+
+    char ssid[BB_WIFI_SSID_MAX + 1], pass[BB_WIFI_PASS_MAX + 1];
+    lock();
+    snprintf(ssid, sizeof(ssid), "%s", s.st_ssid_set ? s.st_ssid : s.ssid);
+    snprintf(pass, sizeof(pass), "%s", s.st_pass_set ? s.st_pass : s.pass);
+    unlock();
+
+    ESP_LOGI(TAG, "apply: trying \"%s\"", ssid);
+    notify(BITBANG_NET_APPLYING);
+    const char *why = try_network(ssid, pass);
+
+    if (why == NULL) {
+        esp_err_t err = store(ssid, pass);
+        lock();
+        snprintf(s.ssid, sizeof(s.ssid), "%s", ssid);
+        snprintf(s.pass, sizeof(s.pass), "%s", pass);
+        /* In force but not stored is worth saying: the next boot would go back
+         * to the old network, and nothing else would explain why. */
+        snprintf(s.result, sizeof(s.result), "%s",
+                 err == ESP_OK ? "" : "connected, but could not save it");
+        s.st_ssid_set = s.st_pass_set = false;
+        s.applying = false;
+        unlock();
+        s.testing = false;
+        ESP_LOGI(TAG, "apply: now on \"%s\"", ssid);
+        notify(BITBANG_NET_CONNECTED);
+    } else {
+        lock();
+        snprintf(s.result, sizeof(s.result), "%s", why);
+        s.st_ssid_set = s.st_pass_set = false;
+        s.applying = false;
+        unlock();
+        ESP_LOGW(TAG, "apply: \"%s\": %s; back to \"%s\"", ssid, why, s.ssid);
+        back_to_stored();
+        notify(BITBANG_NET_CONNECTING);
+    }
+    /* The outcome lands after Apply was answered, so no write moved the
+     * revision for it. */
+    bitbang_settings_touch();
+    vTaskDelete(NULL);
+}
+
+/* -- the portal's try -- */
+
+static void try_task(void *arg)
+{
+    (void) arg;
+    const char *why = try_network(s.try_ssid, s.try_pass);
+    if (why == NULL) {
+        esp_err_t err = store(s.try_ssid, s.try_pass);
+        lock();
+        snprintf(s.ssid, sizeof(s.ssid), "%s", s.try_ssid);
+        snprintf(s.pass, sizeof(s.pass), "%s", s.try_pass);
+        unlock();
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "portal: on \"%s\" but could not store it: %s",
+                     s.try_ssid, esp_err_to_name(err));
+        }
+        ESP_LOGI(TAG, "portal: \"%s\" works", s.try_ssid);
+        s.try_state = BB_TRY_OK;
+        /* B_DONE before testing goes false. In the other order the
+         * provisioning loop can see an address with no test running, take it
+         * for the stored network coming back, and close the access point
+         * before the phone has seen that this worked. */
+        xEventGroupSetBits(s.ev, B_DONE);
+        s.testing = false;
+    } else {
+        ESP_LOGW(TAG, "portal: \"%s\": %s", s.try_ssid, why);
+        s.try_reason = why;
+        s.try_state = BB_TRY_FAILED;
+        back_to_stored();
+    }
+    vTaskDelete(NULL);
+}
+
+esp_err_t bb_wifi_try(const char *ssid, const char *pass)
+{
+    if (s.try_state == BB_TRY_RUNNING || s.try_state == BB_TRY_OK) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    snprintf(s.try_ssid, sizeof(s.try_ssid), "%s", ssid);
+    snprintf(s.try_pass, sizeof(s.try_pass), "%s", pass);
+    s.try_reason = NULL;
+    s.try_state = BB_TRY_RUNNING;
+    if (xTaskCreate(try_task, "bb_wifi_try", 4096, NULL, 5, NULL) != pdPASS) {
+        s.try_state = BB_TRY_IDLE;
+        return ESP_ERR_NO_MEM;
+    }
+    return ESP_OK;
+}
+
+bb_try_t bb_wifi_try_status(const char **reason, const char **ssid)
+{
+    if (reason) *reason = s.try_reason;
+    if (ssid)   *ssid = s.try_ssid;
+    return s.try_state;
+}
+
+int bb_wifi_scan(char out[][BB_WIFI_SSID_MAX + 1], int max)
+{
+    static char cached[16][BB_WIFI_SSID_MAX + 1];
+    static int  ncached;
+    static wifi_ap_record_t recs[24];   /* static: 2 KB is too much for a handler's stack */
+
+    if (!s.testing) {
+        wifi_scan_config_t sc = { 0 };
+        if (esp_wifi_scan_start(&sc, true) == ESP_OK) {
+            uint16_t n = sizeof(recs) / sizeof(recs[0]);
+            if (esp_wifi_scan_get_ap_records(&n, recs) == ESP_OK) {
+                /* Strongest first, then the first of each name: a mesh
+                 * answers once per node. */
+                for (int i = 1; i < n; i++) {
+                    for (int j = i; j > 0 && recs[j].rssi > recs[j - 1].rssi; j--) {
+                        wifi_ap_record_t t = recs[j];
+                        recs[j] = recs[j - 1];
+                        recs[j - 1] = t;
+                    }
+                }
+                ncached = 0;
+                for (int i = 0; i < n && ncached < 16; i++) {
+                    const char *name = (const char *) recs[i].ssid;
+                    if (name[0] == '\0') {
+                        continue;   /* hidden */
+                    }
+                    bool dup = false;
+                    for (int k = 0; k < ncached && !dup; k++) {
+                        dup = strcmp(cached[k], name) == 0;
+                    }
+                    if (!dup) {
+                        snprintf(cached[ncached++], BB_WIFI_SSID_MAX + 1, "%s", name);
+                    }
+                }
+            }
+        }
+    }
+    int count = ncached < max ? ncached : max;
+    for (int i = 0; i < count; i++) {
+        memcpy(out[i], cached[i], BB_WIFI_SSID_MAX + 1);   /* rows of one size */
+    }
+    return count;
+}
+
+/* -- provisioning -- */
+
+static void provision(void)
+{
+    if (s.cfg->ap_ssid != NULL) {
+        snprintf(s.ap_ssid, sizeof(s.ap_ssid), "%s", s.cfg->ap_ssid);
+    } else {
+        snprintf(s.ap_ssid, sizeof(s.ap_ssid), "bitbang-%.4s", bitbang_identity_uid());
+    }
+    const char *pw = s.cfg->ap_password;
+
+    wifi_config_t ap = { 0 };
+    /* 32 bytes and a length, not a C string: a 32-character name fills it. */
+    size_t sl = strnlen(s.ap_ssid, sizeof(ap.ap.ssid));
+    memcpy(ap.ap.ssid, s.ap_ssid, sl);
+    ap.ap.ssid_len = sl;
+    ap.ap.channel = 1;
+    ap.ap.max_connection = 4;
+    if (pw != NULL && pw[0] != '\0') {
+        snprintf((char *) ap.ap.password, sizeof(ap.ap.password), "%s", pw);
+        ap.ap.authmode = WIFI_AUTH_WPA2_PSK;
+    } else {
+        ap.ap.authmode = WIFI_AUTH_OPEN;
+    }
+
+    /* Access point and station together: the station keeps trying the stored
+     * network, and whichever succeeds first ends this. */
+    esp_wifi_set_mode(WIFI_MODE_APSTA);
+    esp_wifi_set_config(WIFI_IF_AP, &ap);
+    s.ap_up = true;
+
+    esp_netif_ip_info_t ipi;
+    esp_netif_t *apif = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
+    if (apif != NULL && esp_netif_get_ip_info(apif, &ipi) == ESP_OK) {
+        snprintf(s.ap_ip, sizeof(s.ap_ip), IPSTR, IP2STR(&ipi.ip));
+    } else {
+        snprintf(s.ap_ip, sizeof(s.ap_ip), "192.168.4.1");
+    }
+
+    esp_err_t err = bb_portal_start(s.ap_ip);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "portal did not start: %s -- the access point is up, but "
+                      "nothing will answer a phone on it", esp_err_to_name(err));
+    }
+    ESP_LOGW(TAG, "provisioning: join Wi-Fi \"%s\"%s and open http://%s",
+             s.ap_ssid, pw ? " (password set by the firmware)" : "", s.ap_ip);
+    notify(BITBANG_NET_PROVISIONING);
+
+    for (;;) {
+        EventBits_t b = xEventGroupWaitBits(s.ev, B_GOT_IP | B_DONE, pdFALSE,
+                                            pdFALSE, portMAX_DELAY);
+        if (b & B_DONE) {
+            /* The portal's network works and is stored. Leave the access point
+             * up long enough for the phone to show it. */
+            vTaskDelay(pdMS_TO_TICKS(DONE_LINGER_MS));
+            break;
+        }
+        if ((b & B_GOT_IP) && !s.testing) {
+            ESP_LOGI(TAG, "provisioning: \"%s\" came back by itself", s.ssid);
+            break;
+        }
+        /* An address mid-try belongs to the try, which ends in B_DONE or in
+         * going back to the stored network; don't spin while it decides. */
+        vTaskDelay(pdMS_TO_TICKS(200));
+    }
+
+    bb_portal_stop();
+    esp_timer_stop(s.retry);
+    esp_wifi_set_mode(WIFI_MODE_STA);
+    s.ap_up = false;
+    /* Back to the stored network, if a failed try left the station idle. */
+    if (!(xEventGroupGetBits(s.ev) & B_GOT_IP) && s.ssid[0]) {
+        esp_wifi_connect();
+        xEventGroupWaitBits(s.ev, B_GOT_IP, pdFALSE, pdTRUE, portMAX_DELAY);
+    }
+}
+
+esp_err_t bb_wifi_up(const bitbang_config_t *cfg)
+{
+    s.cfg = cfg;
+    s.ev = xEventGroupCreate();
+    s.mu = xSemaphoreCreateMutex();
+    if (s.ev == NULL || s.mu == NULL) {
+        return ESP_ERR_NO_MEM;
+    }
+    const esp_timer_create_args_t ta = { .callback = retry_fired, .name = "bb_wifi_retry" };
+    ESP_ERROR_CHECK(esp_timer_create(&ta, &s.retry));
+
+    ESP_ERROR_CHECK(esp_netif_init());
+    ESP_ERROR_CHECK(esp_event_loop_create_default());
+    esp_netif_create_default_wifi_sta();
+    /* Created now and used only if provisioning: an access point's netif
+     * starts its DHCP server only when the access point starts. */
+    esp_netif_create_default_wifi_ap();
+
+    wifi_init_config_t ic = WIFI_INIT_CONFIG_DEFAULT();
+    ESP_ERROR_CHECK(esp_wifi_init(&ic));
+    /* Settings are where credentials live. ESP-IDF's default is to keep its own
+     * copy in nvs.net80211 too, which would disagree with bb_wifi the first
+     * time either changed. */
+    ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
+    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_event, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_event, NULL));
+
+    load_stored();
+    if (s.ssid[0] == '\0' && CONFIG_BITBANG_WIFI_SSID[0] != '\0') {
+        /* First boot of a build that carries a seed: store it and never look
+         * at it again -- from here on the network is a setting. */
+        snprintf(s.ssid, sizeof(s.ssid), "%s", CONFIG_BITBANG_WIFI_SSID);
+        snprintf(s.pass, sizeof(s.pass), "%s", CONFIG_BITBANG_WIFI_PASSWORD);
+        esp_err_t err = store(s.ssid, s.pass);
+        ESP_LOGI(TAG, "stored \"%s\" from the build's seed%s", s.ssid,
+                 err == ESP_OK ? "" : " -- but could not save it");
+    }
+
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+    if (s.ssid[0]) {
+        set_sta(s.ssid, s.pass);
+    }
+    ESP_ERROR_CHECK(esp_wifi_start());
+
+    /* Keep the radio awake. The default sleeps between DTIM beacons and the
+     * access point holds inbound traffic until it wakes -- on a 100 ms beacon
+     * at DTIM 3 that is a 300 ms gap in everything arriving, acknowledgements
+     * included. */
+    ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
+
+    if (s.ssid[0]) {
+        uint32_t wait = cfg->ap_after_ms ? cfg->ap_after_ms : 5 * 60 * 1000;
+        ESP_LOGI(TAG, "connecting to \"%s\"", s.ssid);
+        notify(BITBANG_NET_CONNECTING);
+        EventBits_t b = xEventGroupWaitBits(s.ev, B_GOT_IP, pdFALSE, pdTRUE,
+                                            pdMS_TO_TICKS(wait));
+        if (b & B_GOT_IP) {
+            notify(BITBANG_NET_CONNECTED);
+            return ESP_OK;
+        }
+        ESP_LOGW(TAG, "\"%s\" hasn't answered in %u s (%s); opening an access point",
+                 s.ssid, (unsigned) (wait / 1000), reason_text(s.last_reason));
+    } else {
+        ESP_LOGW(TAG, "no Wi-Fi network stored; opening an access point");
+    }
+
+    provision();
+    notify(BITBANG_NET_CONNECTED);
+    return ESP_OK;
+}
+
+/* -- the settings -- */
+
+static const char *ssid_get(void)     { return s.ssid; }
+static const char *ssid_pending(void) { return s.st_ssid_set ? s.st_ssid : NULL; }
+static const char *pass_get(void)     { return s.pass; }
+static const char *result_get(void)   { return s.result; }
+
+static esp_err_t ssid_set(const char *v, char *err, size_t n)
+{
+    size_t len = strlen(v);
+    if (len == 0 || len > BB_WIFI_SSID_MAX) {
+        snprintf(err, n, "a network name is 1 to %d characters", BB_WIFI_SSID_MAX);
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (s.applying) {
+        snprintf(err, n, "a change is being applied; try again in a moment");
+        return ESP_ERR_INVALID_STATE;
+    }
+    lock();
+    /* Staging what is already in force is nothing waiting. */
+    s.st_ssid_set = strcmp(v, s.ssid) != 0;
+    snprintf(s.st_ssid, sizeof(s.st_ssid), "%s", v);
+    unlock();
+    return ESP_OK;
+}
+
+static bool all_hex(const char *v)
+{
+    for (; *v; v++) {
+        if (!((*v >= '0' && *v <= '9') || (*v >= 'a' && *v <= 'f') ||
+              (*v >= 'A' && *v <= 'F'))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static esp_err_t pass_set(const char *v, char *err, size_t n)
+{
+    size_t len = strlen(v);
+    bool ok = len == 0 || (len >= 8 && len <= 63) || (len == 64 && all_hex(v));
+    if (!ok) {
+        snprintf(err, n, "a Wi-Fi password is 8 to 63 characters, or empty "
+                         "for an open network");
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (s.applying) {
+        snprintf(err, n, "a change is being applied; try again in a moment");
+        return ESP_ERR_INVALID_STATE;
+    }
+    lock();
+    s.st_pass_set = strcmp(v, s.pass) != 0;
+    snprintf(s.st_pass, sizeof(s.st_pass), "%s", v);
+    unlock();
+    return ESP_OK;
+}
+
+static esp_err_t apply_run(char *err, size_t n)
+{
+    if (s.applying) {
+        snprintf(err, n, "a change is already being applied");
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (!s.st_ssid_set && !s.st_pass_set) {
+        snprintf(err, n, "nothing to apply: change the network or password first");
+        return ESP_ERR_INVALID_STATE;
+    }
+    s.applying = true;
+    s.result[0] = '\0';
+    if (xTaskCreate(apply_task, "bb_wifi_apply", 4096, NULL, 5, NULL) != pdPASS) {
+        s.applying = false;
+        snprintf(err, n, "out of memory");
+        return ESP_ERR_NO_MEM;
+    }
+    return ESP_OK;
+}
+
+static void apply_refine(bitbang_setting_view_t *v)
+{
+    if (s.applying) {
+        v->enabled = false;
+        v->why = "applying";
+    } else if (!s.st_ssid_set && !s.st_pass_set) {
+        v->enabled = false;
+        v->why = "change the network or password first";
+    }
+}
+
+static void result_refine(bitbang_setting_view_t *v)
+{
+    if (s.result[0] == '\0') {
+        v->visible = false;
+    }
+}
+
+static const bitbang_setting_t WIFI[] = {
+    {
+        .key = "wifi.ssid", .type = BITBANG_SETTING_STR, .group = "Device",
+        .section = "Wi-Fi", .name = "Network", .maxlen = BB_WIFI_SSID_MAX,
+        .hint = "Takes effect when you Apply. A network that can't reach the "
+                "server is abandoned for this one.",
+        /* This file stores it, and only once a network has worked. */
+        .no_save = true,
+        .get_str = ssid_get, .set_str = ssid_set, .get_pending_str = ssid_pending,
+    },
+    {
+        .key = "wifi.pass", .type = BITBANG_SETTING_STR, .group = "Device",
+        .section = "Wi-Fi", .name = "Password", .maxlen = BB_WIFI_PASS_MAX,
+        .secret = true, .no_save = true,
+        .get_str = pass_get, .set_str = pass_set,
+    },
+    {
+        .key = "wifi.apply", .type = BITBANG_SETTING_ACTION, .group = "Device",
+        .section = "Wi-Fi", .name = "Apply and reconnect",
+        .confirm = "Switch to the new network? This page reconnects on its own. "
+                   "If the network doesn't work, the device goes back to this one.",
+        .run = apply_run, .refine = apply_refine,
+    },
+    {
+        .key = "wifi.result", .type = BITBANG_SETTING_STR, .group = "Device",
+        .section = "Wi-Fi", .name = "Last change",
+        /* Set when an Apply fails, seconds after it was answered. */
+        .readonly = true, .live = true,
+        .get_str = result_get, .refine = result_refine,
+    },
+};
+
+esp_err_t bb_wifi_register_settings(void)
+{
+    return bitbang_settings_register_component(WIFI, sizeof(WIFI) / sizeof(WIFI[0]),
+                                               BITBANG_SETTINGS_INIT_AS_FOUND);
+}

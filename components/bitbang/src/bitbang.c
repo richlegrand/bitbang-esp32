@@ -19,94 +19,18 @@
 #include "app_webrtc.h"
 #include "kvs_peer_connection.h"
 
-#include "esp_event.h"
 #include "esp_log.h"
-#include "esp_wifi.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/event_groups.h"
 #include "nvs_flash.h"
+
+#include "bb_wifi.h"
 
 static const char *TAG = "bitbang";
 
 static bitbang_config_t  s_cfg;
 static bool              s_inited;
-static EventGroupHandle_t s_net_events;
-#define NET_UP BIT0
 
-/* -- the owned network path -- */
-
-static void net_event(void *arg, esp_event_base_t base, int32_t id, void *data)
-{
-    (void) arg;
-    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
-        esp_wifi_connect();
-    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
-        ESP_LOGW(TAG, "wifi dropped, retrying");
-        esp_wifi_connect();
-    } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
-        ip_event_got_ip_t *e = data;
-        ESP_LOGI(TAG, "got ip " IPSTR, IP2STR(&e->ip_info.ip));
-        xEventGroupSetBits(s_net_events, NET_UP);
-    }
-}
-
-static esp_err_t wifi_up(void)
-{
-    s_net_events = xEventGroupCreate();
-    if (s_net_events == NULL) {
-        return ESP_ERR_NO_MEM;
-    }
-
-    ESP_ERROR_CHECK(esp_netif_init());
-    ESP_ERROR_CHECK(esp_event_loop_create_default());
-    esp_netif_create_default_wifi_sta();
-
-    wifi_init_config_t ic = WIFI_INIT_CONFIG_DEFAULT();
-    ESP_ERROR_CHECK(esp_wifi_init(&ic));
-    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, net_event, NULL));
-    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, net_event, NULL));
-
-    wifi_config_t wc = { 0 };
-    strncpy((char *) wc.sta.ssid, CONFIG_BITBANG_WIFI_SSID, sizeof(wc.sta.ssid) - 1);
-    strncpy((char *) wc.sta.password, CONFIG_BITBANG_WIFI_PASSWORD, sizeof(wc.sta.password) - 1);
-
-    /* Pick the strongest access point, not the first one found.
-     *
-     * Zeroing the config leaves scan_method at WIFI_FAST_SCAN, which stops at
-     * the first AP matching the SSID -- and it scans in channel order, so on
-     * a network with more than one node the choice comes down to which
-     * channel the weakest member happens to sit on.
-     *
-     * Measured: three nodes, one at 80% on channel 5 and two near 30% on
-     * channel 1. The board took a channel 1 node at -81 dBm and stayed there,
-     * delivering not one video frame -- every viewer stalled and was dropped
-     * at the 5 s threshold, repeatedly, for half an hour. Nothing about the
-     * board changed; only the scan order did.
-     *
-     * Mesh and extender networks are the normal case in a house, so a station
-     * that attaches to whichever node answers first will eventually attach to
-     * a bad one and stay there -- it does not roam. ALL_CHANNEL costs a
-     * slower first connect, once per boot.
-     *
-     * This is why the network is worth owning at all: no sketch author sets
-     * this, and nothing about the symptom points at it. */
-    wc.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
-    wc.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
-
-    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wc));
-    ESP_ERROR_CHECK(esp_wifi_start());
-
-    /* Keep the radio awake. The default sleeps between DTIM beacons and the
-     * access point holds inbound traffic until it wakes -- on a 100 ms beacon
-     * at DTIM 3 that is a 300 ms gap in everything arriving, acknowledgements
-     * included. */
-    ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
-
-    ESP_LOGI(TAG, "waiting for wifi");
-    xEventGroupWaitBits(s_net_events, NET_UP, pdFALSE, pdTRUE, portMAX_DELAY);
-    return ESP_OK;
-}
+/* The owned network path -- the stored network, Apply, provisioning -- is
+ * bb_wifi.c. */
 
 /* -- init -- */
 
@@ -143,7 +67,18 @@ esp_err_t bitbang_init(const bitbang_config_t *cfg)
     }
 
     if (s_cfg.netif == NULL) {
-        err = wifi_up();
+        /* Checked here rather than when the access point opens, which may be
+         * five minutes from now or never: a password WPA2 won't take should
+         * fail where it was written. */
+        if (s_cfg.ap_password != NULL && s_cfg.ap_password[0] != '\0') {
+            size_t n = strlen(s_cfg.ap_password);
+            if (n < 8 || n > 63) {
+                ESP_LOGE(TAG, "ap_password must be 8 to 63 characters, or NULL "
+                              "for an open access point");
+                return ESP_ERR_INVALID_ARG;
+            }
+        }
+        err = bb_wifi_up(&s_cfg);
         if (err != ESP_OK) {
             return err;
         }
@@ -217,6 +152,15 @@ esp_err_t bitbang_start(void *local_server)
         err = bitbang_settings_register_builtins();
         if (err != ESP_OK) {
             return err;
+        }
+        /* The network and its password, on the owned path only: with an app's
+         * own netif, the network is the app's business and only the status
+         * rows -- among the builtins -- describe it. */
+        if (s_cfg.netif == NULL) {
+            err = bb_wifi_register_settings();
+            if (err != ESP_OK) {
+                return err;
+            }
         }
     }
 

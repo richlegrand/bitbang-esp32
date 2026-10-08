@@ -262,6 +262,14 @@ typedef struct bitbang_setting {
     esp_err_t   (*set_str)(const char *v, char *err, size_t errlen);
     esp_err_t   (*run)(char *err, size_t errlen);  /* ACTION */
 
+    /* STR: a value written but not in force yet, or NULL when nothing is
+     * waiting. Sent as `pv` beside `v` when the two differ, so a page shows
+     * "workshop, after Apply" without a model of its own of what is staged.
+     * For settings whose writes are staged and committed together by an
+     * ACTION -- Wi-Fi's network and password -- and NULL for every other.
+     * Never sent for a secret. */
+    const char *(*get_pending_str)(void);
+
 } bitbang_setting_t;
 
 /*
@@ -499,6 +507,18 @@ void bitbang_settings_flush(void);
  * spurious refetch or a missed one, and the focus refetch covers both.
  */
 void bitbang_settings_invalidate(const char *group);
+
+/*
+ * Say that settings changed with no write going through here -- a change that
+ * finishes after the request that started it has been answered.
+ *
+ * Moves the version a page polls, so its next `?rev=` sees something new. Wi-Fi
+ * is the case it exists for: Apply answers at once, before switching networks,
+ * and the outcome -- committed, or rolled back with a reason -- lands seconds
+ * later in a task of its own. Without this, a page polling by revision would
+ * keep showing the staged value as pending after it had been committed.
+ */
+void bitbang_settings_touch(void);
 
 /* -- carrying settings off the device and back -- */
 

@@ -111,6 +111,25 @@ static const bitbang_setting_t COMPONENT[] = {
       .get_int = comp_get, .set_int = comp_set },
 };
 
+/* A staged setting, the shape Wi-Fi's network name has: a write sets what is
+ * waiting, and something else -- an ACTION, later -- puts it in force. */
+static char s_live_net[16] = "home";
+static char s_staged_net[16] = "";
+static const char *net_get(void) { return s_live_net; }
+static const char *net_pending(void) { return s_staged_net[0] ? s_staged_net : NULL; }
+static esp_err_t net_set(const char *v, char *e, size_t n)
+{
+    (void) e; (void) n;
+    snprintf(s_staged_net, sizeof(s_staged_net), "%s", v);
+    return ESP_OK;
+}
+
+static const bitbang_setting_t STAGED[] = {
+    { .key = "net", .type = BITBANG_SETTING_STR, .group = "S", .maxlen = 15,
+      .no_save = true,
+      .get_str = net_get, .set_str = net_set, .get_pending_str = net_pending },
+};
+
 /* From src/settings_store.h, which is the component's own and not on this
  * project's include path. Declared rather than included, because one prototype
  * is less coupling than a directory: what a test needs from the store is the
@@ -457,6 +476,46 @@ static void test_a_component_setting_round_trips(void)
     TEST_ASSERT_EQUAL_STRING("12", text);
 }
 
+/* a staged value is sent as pv beside v, and only while the two differ */
+static void test_a_staged_value_is_sent_as_pending(void)
+{
+    s_staged_net[0] = '\0';
+    cJSON *d = req("GET", "g=S", NULL, NULL);
+    TEST_ASSERT_EQUAL_STRING("home", cJSON_GetObjectItem(row_for(d, "net"), "v")->valuestring);
+    TEST_ASSERT_NULL_MESSAGE(cJSON_GetObjectItem(row_for(d, "net"), "pv"),
+                             "pv with nothing staged");
+    cJSON_Delete(d);
+
+    cJSON *r = req("POST", NULL, "{\"k\":\"net\",\"v\":\"work\"}", NULL);
+    cJSON_Delete(r);
+    d = req("GET", "g=S", NULL, NULL);
+    TEST_ASSERT_EQUAL_STRING("home", cJSON_GetObjectItem(row_for(d, "net"), "v")->valuestring);
+    TEST_ASSERT_EQUAL_STRING("work", cJSON_GetObjectItem(row_for(d, "net"), "pv")->valuestring);
+    cJSON_Delete(d);
+
+    /* Staging what is already in force is nothing waiting. */
+    snprintf(s_staged_net, sizeof(s_staged_net), "home");
+    d = req("GET", "g=S", NULL, NULL);
+    TEST_ASSERT_NULL(cJSON_GetObjectItem(row_for(d, "net"), "pv"));
+    cJSON_Delete(d);
+}
+
+/* a change that happens off the request path still moves the revision */
+static void test_touch_moves_the_revision(void)
+{
+    cJSON *d = req("GET", NULL, NULL, NULL);
+    double before = rev_of(d);
+    cJSON_Delete(d);
+
+    /* Committed later, by something that is not a write -- Apply's outcome. */
+    snprintf(s_live_net, sizeof(s_live_net), "work");
+    bitbang_settings_touch();
+
+    d = req("GET", NULL, NULL, NULL);
+    TEST_ASSERT_TRUE_MESSAGE(rev_of(d) != before, "touch left the revision where it was");
+    cJSON_Delete(d);
+}
+
 void app_main(void)
 {
     /* AS_FOUND: these two declare defaults and the tests above assert on the
@@ -487,6 +546,8 @@ void app_main(void)
     bitbang_settings_register_component(COMPONENT,
                                         sizeof(COMPONENT) / sizeof(COMPONENT[0]),
                                         BITBANG_SETTINGS_INIT_AS_FOUND);
+    bitbang_settings_register(STAGED, sizeof(STAGED) / sizeof(STAGED[0]),
+                              BITBANG_SETTINGS_INIT_AS_FOUND);
 
     /* _exit rather than returning. On the linux target FreeRTOS supplies main
      * and runs this as a task, so returning leaves the scheduler spinning with
@@ -510,5 +571,7 @@ void app_main(void)
     RUN_TEST(test_a_key_is_kept_in_its_owners_namespace);
     RUN_TEST(test_a_key_without_a_place_is_refused);
     RUN_TEST(test_a_component_setting_round_trips);
+    RUN_TEST(test_a_staged_value_is_sent_as_pending);
+    RUN_TEST(test_touch_moves_the_revision);
     _exit(UNITY_END());
 }

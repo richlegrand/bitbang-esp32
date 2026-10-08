@@ -1,0 +1,147 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Wi-Fi</title>
+<!--
+  The provisioning portal: the page a phone shows when it joins the device's
+  access point. Served by the device itself (bb_portal.c), because there is no
+  internet here to fetch anything from -- so everything is in this one file,
+  and nothing navigates away: the sign-in sheet that shows it may keep no
+  storage and refuse new windows.
+
+  It sets the network and does nothing else. It shows no link to the device
+  and grants no access; that is identity-and-access.md's business.
+-->
+<style>
+  :root { color-scheme: light dark; --fg:#1d1d1f; --bg:#fff; --dim:#6e6e73;
+          --line:#d2d2d7; --accent:#0a66d8; --bad:#c62828; --good:#2e7d32; }
+  @media (prefers-color-scheme: dark) {
+    :root { --fg:#f5f5f7; --bg:#1c1c1e; --dim:#a1a1a6; --line:#3a3a3c;
+            --accent:#4c9bff; --bad:#ff6b6b; --good:#66bb6a; }
+  }
+  body { margin:0; font:16px/1.45 system-ui,-apple-system,sans-serif;
+         color:var(--fg); background:var(--bg); }
+  main { max-width:26rem; margin:0 auto; padding:1.5rem 1rem; }
+  h1 { font-size:1.35rem; margin:0 0 .25rem; }
+  p { margin:.25rem 0 1rem; color:var(--dim); }
+  label { display:block; font-weight:600; margin:1rem 0 .35rem; }
+  select, input { width:100%; box-sizing:border-box; font:inherit; padding:.6rem;
+                  border:1px solid var(--line); border-radius:8px;
+                  background:var(--bg); color:var(--fg); }
+  button { margin-top:1.25rem; width:100%; font:inherit; font-weight:600;
+           padding:.7rem; border:0; border-radius:8px; color:#fff;
+           background:var(--accent); }
+  button:disabled { opacity:.5; }
+  .row { display:flex; gap:.5rem; align-items:center; }
+  .row select { flex:1; }
+  .row button { width:auto; margin:0; padding:.6rem .8rem; background:var(--line);
+                color:var(--fg); }
+  #other { display:none; margin-top:.5rem; }
+  #msg { margin-top:1.25rem; min-height:1.5em; }
+  .bad { color:var(--bad); }
+  .good { color:var(--good); }
+</style>
+<main>
+  <h1>Connect this device to Wi-Fi</h1>
+  <p>Choose the network it should use. It checks the network can reach the
+     internet before keeping it.</p>
+
+  <label for="net">Network</label>
+  <div class="row">
+    <select id="net"><option>Looking for networks...</option></select>
+    <button id="rescan" type="button">Rescan</button>
+  </div>
+  <input id="other" placeholder="Network name" autocomplete="off" autocapitalize="none">
+
+  <label for="pass">Password</label>
+  <input id="pass" type="password" placeholder="Empty for an open network"
+         autocomplete="off">
+
+  <button id="go" type="button">Connect</button>
+  <div id="msg" role="status"></div>
+</main>
+<script>
+(function () {
+  var net = document.getElementById('net');
+  var other = document.getElementById('other');
+  var pass = document.getElementById('pass');
+  var go = document.getElementById('go');
+  var msg = document.getElementById('msg');
+  var OTHER = '\u0000other';
+
+  function say(text, cls) { msg.textContent = text; msg.className = cls || ''; }
+
+  function chosen() { return net.value === OTHER ? other.value.trim() : net.value; }
+
+  function scan() {
+    say('Looking for networks...');
+    fetch('/scan', { cache: 'no-store' }).then(function (r) { return r.json(); })
+      .then(function (j) {
+        net.textContent = '';
+        (j.networks || []).forEach(function (n) {
+          var o = document.createElement('option');
+          o.value = o.textContent = n;
+          net.appendChild(o);
+        });
+        var o = document.createElement('option');
+        o.value = OTHER;
+        o.textContent = 'Another network (hidden)...';
+        net.appendChild(o);
+        net.onchange();
+        say(j.networks && j.networks.length ? '' : 'No networks found. Rescan, or type a name.');
+      })
+      .catch(function () { say('Could not scan. Rescan in a moment.', 'bad'); });
+  }
+
+  net.onchange = function () { other.style.display = net.value === OTHER ? 'block' : 'none'; };
+  document.getElementById('rescan').onclick = scan;
+
+  /* Polled through failures on purpose: when the device joins the router, its
+     access point moves to the router's channel and this phone may drop off it
+     for a moment and rejoin. One failed poll means nothing. */
+  function poll(started) {
+    fetch('/status', { cache: 'no-store' }).then(function (r) { return r.json(); })
+      .then(function (j) {
+        if (j.state === 'ok') {
+          say('Connected to ' + j.ssid + '. The device is finishing starting up, ' +
+              'and this network will go away shortly. You can close this page.', 'good');
+          return;
+        }
+        if (j.state === 'failed') {
+          say(j.ssid + ': ' + j.reason + '.', 'bad');
+          go.disabled = false;
+          return;
+        }
+        setTimeout(function () { poll(started); }, 1000);
+      })
+      .catch(function () {
+        if (Date.now() - started > 90000) {
+          say('Lost touch with the device. If this network is still here, ' +
+              'rejoin it and try again.', 'bad');
+          go.disabled = false;
+          return;
+        }
+        setTimeout(function () { poll(started); }, 1500);
+      });
+  }
+
+  go.onclick = function () {
+    var ssid = chosen();
+    if (!ssid) { say('Choose a network.', 'bad'); return; }
+    go.disabled = true;
+    say('Trying ' + ssid + '... this takes up to half a minute.');
+    fetch('/connect', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ssid: ssid, pass: pass.value })
+    }).then(function (r) {
+      return r.json().then(function (j) {
+        if (!r.ok) { say(j.error || 'Could not start.', 'bad'); go.disabled = false; return; }
+        poll(Date.now());
+      });
+    }).catch(function () { poll(Date.now()); });
+  };
+
+  scan();
+})();
+</script>

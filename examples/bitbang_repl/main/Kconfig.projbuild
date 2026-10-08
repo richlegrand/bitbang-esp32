@@ -1,13 +1,5 @@
 menu "BitBang REPL"
 
-config BITBANG_WIFI_SSID
-    string "WiFi SSID"
-    default "myssid"
-
-config BITBANG_WIFI_PASSWORD
-    string "WiFi password"
-    default ""
-
 config BITBANG_KVS_DEBUG_LOG
     bool "Turn on the KVS SDK's own debug logging"
     default n

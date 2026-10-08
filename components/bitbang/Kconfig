@@ -1,0 +1,23 @@
+menu "BitBang Wi-Fi"
+
+    config BITBANG_WIFI_SSID
+        string "Network to seed on first boot"
+        default ""
+        help
+            Used only when BitBang brings Wi-Fi up itself (bitbang_config_t.netif
+            is NULL) and the device has no network stored yet: it is stored as
+            the device's network, and never consulted again. After that the
+            network is a setting -- wifi.ssid on the Device tab -- and changes
+            through Apply.
+
+            Leave it empty in a release build, and the device starts with no
+            network: it opens an access point and a captive portal to be given
+            one. For a bench or CI build, set it in sdkconfig.defaults.local.
+
+    config BITBANG_WIFI_PASSWORD
+        string "Its password"
+        default ""
+        help
+            Stored with BITBANG_WIFI_SSID on first boot, under the same rule.
+
+endmenu
