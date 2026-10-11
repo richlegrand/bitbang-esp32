@@ -63,8 +63,12 @@ static const char *TAG = "bb_direct";
  * table cell. Forwarding each as its own SWSP frame makes one SCTP message
  * per call, which is what made a page built from small chunks slower on
  * this path than through loopback, where esp_http_client's 8KB reads
- * coalesced them for free. */
-#define OUT_MAX         8192
+ * coalesced them for free.
+ *
+ * And no further, which is the frame's own limit: it was 8 KB, and a frame
+ * that size waits for a send buffer that video keeps full -- see
+ * BITBANG_SWSP_BODY_MAX. */
+#define OUT_MAX         BITBANG_SWSP_BODY_MAX
 
 /* Response parse state. httpd writes a complete HTTP/1.1 response through
  * send_fn; we take it apart and forward it as SWSP frames. */
@@ -288,9 +292,14 @@ static void out_write(direct_t *d, const char *buf, size_t len)
         if (d->out == NULL) {
             d->out = malloc(OUT_MAX);
         }
-        if (d->out == NULL) {          /* no buffer: forward as-is */
-            bitbang_swsp_send_frame(d->peer, d->dc, d->stream, SWSP_FLAG_DAT, buf, len);
-            d->frames++;
+        if (d->out == NULL) {          /* no buffer: forward as-is, still capped */
+            while (len > 0) {
+                size_t n = MIN(len, (size_t) OUT_MAX);
+                bitbang_swsp_send_frame(d->peer, d->dc, d->stream, SWSP_FLAG_DAT, buf, n);
+                d->frames++;
+                buf += n;
+                len -= n;
+            }
             return;
         }
     }

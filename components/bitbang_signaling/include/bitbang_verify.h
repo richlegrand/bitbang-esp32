@@ -83,6 +83,22 @@ int bitbang_swsp_send_frame(const char *peer_id, void *dc,
                             uint32_t stream, uint16_t flags,
                             const char *payload, size_t plen);
 
+/* The most body an HTTP response puts in one DAT frame.
+ *
+ * Under the video's message size on purpose. usrsctp takes a message only when
+ * the whole of it fits in the send buffer, which video keeps full, and space
+ * comes back a packet at a time as the browser acknowledges. Video's 3500-byte
+ * messages (BB_STREAM_CHUNK_DEFAULT) are waiting for it -- so a larger frame
+ * only ever finds room when the camera pauses. Measured: 5.9 KB settings
+ * replies sat in the send call for 12-18 s while 1 KB frames on the same
+ * channel went out in a millisecond, and every frame queued behind them
+ * waited too.
+ *
+ * A body is a byte stream, so splitting it costs nothing but frames (swsp.md,
+ * *Chunking modes*). Not for a WebSocket message, whose frame boundary is the
+ * message's. */
+#define BITBANG_SWSP_BODY_MAX 2048
+
 /* The data channel SWSP runs on. A device that declares no channels gets a
  * single one with this name, so it is both the default and the label. */
 #define BITBANG_SWSP_CHANNEL "bitbang"

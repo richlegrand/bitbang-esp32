@@ -65,9 +65,11 @@ static const char *TAG = "bitbang_httpd";
 #define DEFAULT_WORKERS_RESERVED  2
 #define DEFAULT_STACK      (8 * 1024)
 #define MAX_STREAMS        16
-/* Bytes read from the local server, and so the SWSP payload size. Each
- * chunk costs a read, a frame and an SCTP message, so a 40KB image is 5
- * frames here and was 40 at 1KB.
+/* Bytes read from the local server at a time. It was the SWSP payload size
+ * too, until a frame that size could not get into a send buffer that video
+ * keeps full; send_body splits each read into BITBANG_SWSP_BODY_MAX frames.
+ * The read stays large, since a read costs a round trip to the local server
+ * and a frame does not.
  *
  * 8KB was undeliverable before the SCTP write path learned to wait for
  * buffer space: frames left with no error and nothing arrived. Small
@@ -197,6 +199,22 @@ static int send_response_syn(stream_t *s, int status, cJSON *headers)
     return rc;
 }
 
+/* A response body, as DAT frames of at most BITBANG_SWSP_BODY_MAX. */
+static int send_body(stream_t *s, const char *body, size_t len)
+{
+    while (len > 0) {
+        size_t n = len < BITBANG_SWSP_BODY_MAX ? len : BITBANG_SWSP_BODY_MAX;
+        int rc = bitbang_swsp_send_frame(s->peer_id, s->dc, s->stream,
+                                         SWSP_FLAG_DAT, body, n);
+        if (rc != 0) {
+            return rc;
+        }
+        body += n;
+        len -= n;
+    }
+    return 0;
+}
+
 static void send_error(stream_t *s, int status, const char *msg)
 {
     cJSON *h = cJSON_CreateObject();
@@ -204,8 +222,7 @@ static void send_error(stream_t *s, int status, const char *msg)
         cJSON_AddStringToObject(h, "Content-Type", "text/plain; charset=utf-8");
     }
     if (send_response_syn(s, status, h) == 0) {
-        bitbang_swsp_send_frame(s->peer_id, s->dc, s->stream,
-                                SWSP_FLAG_DAT, msg, strlen(msg));
+        send_body(s, msg, strlen(msg));
         bitbang_swsp_send_frame(s->peer_id, s->dc, s->stream,
                                 SWSP_FLAG_FIN, "", 0);
     }
@@ -409,8 +426,7 @@ static void serve_ota_status(stream_t *s)
         cJSON_AddStringToObject(h, "Content-Type", "application/json");
     }
     if (send_response_syn(s, 200, h) == 0 && body != NULL) {
-        bitbang_swsp_send_frame(s->peer_id, s->dc, s->stream, SWSP_FLAG_DAT,
-                                body, strlen(body));
+        send_body(s, body, strlen(body));
     }
     bitbang_swsp_send_frame(s->peer_id, s->dc, s->stream, SWSP_FLAG_FIN, "", 0);
     cJSON_free(body);
@@ -497,8 +513,7 @@ static void serve_ota(stream_t *s)
         cJSON_AddStringToObject(h, "Content-Type", "application/json");
     }
     if (send_response_syn(s, err == ESP_OK ? 200 : 400, h) == 0 && body != NULL) {
-        bitbang_swsp_send_frame(s->peer_id, s->dc, s->stream, SWSP_FLAG_DAT,
-                                body, strlen(body));
+        send_body(s, body, strlen(body));
     }
     bitbang_swsp_send_frame(s->peer_id, s->dc, s->stream, SWSP_FLAG_FIN, "", 0);
     cJSON_free(body);
@@ -583,8 +598,7 @@ static bool serve_reserved(stream_t *s)
         cJSON_AddStringToObject(h, "Content-Type", "application/json");
     }
     if (send_response_syn(s, status, h) == 0) {
-        bitbang_swsp_send_frame(s->peer_id, s->dc, s->stream,
-                                SWSP_FLAG_DAT, out, strlen(out));
+        send_body(s, out, strlen(out));
         bitbang_swsp_send_frame(s->peer_id, s->dc, s->stream,
                                 SWSP_FLAG_FIN, "", 0);
     }
@@ -752,8 +766,7 @@ static void do_request(stream_t *s)
         if (s->cancelled) {
             break;
         }
-        if (bitbang_swsp_send_frame(s->peer_id, s->dc, s->stream,
-                                    SWSP_FLAG_DAT, buf, (size_t) n) != 0) {
+        if (send_body(s, buf, (size_t) n) != 0) {
             break;
         }
     }
