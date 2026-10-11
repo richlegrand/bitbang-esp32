@@ -96,6 +96,13 @@ typedef struct {
     bool enabled;
     const char *why;            /* why not, when !enabled */
 
+    /* Disabled because something this started is still running -- a scan, an
+     * Apply -- and will end on its own. Implies !enabled; a page shows it as
+     * waiting rather than as unavailable, and checks back sooner. Without it
+     * the only feedback is a greyed button for as long as a poll takes to
+     * notice, and pressing it again. */
+    bool busy;
+
     /* Gone from the page entirely. Prefer `enabled`: hiding leaves someone
      * hunting for a control that was there a moment ago, which is what the
      * camera example's hand-written panel does today. For a control that is

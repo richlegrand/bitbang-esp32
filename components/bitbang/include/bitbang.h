@@ -48,8 +48,9 @@ typedef void (*bitbang_net_cb_t)(bitbang_net_state_t state,
 
 typedef struct {
     /* NULL: BitBang owns Wi-Fi. It connects to the network stored in settings
-     * (wifi.ssid and wifi.pass, seeded on first boot from Kconfig
-     * BITBANG_WIFI_SSID when that is set), declares the Wi-Fi settings, and
+     * (wifi.ssid and wifi.pass), falling back on Kconfig BITBANG_WIFI_SSID
+     * when that is set and the stored one isn't connecting, declares the
+     * Wi-Fi settings, and
      * provisions a device that cannot get online -- see bitbang_init.
      *
      * Non-NULL: a network is already up, and BitBang touches nothing -- no

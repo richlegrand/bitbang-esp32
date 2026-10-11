@@ -294,9 +294,10 @@ static cJSON *describe(const bitbang_setting_t *s)
     if (s->hint != NULL)   cJSON_AddStringToObject(o, "hint", s->hint);
     /* Off only when a hook said so, so the common declaration sends neither and
      * a page reading no key gets the right default. */
-    if (!v.enabled) {
+    if (!v.enabled || v.busy) {
         cJSON_AddBoolToObject(o, "en", false);
         if (v.why != NULL) cJSON_AddStringToObject(o, "why", v.why);
+        if (v.busy) cJSON_AddBoolToObject(o, "busy", true);
     }
     if (!v.visible) cJSON_AddBoolToObject(o, "hide", true);
     /* Sent as the declared text rather than a typed value: the page shows it
@@ -478,6 +479,30 @@ static char *ok_value(int *status, const bitbang_setting_t *s)
         cJSON *v = value_of(s);
         if (v != NULL) {
             cJSON_AddItemToObject(o, "v", v);
+        }
+        /* Staged rather than in force: both, as the declaration sends them.
+           Without it the page took the reply's `v` as the answer, dropped the
+           pending value it had, and showed the old network in the field until
+           its next poll put it back. */
+        if (s->type == BITBANG_SETTING_STR && s->get_pending_str != NULL) {
+            const char *sv = s->get_str ? s->get_str() : NULL;
+            const char *pv = s->get_pending_str();
+            if (pv && (!sv || strcmp(pv, sv) != 0)) {
+                cJSON_AddStringToObject(o, "pv", pv);
+            }
+        }
+    }
+
+    /* An action still running when it answered. Asked of refine now, after
+       run, because run is what started it -- so the page can keep the button
+       busy from this reply on, rather than learn it from a fetch that, for
+       Wi-Fi's Apply, races the device leaving the network. */
+    if (s->type == BITBANG_SETTING_ACTION && s->refine != NULL) {
+        bitbang_setting_view_t view = view_of(s);
+        s->refine(&view);
+        if (view.busy) {
+            cJSON_AddBoolToObject(o, "busy", true);
+            if (view.why != NULL) cJSON_AddStringToObject(o, "why", view.why);
         }
     }
 
