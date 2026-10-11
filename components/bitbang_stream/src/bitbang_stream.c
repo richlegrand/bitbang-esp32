@@ -70,6 +70,7 @@ struct bb_stream {
     SemaphoreHandle_t lock;
     uint32_t          frame_id;
     bb_stream_stats_t stats;
+    int64_t           listening_said;   /* still_listening's last line */
     /* Staging for header plus payload, so a chunk reaches the send as one
        buffer. Allocated per stream at its own chunk size rather than sized
        for the largest, and in PSRAM because internal RAM is the scarce pool
@@ -390,10 +391,35 @@ static void took_frame(bb_stream_t *s, void *dc)
     xSemaphoreGive(s->lock);
 }
 
-/* A send failed for reasons that are not "the peer is gone" -- the buffer
-   stayed full, which is indistinguishable from a subscriber that has stopped
-   reading. Hold the slot until it has delivered nothing for stall_ms, then
-   free it and close the session with it.
+/* Slow, or gone? A peer still sending -- acknowledgements count -- with its
+   receive window open is reading, and only the link is short of what is being
+   offered. One that has stopped reading closes its window; one that has gone
+   says nothing. Anything this can't read (no link to ask) counts as gone,
+   which is what every stall was before it. */
+static bool still_listening(bb_stream_t *s, const char *peer, void *dc)
+{
+    app_webrtc_link_t l;
+    if (app_webrtc_get_link(peer, dc, &l) != WEBRTC_STATUS_SUCCESS) {
+        return false;
+    }
+    if (l.quiet_ms >= s->desc.stall_ms || l.peer_rwnd < l.sndbuf) {
+        return false;
+    }
+    /* Once per stall_ms, not once per frame. */
+    int64_t now = esp_timer_get_time();
+    if (now - s->listening_said > (int64_t) s->desc.stall_ms * 1000) {
+        s->listening_said = now;
+        ESP_LOGW(TAG, "%s: %s took no whole frame in %u ms, but is answering (%u ms ago, "
+                      "window %u); keeping it", s->name, peer, (unsigned) s->desc.stall_ms,
+                 (unsigned) l.quiet_ms, (unsigned) l.peer_rwnd);
+    }
+    return true;
+}
+
+/* A frame did not reach a subscriber for reasons that are not "the peer is
+   gone" -- skipped for want of room, or a send that timed out. Hold the slot
+   until it has delivered nothing for stall_ms and is no longer listening,
+   then free it and close the session with it.
  *
  * Freeing the session matters as much as the slot: left alone it holds one of
  * very few concurrent sessions until ICE consent fails, which measured 30 to
@@ -413,12 +439,26 @@ static void missed_frame(bb_stream_t *s, void *dc)
             stalled = esp_timer_get_time() - s->subs[i].last_ok;
             if (stalled > (int64_t) s->desc.stall_ms * 1000) {
                 strlcpy(gone, s->subs[i].peer, sizeof(gone));
-                memset(&s->subs[i], 0, sizeof(s->subs[i]));
             }
             break;
         }
     }
     xSemaphoreGive(s->lock);
+
+    /* Asked outside the lock: it takes the session list's. */
+    if (gone[0] != '\0' && still_listening(s, gone, dc)) {
+        return;
+    }
+    if (gone[0] != '\0') {
+        xSemaphoreTake(s->lock, portMAX_DELAY);
+        for (int i = 0; i < BB_STREAM_MAX_SUBS; i++) {
+            if (s->subs[i].dc == dc) {
+                memset(&s->subs[i], 0, sizeof(s->subs[i]));
+                break;
+            }
+        }
+        xSemaphoreGive(s->lock);
+    }
 
     if (gone[0] != '\0') {
         ESP_LOGW(TAG, "%s: subscriber %s delivered nothing for %d ms; dropping it",
@@ -427,6 +467,66 @@ static void missed_frame(bb_stream_t *s, void *dc)
            session. One call, where the camera used to make three. */
         bb_stream_on_peer_gone(gone);
         app_webrtc_close_peer(gone);
+    }
+}
+
+/* -- pacing ------------------------------------------------------------ */
+
+/* A frame is worth something only whole, and the transport gives up on a
+ * chunk it has no room for after 250 ms (SCTP_SEND_BUFFER_MAX_WAIT_UNORDERED_MS).
+ * Started into a buffer that can't take it, a frame lost a chunk partway, the
+ * chunks already queued went out for nothing, and the next frame met a buffer
+ * full of them. With frames bigger than the buffer, in slow start on a 150 ms
+ * path, no frame got through at all (2026-10-11).
+ *
+ * So a frame starts only when there is room to finish it, and once started it
+ * waits for room rather than giving up: skipping a frame before its first
+ * chunk costs nothing, and the camera replaces frames all the time anyway.
+ * The way bufferedAmount gates a browser's sends. */
+
+/* Once a frame has started, how long a chunk waits for room before the
+ * transport's own, shorter, wait has the last word. Long enough for a chunk
+ * to drain after a timeout has collapsed cwnd to one MTU at ~200 ms srtt. */
+#define BB_STREAM_ROOM_WAIT_MS 1000
+#define BB_STREAM_ROOM_POLL_MS 5
+
+typedef enum { ROOM_YES, ROOM_NO, ROOM_GONE } room_t;
+
+/* Whether a frame of `need` bytes, headers included, can start. One bigger
+ * than the whole buffer never fits; it starts once the buffer is mostly
+ * drained, and the waits inside it carry the rest. A link that can't be read
+ * is not a reason to hold frames back. */
+static room_t room_for_frame(const bb_sub_t *sub, size_t need)
+{
+    app_webrtc_link_t l;
+    WEBRTC_STATUS st = app_webrtc_get_link(sub->peer, sub->dc, &l);
+    if (st == WEBRTC_STATUS_INVALID_ARG) {
+        return ROOM_GONE;
+    }
+    if (st != WEBRTC_STATUS_SUCCESS || l.sndbuf == 0) {
+        return ROOM_YES;
+    }
+    if (l.buffered + need <= l.sndbuf) {
+        return ROOM_YES;
+    }
+    if (need > l.sndbuf && l.buffered <= l.sndbuf / 4) {
+        return ROOM_YES;
+    }
+    return ROOM_NO;
+}
+
+/* Partway through a frame: wait until the buffer has room for the next chunk,
+ * or BB_STREAM_ROOM_WAIT_MS. */
+static void wait_for_room(const bb_sub_t *sub, size_t need)
+{
+    const int64_t until = esp_timer_get_time() + (int64_t) BB_STREAM_ROOM_WAIT_MS * 1000;
+    for (;;) {
+        app_webrtc_link_t l;
+        if (app_webrtc_get_link(sub->peer, sub->dc, &l) != WEBRTC_STATUS_SUCCESS ||
+            l.buffered + need <= l.sndbuf || esp_timer_get_time() >= until) {
+            return;
+        }
+        vTaskDelay(pdMS_TO_TICKS(BB_STREAM_ROOM_POLL_MS));
     }
 }
 
@@ -440,9 +540,14 @@ static void missed_frame(bb_stream_t *s, void *dc)
  *
  * Must run on the producer's task and nowhere else: it writes s->stage and
  * consumes a frame id, and the sends inside it can block for the transport's
- * timeout. */
+ * timeout.
+ *
+ * `pace` holds a frame back from a subscriber with no room to finish it and
+ * waits for room partway through one (see *pacing*). Off for the preamble,
+ * which is tens of bytes and owed exactly once. */
 static int fan_out(bb_stream_t *s, bb_sub_t *sending, int n,
-                   const void *bytes, size_t len, uint32_t pts_ms, uint16_t flags)
+                   const void *bytes, size_t len, uint32_t pts_ms, uint16_t flags,
+                   bool pace)
 {
     const uint8_t *src = (const uint8_t *) bytes;
     size_t count = (len + s->desc.chunk_payload - 1) / s->desc.chunk_payload;
@@ -450,6 +555,22 @@ static int fan_out(bb_stream_t *s, bb_sub_t *sending, int n,
         count = 1;          /* an empty frame still gets one chunk */
     }
     int delivered = 0;
+
+    if (pace) {
+        for (int v = 0; v < n; v++) {
+            room_t r = room_for_frame(&sending[v], len + count * BB_STREAM_HEADER);
+            if (r == ROOM_YES) {
+                continue;
+            }
+            if (r == ROOM_GONE) {
+                release_by_dc(s, sending[v].dc);
+            } else {
+                s->stats.frames_skipped++;
+                missed_frame(s, sending[v].dc);
+            }
+            sending[v].dc = NULL;
+        }
+    }
 
     for (size_t i = 0; i < count; i++) {
         size_t off = i * s->desc.chunk_payload;
@@ -471,6 +592,11 @@ static int fan_out(bb_stream_t *s, bb_sub_t *sending, int n,
         for (int v = 0; v < n; v++) {
             if (sending[v].dc == NULL) {
                 continue;               /* dropped earlier in this frame */
+            }
+            /* The first chunk had room, checked above; the rest wait for it
+               rather than let the transport give up on the frame halfway. */
+            if (pace && i > 0) {
+                wait_for_room(&sending[v], BB_STREAM_HEADER + part);
             }
             /* The transport call by itself, apart from the staging above it
                and the lock in the caller. When a send is slow, this is what
@@ -577,10 +703,10 @@ int bb_stream_send(bb_stream_t *s, const void *bytes, size_t len,
        feeds it to the decoder rather than trying to draw it. */
     for (int i = 0; i < nowed; i++) {
         fan_out(s, &owed[i], 1, preamble, preamble_len, pts_ms,
-                BB_STREAM_FLAG_CONFIG);
+                BB_STREAM_FLAG_CONFIG, false);
     }
 
-    return fan_out(s, sending, n, bytes, len, pts_ms, flags);
+    return fan_out(s, sending, n, bytes, len, pts_ms, flags, true);
 }
 
 int bb_stream_set_preamble(bb_stream_t *s, const void *bytes, size_t len)

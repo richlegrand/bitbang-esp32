@@ -521,10 +521,12 @@ static void video_task(void *arg)
             bb_stream_stats_t tx;
             bb_stream_take_stats(s_video, &tx);
             ESP_LOGI(TAG, "%u frames | %.1f fps over %.0fs, %.0f KB/s, %.1f KB/frame, "
-                          "%u chunks sent, %u abandoned | rssi %d, phy %c, ch %u",
+                          "%u chunks sent, %u abandoned, %u skipped for room | rssi %d, "
+                          "phy %c, ch %u",
                      (unsigned) frames, win_frames / secs, secs,
                      tx.bytes_sent / 1024.0 / secs, tx.bytes_sent / 1024.0 / win_frames,
                      (unsigned) tx.chunks_sent, (unsigned) tx.chunks_dropped,
+                     (unsigned) tx.frames_skipped,
                      rssi, phy ? phy : '?', (unsigned) ap.primary);
             win_t0 = now;
             win_frames = 0;

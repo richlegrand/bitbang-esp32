@@ -118,7 +118,14 @@ typedef struct {
      *
      * This is the field audio did not have. It is not optional for anything
      * that fans out to a fixed number of slots: without it one page that
-     * stops reading holds a slot until something else happens to notice. */
+     * stops reading holds a slot until something else happens to notice.
+     *
+     * Taking nothing is not enough on its own: a subscriber whose peer is
+     * still acknowledging, with its receive window open, is slow rather than
+     * gone -- a session in slow start on a long path, with frames bigger than
+     * the send buffer, took no whole frame for 5 s and was closed, and the
+     * page reconnected into the same thing (2026-10-11). It is kept until it
+     * is also quiet for this long, or its window closes. */
     uint32_t stall_ms;
 
     /* Delivery policy for the channel, and the library's opinion rather than
@@ -196,6 +203,9 @@ typedef struct {
     uint32_t chunks_sent;
     uint32_t chunks_dropped;   /* abandoned mid-frame after a send failed */
     uint32_t bytes_sent;       /* payload of delivered frames, not per peer */
+    uint32_t frames_skipped;   /* not started for a subscriber, its send
+                                  buffer having no room to finish them; per
+                                  subscriber */
 
     /* Where a slow bb_stream_send spent its time, split three ways so the
      * answer stops being a guess.
