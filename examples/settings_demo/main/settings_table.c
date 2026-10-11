@@ -286,11 +286,9 @@ static esp_err_t preset_set(const char *v, char *err, size_t errlen)
 
 /* -- Guarded: the flags that change what a page is allowed to do -- */
 
-/* A secret's value never leaves the device. The declaration carries `secret`
- * and `set` -- whether there is one -- and no value, which is what lets a page
- * say "leave blank to keep" instead of showing an empty box that reads as
- * unconfigured. Export leaves it out entirely, so a round trip through a
- * backup file cannot restore it. */
+/* A secret is sent like any string and the page shows it masked. Export
+ * leaves it out entirely, so a round trip through a backup file cannot
+ * restore it. */
 static char s_token[64];
 
 static const char *token_get(void) { return s_token; }

@@ -795,6 +795,7 @@ esp_err_t bb_wifi_up(const bitbang_config_t *cfg)
 static const char *ssid_get(void)     { return s.ssid; }
 static const char *ssid_pending(void) { return s.st_ssid_set ? s.st_ssid : NULL; }
 static const char *pass_get(void)     { return s.pass; }
+static const char *pass_pending(void) { return s.st_pass_set ? s.st_pass : NULL; }
 static const char *result_get(void)   { return s.result; }
 
 static esp_err_t ssid_set(const char *v, char *err, size_t n)
@@ -905,13 +906,13 @@ static const bitbang_setting_t WIFI[] = {
         .key = "wifi.pass", .type = BITBANG_SETTING_STR, .group = "Device",
         .section = "Wi-Fi", .name = "Password", .maxlen = BB_WIFI_PASS_MAX,
         .secret = true, .no_save = true,
-        .get_str = pass_get, .set_str = pass_set,
+        .get_str = pass_get, .set_str = pass_set, .get_pending_str = pass_pending,
     },
     {
         .key = "wifi.apply", .type = BITBANG_SETTING_ACTION, .group = "Device",
         .section = "Wi-Fi", .name = "Apply and reconnect",
-        .confirm = "Switch to the new network? This page reconnects on its own. "
-                   "If the network doesn't work, the device goes back to this one.",
+        .confirm = "Click OK to try new network. If device is unable to connect, "
+                   "it will reestablish existing connection after 30s.",
         .run = apply_run, .refine = apply_refine,
     },
     {

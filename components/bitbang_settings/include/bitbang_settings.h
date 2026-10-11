@@ -192,7 +192,7 @@ typedef struct bitbang_setting {
      * taken: there is nothing to write a value back through. */
     const char *defval;
 
-    bool secret;                /* STR: never send the value back */
+    bool secret;                /* STR: shown masked; never exported */
     bool reboot;                /* takes effect after a restart */
     bool readonly;              /* not editable; ro_reason says why */
     const char *ro_reason;
@@ -273,8 +273,7 @@ typedef struct bitbang_setting {
      * waiting. Sent as `pv` beside `v` when the two differ, so a page shows
      * "workshop, after Apply" without a model of its own of what is staged.
      * For settings whose writes are staged and committed together by an
-     * ACTION -- Wi-Fi's network and password -- and NULL for every other.
-     * Never sent for a secret. */
+     * ACTION -- Wi-Fi's network and password -- and NULL for every other. */
     const char *(*get_pending_str)(void);
 
 } bitbang_setting_t;
@@ -432,9 +431,7 @@ esp_err_t bitbang_settings_set(const char *key, const cJSON *value,
  * The current value, in its own type. The caller owns it and frees it with
  * cJSON_Delete.
  *
- * NULL for an unknown key, for an ACTION, which has no value, and for a
- * secret, whose value never leaves the device -- code gets the same view the
- * page does, because there is no reason for a second one.
+ * NULL for an unknown key, and for an ACTION, which has no value.
  *
  * If you own the value you already have it in a variable and do not need
  * this. It is for reading a setting you did not declare, which is exactly
@@ -549,9 +546,9 @@ void bitbang_settings_touch(void);
  * what memory looked like are the context that makes the writable half worth
  * reading later. Import expects them and does not count them as skipped.
  *
- * Out: actions, which have no value to record, and **secrets, always**. A
- * secret's value does not leave the device, so an export cannot fully restore
- * one and those have to be re-entered. That is a stated limitation rather
+ * Out: actions, which have no value to record, and **secrets, always**. An
+ * export cannot fully restore one, so those have to be re-entered. That is a
+ * stated limitation rather
  * than something to paper over with a flag -- an include_secrets option is how
  * a credential ends up in a backup file.
  */

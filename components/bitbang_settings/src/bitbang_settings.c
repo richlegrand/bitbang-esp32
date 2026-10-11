@@ -331,19 +331,15 @@ static cJSON *describe(const bitbang_setting_t *s)
         break;
     }
     case BITBANG_SETTING_STR:
-        if (s->secret) {
-            /* Never the value. `set` is the whole state a caller gets, which
-             * is what lets a page say "leave blank to keep" rather than show
-             * an empty box that reads as unconfigured. */
-            cJSON_AddBoolToObject(o, "secret", true);
-            const char *sv = s->get_str ? s->get_str() : NULL;
-            cJSON_AddBoolToObject(o, "set", sv != NULL && sv[0] != '\0');
-        } else if (s->get_str) {
+        /* A secret is sent like any other string, and the page masks it.
+         * Keeping it from the page made the box show something other than
+         * what it held. */
+        if (s->secret) cJSON_AddBoolToObject(o, "secret", true);
+        if (s->get_str) {
             const char *sv = s->get_str();
             if (sv) cJSON_AddStringToObject(o, "v", sv);
             /* Written but not in force yet. Only when it differs, so the
-             * absence of `pv` says nothing is waiting. Never for a secret, which
-             * would be the value by another name. */
+             * absence of `pv` says nothing is waiting. */
             const char *pv = s->get_pending_str ? s->get_pending_str() : NULL;
             if (pv && (!sv || strcmp(pv, sv) != 0)) {
                 cJSON_AddStringToObject(o, "pv", pv);
@@ -432,9 +428,7 @@ static char *fail(int *status, int code, const char *key, const char *msg)
 /* The reply carries the value the device holds now, which is not always the
  * value that was sent: a setter may quantize within the range. A caller
  * displays what comes back rather than what it sent, or the two drift. */
-/* The current value, in its own type. NULL for an ACTION, which has none,
- * and for a secret, whose value never leaves the device -- callers get the
- * same view the page does, because there is no reason for a second one. */
+/* The current value, in its own type. NULL for an ACTION, which has none. */
 static cJSON *value_of(const bitbang_setting_t *s)
 {
     switch (s->type) {
@@ -444,7 +438,7 @@ static cJSON *value_of(const bitbang_setting_t *s)
         return s->get_int ? cJSON_CreateNumber((double) s->get_int()) : NULL;
     case BITBANG_SETTING_ENUM:
     case BITBANG_SETTING_STR: {
-        if (s->secret || s->get_str == NULL) {
+        if (s->get_str == NULL) {
             return NULL;
         }
         const char *v = s->get_str();
@@ -471,25 +465,19 @@ static char *ok_value(int *status, const bitbang_setting_t *s)
     }
     cJSON_AddStringToObject(o, "k", s->key);
 
-    /* A secret reports whether it is set rather than what it is. */
-    if (s->secret && (s->type == BITBANG_SETTING_ENUM || s->type == BITBANG_SETTING_STR)) {
-        const char *v = s->get_str ? s->get_str() : NULL;
-        cJSON_AddBoolToObject(o, "set", v != NULL && v[0] != '\0');
-    } else {
-        cJSON *v = value_of(s);
-        if (v != NULL) {
-            cJSON_AddItemToObject(o, "v", v);
-        }
-        /* Staged rather than in force: both, as the declaration sends them.
-           Without it the page took the reply's `v` as the answer, dropped the
-           pending value it had, and showed the old network in the field until
-           its next poll put it back. */
-        if (s->type == BITBANG_SETTING_STR && s->get_pending_str != NULL) {
-            const char *sv = s->get_str ? s->get_str() : NULL;
-            const char *pv = s->get_pending_str();
-            if (pv && (!sv || strcmp(pv, sv) != 0)) {
-                cJSON_AddStringToObject(o, "pv", pv);
-            }
+    cJSON *v = value_of(s);
+    if (v != NULL) {
+        cJSON_AddItemToObject(o, "v", v);
+    }
+    /* Staged rather than in force: both, as the declaration sends them.
+       Without it the page took the reply's `v` as the answer, dropped the
+       pending value it had, and showed the old network in the field until
+       its next poll put it back. */
+    if (s->type == BITBANG_SETTING_STR && s->get_pending_str != NULL) {
+        const char *sv = s->get_str ? s->get_str() : NULL;
+        const char *pv = s->get_pending_str();
+        if (pv && (!sv || strcmp(pv, sv) != 0)) {
+            cJSON_AddStringToObject(o, "pv", pv);
         }
     }
 
@@ -687,10 +675,8 @@ cJSON *bitbang_settings_export(void)
             if (s->type == BITBANG_SETTING_ACTION) {
                 continue;
             }
-            /* Never a secret. value_of also declines to return one, and this
-               is here anyway: "an export cannot carry a credential" is a
-               property worth stating where it is relied on, not one to
-               inherit from a helper's behavior. */
+            /* Never a secret: "an export cannot carry a credential" is a
+               property worth stating where it is relied on. */
             if (s->secret) {
                 continue;
             }
