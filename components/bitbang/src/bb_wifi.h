@@ -17,6 +17,10 @@ esp_err_t bb_wifi_up(const bitbang_config_t *cfg);
  * bitbang_start, after the builtins, on the owned path only. */
 esp_err_t bb_wifi_register_settings(void);
 
+/* The sketch's own esp_http_server, from bitbang_start, or NULL. An access
+ * point opened after boot answers phones' connectivity checks through it. */
+void bb_wifi_set_sketch_server(void *server);
+
 /* -- for the portal -- */
 
 #define BB_WIFI_SSID_MAX 32   /* the 802.11 limit, NUL not included */
@@ -44,7 +48,16 @@ typedef enum {
  * act on ("wrong password"); `ssid` is the network it was for. */
 bb_try_t bb_wifi_try_status(const char **reason, const char **ssid);
 
+/* The portal has answered the page "ok": the phone knows, so the access point
+ * can close without waiting out the whole linger. */
+void bb_wifi_ok_seen(void);
+
 /* bb_portal.c: the captive portal -- DNS that answers every name with the
- * access point's address, and a web server on port 80 with the page. */
-esp_err_t bb_portal_start(const char *ap_ip);
-void      bb_portal_stop(void);
+ * access point's address, and a web server with the page: on port 80, or on
+ * 8080 when port 80 is taken, with the connectivity checks registered on
+ * `sketch_server` (the one holding it, NULL if unknown) for as long as the
+ * portal runs. */
+esp_err_t   bb_portal_start(const char *ap_ip, void *sketch_server);
+void        bb_portal_stop(void);
+/* "http://192.168.4.1/", or ":8080/" -- where a phone opens the page. */
+const char *bb_portal_home(void);

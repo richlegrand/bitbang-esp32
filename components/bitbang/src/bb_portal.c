@@ -218,7 +218,11 @@ static esp_err_t status_get(httpd_req_t *req)
     cJSON_AddStringToObject(o, "state", NAMES[st]);
     if (st != BB_TRY_IDLE && ssid) cJSON_AddStringToObject(o, "ssid", ssid);
     if (st == BB_TRY_FAILED && reason) cJSON_AddStringToObject(o, "reason", reason);
-    return send_json(req, o, NULL);
+    esp_err_t err = send_json(req, o, NULL);
+    /* After the send, so the grace before closing starts with the reply on
+     * its way rather than still to be written. */
+    if (st == BB_TRY_OK && err == ESP_OK) bb_wifi_ok_seen();
+    return err;
 }
 
 /* The checks the major systems make. Any of them redirected is enough for its
@@ -230,10 +234,36 @@ static const char *const PROBES[] = {
     "/canonical.html", "/success.txt",                  /* Firefox */
 };
 
-esp_err_t bb_portal_start(const char *ap_ip)
+/* The sketch's server, while it answers the checks for the portal, and how
+ * many of PROBES it took. */
+static httpd_handle_t s_borrowed;
+static size_t         s_nborrowed;
+
+/* Port 80 is the sketch's after boot, so the checks go to its server, each
+ * answered with a redirect to the portal on 8080. As many as it has room for,
+ * in PROBES' order -- Android's and Apple's come first, and the camera, with
+ * eight handler slots and four used, takes exactly those. */
+static void borrow(httpd_handle_t sketch)
+{
+    s_borrowed = sketch;
+    s_nborrowed = 0;
+    for (size_t i = 0; i < sizeof(PROBES) / sizeof(PROBES[0]); i++) {
+        httpd_uri_t u = { .uri = PROBES[i], .method = HTTP_GET, .handler = to_page };
+        if (httpd_register_uri_handler(sketch, &u) != ESP_OK) {
+            break;
+        }
+        s_nborrowed++;
+    }
+    if (s_nborrowed < sizeof(PROBES) / sizeof(PROBES[0])) {
+        ESP_LOGW(TAG, "the sketch's server took %u of %u connectivity checks; a "
+                      "phone that makes another one needs the address typed",
+                 (unsigned) s_nborrowed, (unsigned) (sizeof(PROBES) / sizeof(PROBES[0])));
+    }
+}
+
+esp_err_t bb_portal_start(const char *ap_ip, void *sketch_server)
 {
     snprintf(s_ip, sizeof(s_ip), "%s", ap_ip);
-    snprintf(s_home, sizeof(s_home), "http://%s/", ap_ip);
 
     httpd_config_t c = HTTPD_DEFAULT_CONFIG();
     c.server_port = 80;
@@ -243,8 +273,23 @@ esp_err_t bb_portal_start(const char *ap_ip)
     c.stack_size = 6144;
     esp_err_t err = httpd_start(&s_http, &c);
     if (err != ESP_OK) {
+        /* Taken, by the sketch's server once the sketch is running. httpd has
+         * logged "error in listen" for it. */
+        ESP_LOGI(TAG, "port 80 is taken; the portal goes on 8080");
+        c.server_port = 8080;
+        err = httpd_start(&s_http, &c);
+    }
+    if (err != ESP_OK) {
         s_http = NULL;
         return err;
+    }
+    if (c.server_port == 80) {
+        snprintf(s_home, sizeof(s_home), "http://%s/", ap_ip);
+    } else {
+        snprintf(s_home, sizeof(s_home), "http://%s:%u/", ap_ip, (unsigned) c.server_port);
+        if (sketch_server != NULL) {
+            borrow(sketch_server);
+        }
     }
 
     const httpd_uri_t routes[] = {
@@ -271,12 +316,22 @@ esp_err_t bb_portal_start(const char *ap_ip)
     return ESP_OK;
 }
 
+const char *bb_portal_home(void)
+{
+    return s_home;
+}
+
 void bb_portal_stop(void)
 {
     if (s_http != NULL) {
         httpd_stop(s_http);
         s_http = NULL;
     }
+    for (size_t i = 0; i < s_nborrowed; i++) {
+        httpd_unregister_uri_handler(s_borrowed, PROBES[i], HTTP_GET);
+    }
+    s_borrowed = NULL;
+    s_nborrowed = 0;
     if (s_dns_run) {
         s_dns_run = false;
         /* The task closes its socket within its one-second receive timeout;

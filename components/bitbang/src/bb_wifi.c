@@ -18,9 +18,12 @@
  *     and the portal; the portal runs before signaling exists, so it could not
  *     wait for `registered` anyway.
  *
- *   - Provisioning happens inside bitbang_init, before the sketch's own server
- *     starts, because that server listens on port 80 on every interface and
- *     the portal needs port 80 for a phone to find it.
+ *   - The access point opens at boot, inside bitbang_init, and again whenever
+ *     the network has been gone ap_after_ms after it. At boot the portal has
+ *     port 80 to itself. After, the sketch's server holds port 80 on every
+ *     interface, so the portal moves to 8080 and the phone's connectivity
+ *     checks are answered by the sketch's server with a redirect to it
+ *     (bb_portal_start).
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -59,14 +62,19 @@ static const char *TAG = "bb_wifi";
  * the station's channel, so a phone on the portal is dropped every time. */
 #define AP_RETRY_MS     30000
 
-/* After the portal reports success, the access point stays up this long so the
- * phone can show it, then closes. */
+/* After a success, the access point stays up until the phone has been told:
+ * SEEN_GRACE_MS after the page's poll is answered "ok", long enough for the
+ * reply to arrive and render. DONE_LINGER_MS caps it for a page that has
+ * stopped polling -- closed, or the phone walked off. The cap alone was what
+ * this did at first, and the sketch waited 30 s behind it every time. */
 #define DONE_LINGER_MS  30000
+#define SEEN_GRACE_MS   2000
 
 #define B_GOT_IP  BIT0
 #define B_ASSOC   BIT1
 #define B_DISCONN BIT2
 #define B_DONE    BIT3   /* the portal's network is stored: provisioning is over */
+#define B_SEEN    BIT4   /* the page has been answered "ok" */
 
 static struct {
     const bitbang_config_t *cfg;
@@ -99,6 +107,15 @@ static struct {
     char ap_ssid[33];
     char ap_ip[16];
 
+    /* After boot: the sketch's server, which holds port 80 and so is where a
+     * phone's connectivity checks have to be answered (bb_portal_start). */
+    void *sketch_server;
+    /* Booted and returned from bb_wifi_up: a drop from here on is an outage,
+     * timed by `outage`, rather than the boot path's own wait. */
+    volatile bool running;
+    volatile bool provisioning;
+    esp_timer_handle_t outage;
+
     /* The portal's try. */
     volatile bb_try_t try_state;
     const char *try_reason;
@@ -111,6 +128,13 @@ static void unlock(void) { xSemaphoreGive(s.mu); }
 
 static int64_t now_ms(void) { return esp_timer_get_time() / 1000; }
 
+/* How long the network can be gone before the access point opens, at boot and
+ * after it. */
+static uint32_t ap_after_ms(void)
+{
+    return s.cfg->ap_after_ms ? s.cfg->ap_after_ms : 5 * 60 * 1000;
+}
+
 static void notify(bitbang_net_state_t st)
 {
     if (s.cfg == NULL || s.cfg->on_net == NULL) {
@@ -119,6 +143,7 @@ static void notify(bitbang_net_state_t st)
     bitbang_net_info_t info = {
         .ap_ssid = s.ap_up ? s.ap_ssid : NULL,
         .ap_ip   = s.ap_up ? s.ap_ip : NULL,
+        .ap_url  = s.ap_up ? bb_portal_home() : NULL,
     };
     s.cfg->on_net(st, &info, s.cfg->observer_user);
 }
@@ -229,11 +254,17 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
             esp_timer_start_once(s.retry, (uint64_t) AP_RETRY_MS * 1000);
         } else {
             ESP_LOGW(TAG, "wifi dropped (reason %u), retrying", d->reason);
+            /* Timed from the first drop, not the latest: each retry fails
+             * with a drop of its own, every 2.4 s. */
+            if (s.running && !s.provisioning && !esp_timer_is_active(s.outage)) {
+                esp_timer_start_once(s.outage, (uint64_t) ap_after_ms() * 1000);
+            }
             esp_wifi_connect();
         }
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         const ip_event_got_ip_t *e = data;
         ESP_LOGI(TAG, "got ip " IPSTR, IP2STR(&e->ip_info.ip));
+        esp_timer_stop(s.outage);
         xEventGroupSetBits(s.ev, B_GOT_IP);
     }
 }
@@ -561,6 +592,11 @@ bb_try_t bb_wifi_try_status(const char **reason, const char **ssid)
     return s.try_state;
 }
 
+void bb_wifi_ok_seen(void)
+{
+    xEventGroupSetBits(s.ev, B_SEEN);
+}
+
 int bb_wifi_scan(char out[][BB_WIFI_SSID_MAX + 1], int max)
 {
     static char cached[16][BB_WIFI_SSID_MAX + 1];
@@ -569,7 +605,21 @@ int bb_wifi_scan(char out[][BB_WIFI_SSID_MAX + 1], int max)
 
     if (!s.testing) {
         wifi_scan_config_t sc = { 0 };
-        if (esp_wifi_scan_start(&sc, true) == ESP_OK) {
+        esp_err_t err = esp_wifi_scan_start(&sc, true);
+        if (err == ESP_ERR_WIFI_STATE && s.ap_up) {
+            /* The station is mid-attempt at the stored network, and the driver
+             * won't scan until it ends. The page then got an empty list and
+             * came up asking for a typed name, whenever it loaded during one.
+             * With the access point up the station only retries every
+             * AP_RETRY_MS anyway; ending this attempt costs nothing, and the
+             * drop it causes schedules the next. */
+            esp_wifi_disconnect();
+            vTaskDelay(pdMS_TO_TICKS(200));
+            err = esp_wifi_scan_start(&sc, true);
+        }
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "scan: %s; sending the last list (%d)", esp_err_to_name(err), ncached);
+        } else {
             uint16_t n = sizeof(recs) / sizeof(recs[0]);
             if (esp_wifi_scan_get_ap_records(&n, recs) == ESP_OK) {
                 /* Strongest first, then the first of each name: a mesh
@@ -644,13 +694,17 @@ static void provision(void)
         snprintf(s.ap_ip, sizeof(s.ap_ip), "192.168.4.1");
     }
 
-    esp_err_t err = bb_portal_start(s.ap_ip);
+    /* Left over from an earlier time the access point was up, this boot. */
+    xEventGroupClearBits(s.ev, B_DONE | B_SEEN);
+    s.try_state = BB_TRY_IDLE;
+
+    esp_err_t err = bb_portal_start(s.ap_ip, s.sketch_server);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "portal did not start: %s -- the access point is up, but "
                       "nothing will answer a phone on it", esp_err_to_name(err));
     }
-    ESP_LOGW(TAG, "provisioning: join Wi-Fi \"%s\"%s and open http://%s",
-             s.ap_ssid, pw ? " (password set by the firmware)" : "", s.ap_ip);
+    ESP_LOGW(TAG, "provisioning: join Wi-Fi \"%s\"%s and open %s",
+             s.ap_ssid, pw ? " (password set by the firmware)" : "", bb_portal_home());
     notify(BITBANG_NET_PROVISIONING);
 
     for (;;) {
@@ -658,8 +712,11 @@ static void provision(void)
                                             pdFALSE, portMAX_DELAY);
         if (b & B_DONE) {
             /* The portal's network works and is stored. Leave the access point
-             * up long enough for the phone to show it. */
-            vTaskDelay(pdMS_TO_TICKS(DONE_LINGER_MS));
+             * up until the phone has been told. */
+            if (xEventGroupWaitBits(s.ev, B_SEEN, pdFALSE, pdTRUE,
+                                    pdMS_TO_TICKS(DONE_LINGER_MS)) & B_SEEN) {
+                vTaskDelay(pdMS_TO_TICKS(SEEN_GRACE_MS));
+            }
             break;
         }
         if ((b & B_GOT_IP) && !s.testing) {
@@ -685,6 +742,40 @@ static void provision(void)
     }
 }
 
+/* The network went away after boot and hasn't come back in ap_after_ms: the
+ * same access point and portal as boot, in a task of its own, because the
+ * sketch is running and nothing it does should wait on this. */
+static void outage_task(void *arg)
+{
+    (void) arg;
+    provision();
+    notify(BITBANG_NET_CONNECTED);
+    s.provisioning = false;
+    vTaskDelete(NULL);
+}
+
+static void outage_fired(void *arg)
+{
+    (void) arg;
+    /* An Apply owns the station and ends on a network of its own choosing;
+     * the next drop after it starts the clock again. */
+    if (s.testing || s.ap_up || (xEventGroupGetBits(s.ev) & B_GOT_IP)) {
+        return;
+    }
+    ESP_LOGW(TAG, "\"%s\" has been gone %u s (%s); opening an access point",
+             s.ssid, (unsigned) (ap_after_ms() / 1000), reason_text(s.last_reason));
+    s.provisioning = true;
+    if (xTaskCreate(outage_task, "bb_wifi_ap", 4096, NULL, 5, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "no memory for the access point task; still retrying \"%s\"", s.ssid);
+        s.provisioning = false;
+    }
+}
+
+void bb_wifi_set_sketch_server(void *server)
+{
+    s.sketch_server = server;
+}
+
 esp_err_t bb_wifi_up(const bitbang_config_t *cfg)
 {
     s.cfg = cfg;
@@ -695,6 +786,8 @@ esp_err_t bb_wifi_up(const bitbang_config_t *cfg)
     }
     const esp_timer_create_args_t ta = { .callback = retry_fired, .name = "bb_wifi_retry" };
     ESP_ERROR_CHECK(esp_timer_create(&ta, &s.retry));
+    const esp_timer_create_args_t to = { .callback = outage_fired, .name = "bb_wifi_outage" };
+    ESP_ERROR_CHECK(esp_timer_create(&to, &s.outage));
 
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
@@ -725,7 +818,7 @@ esp_err_t bb_wifi_up(const bitbang_config_t *cfg)
     ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
 
     if (aimed()) {
-        uint32_t wait = cfg->ap_after_ms ? cfg->ap_after_ms : 5 * 60 * 1000;
+        uint32_t wait = ap_after_ms();
         const int64_t until = now_ms() + wait;
         /* Both networks, a turn each, for the whole wait rather than one try
          * apiece. After a power cut the router is often still booting when the
@@ -754,6 +847,7 @@ esp_err_t bb_wifi_up(const bitbang_config_t *cfg)
                     adopt_build();
                 }
                 notify(BITBANG_NET_CONNECTED);
+                s.running = true;
                 return ESP_OK;
             }
             if (!both || now_ms() >= until) {
@@ -787,6 +881,7 @@ esp_err_t bb_wifi_up(const bitbang_config_t *cfg)
 
     provision();
     notify(BITBANG_NET_CONNECTED);
+    s.running = true;
     return ESP_OK;
 }
 

@@ -41,6 +41,9 @@ typedef enum {
 typedef struct {
     const char *ap_ssid;        /* PROVISIONING: the access point to join */
     const char *ap_ip;          /* PROVISIONING: where the portal is, "192.168.4.1" */
+    const char *ap_url;         /* PROVISIONING: the page, "http://192.168.4.1/" at
+                                   boot, on port 8080 after it (port 80 is the
+                                   sketch's then) */
 } bitbang_net_info_t;
 
 typedef void (*bitbang_net_cb_t)(bitbang_net_state_t state,
@@ -132,9 +135,9 @@ typedef struct {
      * product prints one on its label. */
     const char *ap_password;
 
-    /* How long boot tries the stored network before opening the access point
-     * beside it. 0 is five minutes -- long enough for a router that lost power
-     * with the device to come back first. */
+    /* How long the stored network gets, at boot or after it drops, before the
+     * access point opens beside it. 0 is five minutes -- long enough for a
+     * router that lost power with the device to come back first. */
     uint32_t ap_after_ms;
 
     /* Network state, as it moves: where a board shows a QR code for the access
@@ -179,9 +182,11 @@ typedef struct {
  * in the portal and confirmed to reach the server -- closes the access point
  * and lets this return. So this still returns only with an address.
  *
- * Here rather than after, because the sketch's own server starts once this
- * returns and listens on port 80 on every interface; the portal needs port 80
- * for a phone to find it, and has it only until then.
+ * The same access point opens after boot when the network has been gone
+ * ap_after_ms, without stopping the sketch. The sketch's server holds port 80
+ * by then, so the portal is on 8080 and the server passed to bitbang_start
+ * answers phones' connectivity checks with a redirect there, for as long as
+ * the access point is up.
  *
  * `cfg` NULL is BITBANG_CONFIG_DEFAULT().
  */

@@ -163,6 +163,11 @@ esp_err_t bitbang_start(void *local_server)
             }
         }
     }
+    /* An access point opened from here on finds port 80 held by this server,
+     * and answers phones' connectivity checks through it. */
+    if (s_cfg.netif == NULL) {
+        bb_wifi_set_sketch_server(local_server);
+    }
 
     /* Started unconditionally, because bitbang_httpd is what answers
      * /__bitbang/ -- settings, console, updates -- and not only what carries a

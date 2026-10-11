@@ -77,8 +77,18 @@
     say('Looking for networks...');
     fetch('/scan', { cache: 'no-store' }).then(function (r) { return r.json(); })
       .then(function (j) {
+        var found = j.networks || [];
         net.textContent = '';
-        (j.networks || []).forEach(function (n) {
+        /* Something other than the hidden-network entry has to come first:
+           with an empty list, that entry was the only option, so it was
+           selected and the page opened asking for a typed name. */
+        if (!found.length) {
+          var none = document.createElement('option');
+          none.value = '';
+          none.textContent = 'No networks found';
+          net.appendChild(none);
+        }
+        found.forEach(function (n) {
           var o = document.createElement('option');
           o.value = o.textContent = n;
           net.appendChild(o);
@@ -88,7 +98,8 @@
         o.textContent = 'Another network (hidden)...';
         net.appendChild(o);
         net.onchange();
-        say(j.networks && j.networks.length ? '' : 'No networks found. Rescan, or type a name.');
+        say(found.length ? '' : 'No networks found. Rescan, or choose ' +
+            '"Another network" to type a name.');
       })
       .catch(function () { say('Could not scan. Rescan in a moment.', 'bad'); });
   }
