@@ -112,4 +112,15 @@ config BITBANG_AUDIO_STREAM
         Needs a board whose microphone pins are declared in board_config.h.
         Only the ESP32-S3-EYE has them so far.
 
+config BITBANG_CAMERA_AP_TEST
+    bool "Test the access point: forget the stored network at every boot"
+    default n
+    help
+        Erases the bb_wifi namespace at boot and sets ap_after_ms to 30 s, so
+        the device tries only the build's network (BITBANG_WIFI_SSID) and
+        opens its access point half a minute later. Set the build's network
+        to one that is off -- a phone hotspot -- to see it open, and turn the
+        hotspot on to see it close by itself. Test builds only: a device built
+        with this never keeps a network across a reboot.
+
 endmenu
