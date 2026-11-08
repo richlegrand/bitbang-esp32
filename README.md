@@ -26,19 +26,23 @@ The example looks for it at `../../../kvs-webrtc-esp/esp_port`; set
 
 ### The fork
 
-`beta-reference-esp-port` needs three changes to serve a data channel to a
-browser; they live on the `bitbang` branch of the fork rather than as a patch
-file here, so they can be rebased and offered upstream as ordinary commits.
+`beta-reference-esp-port` needs changes to serve a data channel to a browser
+(three at first, about 60 commits now: DTLS, SCTP, teardown,
+instrumentation); they live on the `bitbang` branch of the fork rather than as
+a patch file here.
 
 To pull upstream in:
 
     cd kvs-webrtc-esp
     git fetch upstream
-    git rebase upstream/beta-reference-esp-port
-    git push --force-with-lease origin bitbang
+    git merge upstream/beta-reference-esp-port
+    git push origin bitbang
 
-Rebase rather than merge: the series is short and is meant to stay readable
-as a set of proposals. `upstream` has its push URL disabled on purpose.
+Merge rather than rebase: releases pin commits of this branch, so its
+history is never rewritten. To offer a change upstream, cherry-pick it onto
+a fresh branch from `upstream/beta-reference-esp-port` and open the pull
+request from that. Each BitBang release tags the fork (`bitbang-r1`, ...).
+`upstream` has its push URL disabled on purpose.
 
 ## Knowing what is on the chip
 
