@@ -8,16 +8,23 @@ device, brings up a data channel, and serves a page over it.
 
     components/bitbang_signaling/   the reusable component
     examples/bitbang_register/      registers, connects, serves hello world
+    third_party/kvs-webrtc-esp/     our KVS WebRTC fork, a submodule
+    bitbang.cmake                   include from a project to use all of it
 
 ## Building
 
-Needs ESP-IDF v5.5.x and our fork of the KVS WebRTC SDK:
+Needs ESP-IDF v5.5.x. Our fork of the KVS WebRTC SDK comes with this repo as
+a submodule, `third_party/kvs-webrtc-esp`:
 
-    git clone -b bitbang git@github.com:richlegrand/amazon-kinesis-video-streams-webrtc-sdk-c.git kvs-webrtc-esp
-    cd kvs-webrtc-esp && git submodule update --init --recursive
+    git clone --recursive https://github.com/richlegrand/bitbang-esp32.git
 
-The example looks for it at `../../../kvs-webrtc-esp/esp_port`; set
-`KVS_ESP_PORT` if it lives elsewhere.
+In a clone made without `--recursive`, run
+`git submodule update --init --recursive`.
+
+For your own project, include `bitbang.cmake` from its top-level
+`CMakeLists.txt`, before `project.cmake`; it adds our components and the
+fork's. Set `KVS_ESP_PORT` to another checkout's `esp_port` directory to
+build against that instead, for example while working on the fork.
 
     . ~/ringtail/esp-idf-v5.5.5/export.sh
     cd examples/bitbang_register
@@ -31,9 +38,20 @@ The example looks for it at `../../../kvs-webrtc-esp/esp_port`; set
 instrumentation); they live on the `bitbang` branch of the fork rather than as
 a patch file here.
 
-To pull upstream in:
+This repo pins one commit of that branch. After pushing new work to the
+fork, move the pin forward and commit it here:
 
-    cd kvs-webrtc-esp
+    cd third_party/kvs-webrtc-esp
+    git pull origin bitbang
+    git submodule update --init --recursive
+    cd ../..
+    git add third_party/kvs-webrtc-esp
+
+The submodule is shallow (`shallow = true` in `.gitmodules`): the fork's
+full history is about 900 MB, the pinned commit about 8 MB.
+
+To pull upstream in, in a full checkout of the fork:
+
     git fetch upstream
     git merge upstream/beta-reference-esp-port
     git push origin bitbang

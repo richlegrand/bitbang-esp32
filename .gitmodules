@@ -1,0 +1,5 @@
+[submodule "third_party/kvs-webrtc-esp"]
+	path = third_party/kvs-webrtc-esp
+	url = https://github.com/richlegrand/amazon-kinesis-video-streams-webrtc-sdk-c.git
+	branch = bitbang
+	shallow = true
