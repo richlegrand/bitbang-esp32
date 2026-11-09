@@ -7,7 +7,7 @@ device, brings up a data channel, and serves a page over it.
 ## Layout
 
     components/bitbang_signaling/   the reusable component
-    examples/bitbang_register/      registers, connects, serves hello world
+    examples/hello/                 one page, an LED switch, free memory
     third_party/kvs-webrtc-esp/     our KVS WebRTC fork, a submodule
     bitbang.cmake                   include from a project to use all of it
 
@@ -41,7 +41,7 @@ Set `KVS_ESP_PORT` to another checkout's `esp_port` directory to build
 against that instead, for example while working on the fork.
 
     . ~/ringtail/esp-idf-v5.5.5/export.sh
-    cd examples/bitbang_register
+    cd examples/hello
     cp sdkconfig.defaults.local.example sdkconfig.defaults.local   # then fill in wifi
     idf.py build flash monitor
 
@@ -82,7 +82,7 @@ The boot banner's "Compile time" is stale: IDF only regenerates the app
 descriptor when its own source changes, so it can name an older build than
 the one running. The example logs its ELF hash instead:
 
-    I (815) bitbang_register: BitBang signaling registration test, build 577736eb783e3452
+    I (815) hello: BitBang hello, build 577736eb783e3452
 
 `idf.py build` prints the same value, so a flash that did not take is one
 line to spot rather than an hour.

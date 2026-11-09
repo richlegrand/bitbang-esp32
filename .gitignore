@@ -1,6 +1,6 @@
 build/
 managed_components/
-# sdkconfig stays out: bitbang_register and bitbang_file_server take wifi
+# sdkconfig stays out: the examples take wifi
 # credentials through Kconfig, so their sdkconfig holds an ssid and password in
 # cleartext. Anything a build genuinely depends on belongs in
 # sdkconfig.defaults, which is tracked.
