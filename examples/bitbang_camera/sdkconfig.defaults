@@ -35,8 +35,6 @@ CONFIG_MBEDTLS_ASYMMETRIC_CONTENT_LEN=y
 # used to sit here asking for it; Kconfig dropped all four silently and they
 # never reached the generated sdkconfig. Removed rather than left as folklore.
 
-CONFIG_BITBANG_SERVER="test.bitba.ng"
-
 # Two app slots for OTA; see partitions.csv. No filesystem: the page is
 # embedded in the app image (main/web/index.html).
 CONFIG_PARTITION_TABLE_CUSTOM=y
