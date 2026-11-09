@@ -89,9 +89,10 @@ line to spot rather than an hour.
 
 ## Status
 
-Registration, verify, and the data channel work. Connections are currently
-intermittent: some come up in about a second, others burn the SDK's 12s
-connectivity-check timeout and fail. Under investigation.
+Registration, verify, and the data channel work. A device generates its
+RSA-2048 key on first boot and keeps it in NVS; the UID and public key are
+derived from it at load. On the ESP32-S3-EYE, `examples/hello` leaves about
+89 KB of internal RAM free at the low-water mark with a session open.
 
-Not yet done: on-device RSA keygen with NVS storage (the identity is a
-compiled-in throwaway key), and the fingerprint-vs-SDP check in verify.
+Not yet done: verify checks the access code and answers the nonce, but does
+not compare the fingerprint in the encrypted payload with the one in the SDP.

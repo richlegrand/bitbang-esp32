@@ -39,7 +39,7 @@
 #include "app_webrtc.h"
 #include "kvs_peer_connection.h"
 
-static const char *TAG = "bitbang_register";
+static const char *TAG = "bitbang_file_server";
 
 #define BB_SERVER   CONFIG_BITBANG_SERVER
 #define BB_UID      bitbang_identity_uid()

@@ -1,15 +1,14 @@
 /*
- * Minimal BitBang registration test.
+ * BitBang transport benchmark: the harness around bench.c.
  *
- * Brings up Wi-Fi, opens the signaling WebSocket, registers, and prints the
- * device URL. No peer connection and no media -- the point is to prove the
- * protocol layer talks to a real server before anything harder is built on
- * top of it.
+ * Brings up Wi-Fi, optionally runs a raw UDP sweep as a ceiling (udp_bench.c),
+ * then registers with BitBang and opens a data-channel-only WebRTC session.
+ * The browser starts a run; bench.c sweeps message sizes and reports what it
+ * offered. A heap line every 10 s covers internal RAM and PSRAM.
  *
- * The identity is baked in. A device is meant to generate its own RSA-2048
- * key and keep it in NVS, deriving UID = base64url(sha256(pubDER)[:16]);
- * that component does not exist yet, and this is a throwaway key so that
- * its absence does not block testing the protocol.
+ * It drives app_webrtc by hand rather than through bitbang_init, so the
+ * channel's delivery settings (unordered, lifetime) can be set before the
+ * offer.
  */
 
 #include <string.h>

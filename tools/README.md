@@ -3,7 +3,7 @@
 Not part of the board package or the component build -- these drive the
 edit/flash/measure loop on a desk.
 
-Both derive the workspace holding `bitbang-esp32`, `bitbang-arduino`,
+`bb` and `idfset` derive the workspace holding `bitbang-esp32`, `bitbang-arduino`,
 `esp-idf` and the rest from their own location, so a checkout anywhere works.
 Override with `BB_WORKSPACE` if the layout differs. Symlinking them into the
 workspace root is convenient and supported:
@@ -50,3 +50,21 @@ which is the point until a number is worth keeping. Promote the ones that are.
 `n` means "is not set", `-n` edits without building, and an option that is not
 already in `sdkconfig` is an error rather than a silent append that never takes
 effect.
+
+## `bitbang_bench` -- transport benchmark
+
+An ESP-IDF project, built like the examples:
+
+    cd tools/bitbang_bench
+    cp sdkconfig.defaults.local.example sdkconfig.defaults.local   # then fill in wifi
+    idf.py build flash monitor
+
+No camera and no HTTP: it opens a data channel and, when the browser calls
+`__bitbangConnection.startBench()`, sweeps message sizes and reports what it
+offered the transport. The browser reports what arrived. Delivery mode
+(unordered, message lifetime), time per size and a rate cap are in
+menuconfig.
+
+Set `CONFIG_BITBANG_BENCH_UDP_HOST` to run a raw UDP sweep first, as the
+ceiling the encrypted transport sits under; run `udp_sink.py` on that host to
+count what arrived.
