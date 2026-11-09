@@ -23,8 +23,22 @@ In a clone made without `--recursive`, run
 
 For your own project, include `bitbang.cmake` from its top-level
 `CMakeLists.txt`, before `project.cmake`; it adds our components and the
-fork's. Set `KVS_ESP_PORT` to another checkout's `esp_port` directory to
-build against that instead, for example while working on the fork.
+fork's. Then list `sdkconfig.bitbang`, the settings BitBang needs plus its
+measured tuning, ahead of your own defaults so yours win:
+
+    include(path/to/bitbang-esp32/bitbang.cmake)
+    set(SDKCONFIG_DEFAULTS "${BITBANG_SDKCONFIG_DEFAULTS}" "sdkconfig.defaults")
+    include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+
+The board is yours to set: target, flash size, PSRAM mode, console port and
+partition table. A build missing a setting BitBang cannot run without stops
+with an `#error` naming it. Updates over BitBang are off unless
+`CONFIG_BITBANG_OTA=y`, which needs a table with two app slots
+(`partitions/ota_8mb.csv` or `ota_4mb.csv`) and bootloader rollback. Its
+cost is the second slot's flash; the RAM it uses is negligible.
+
+Set `KVS_ESP_PORT` to another checkout's `esp_port` directory to build
+against that instead, for example while working on the fork.
 
     . ~/ringtail/esp-idf-v5.5.5/export.sh
     cd examples/bitbang_register

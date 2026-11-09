@@ -1,39 +1,23 @@
+# What BitBang itself needs, and its measured tuning, come first from
+# sdkconfig.bitbang at the repo root (see CMakeLists.txt). This file is the
+# board, and anything this example changes.
+
 # The board is an ESP32-S3-EYE. Pinned here rather than left to
 # `idf.py set-target`, whose only record is the generated sdkconfig --
 # delete that and the build silently falls back to plain esp32.
 CONFIG_IDF_TARGET="esp32s3"
 
 CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
-CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
 
-# The reassembly buffer and signaling payloads live in PSRAM so the WebRTC
-# session keeps the internal heap.
-CONFIG_SPIRAM=y
+# The S3-EYE's PSRAM is octal.
 CONFIG_SPIRAM_MODE_OCT=y
 CONFIG_SPIRAM_SPEED_80M=y
-CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0
-
-# wss:// against a public CA.
-CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
-CONFIG_ESP_TLS_INSECURE=n
 
 # S3-EYE console is on the USB-serial-JTAG port.
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
 
-# The KVS SDK's DTLS layer needs these; without DTLS_SRTP its Dtls_mbedtls.c
-# does not compile. Taken from the esp_camera example, which builds.
-CONFIG_ESP_TLS_USING_MBEDTLS=y
-CONFIG_MBEDTLS_SSL_PROTO_DTLS=y
-CONFIG_MBEDTLS_SSL_DTLS_SRTP=y
-CONFIG_MBEDTLS_SSL_ALPN=y
-CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
-CONFIG_MBEDTLS_ASYMMETRIC_CONTENT_LEN=y
-CONFIG_MBEDTLS_DYNAMIC_BUFFER=y
-CONFIG_MBEDTLS_DYNAMIC_FREE_CONFIG_DATA=y
-CONFIG_MBEDTLS_DYNAMIC_FREE_CA_CERT=y
-CONFIG_MBEDTLS_DYNAMIC_FREE_PEER_CERT=y
-
+# One app slot: this example does not update itself.
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 CONFIG_PARTITION_TABLE_FILENAME="partitions.csv"
@@ -41,33 +25,3 @@ CONFIG_PARTITION_TABLE_OFFSET=0x8000
 
 # Wi-Fi credentials live in sdkconfig.defaults.local, which is not tracked.
 # Copy sdkconfig.defaults.local.example and fill it in.
-
-# Two concurrent sessions is the SDK default, and a browser tab left open
-# holds one -- a second device then fills the table and a third connection
-# is refused with "Max streaming sessions reached".
-CONFIG_KVS_MAX_CONCURRENT_STREAMS=4
-
-# Raised to match. Each session opens two UDP sockets (host and srflx), and
-# the signaling WebSocket and DNS want their own; the SDK's own note is that
-# 3 streams needed 16. Staying under 61 keeps FD_SETSIZE out of it.
-CONFIG_LWIP_MAX_SOCKETS=24
-
-# -- Measured tuning; see ~/bitbang-docs/esp32-video-transport.md --
-
-# The chip we actually ship. 160 MHz with -Og was the inherited default and
-# describes a machine we do not run.
-CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
-CONFIG_COMPILER_OPTIMIZATION_PERF=y
-CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_DISABLE=y
-CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB=y
-
-# The ESP32-S3 has no hardware GCM, so mbedTLS drives the AES accelerator one
-# 16-byte block at a time. Coordinating each of those through an interrupt
-# costs more than the block is worth. Worth about 15%.
-CONFIG_MBEDTLS_HARDWARE_AES=y
-# CONFIG_MBEDTLS_AES_USE_INTERRUPT is not set
-
-# One task drains every socket and processes each packet inline, so a burst of
-# inbound SACKs can outrun it. At the default depth of 6 lwIP then drops
-# whatever arrives next. Worth 3-5%, and 33% at small message sizes.
-CONFIG_LWIP_UDP_RECVMBOX_SIZE=32

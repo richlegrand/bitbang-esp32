@@ -50,13 +50,14 @@ bool bitbang_ota_active(void);
 /* What is running and where an update would go, as a JSON object. The caller
  * frees it. NULL if there was no memory for it.
  *
- * "target" is absent when the partition table has one app slot, which a page
- * should read as "this build cannot update itself" rather than offering an
- * upload that cannot succeed. */
+ * "target" is absent when the partition table has one app slot or
+ * CONFIG_BITBANG_OTA is off, which a page should read as "this build cannot
+ * update itself" rather than offering an upload that cannot succeed. */
 char *bitbang_ota_status_json(void);
 
 /* Open the inactive slot. Nothing is erased yet -- see bitbang_ota_feed.
- * ESP_ERR_NOT_SUPPORTED when the table has no second app slot. */
+ * ESP_ERR_NOT_SUPPORTED when the table has no second app slot or
+ * CONFIG_BITBANG_OTA is off. */
 esp_err_t bitbang_ota_begin(char *err, size_t errlen);
 
 /* The next piece of the image, in order.

@@ -1,0 +1,90 @@
+# What BitBang needs from ESP-IDF, plus the tuning it was measured with.
+#
+# List it first in a project's SDKCONFIG_DEFAULTS, so the project's own files
+# can override anything here; bitbang.cmake names it BITBANG_SDKCONFIG_DEFAULTS:
+#
+#     include(path/to/bitbang-esp32/bitbang.cmake)
+#     set(SDKCONFIG_DEFAULTS "${BITBANG_SDKCONFIG_DEFAULTS}" "sdkconfig.defaults")
+#
+# Chip-specific settings are in sdkconfig.bitbang.<target>, which IDF reads on
+# its own for that target. Board settings -- target, flash size, PSRAM mode
+# and speed, console port, partition table -- belong to the project, not here.
+#
+# The settings BitBang cannot run without are also checked at compile time
+# (bitbang_signaling/src/config_check.c), since several of them fail quietly.
+
+
+# -- Required --
+
+# The reassembly buffer, signaling payloads and mbedTLS buffers live in PSRAM
+# so the WebRTC session keeps the internal heap. The board sets the mode.
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0
+
+# wss:// against a public CA.
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
+CONFIG_ESP_TLS_INSECURE=n
+
+# The KVS SDK's DTLS layer needs these; without DTLS_SRTP its Dtls_mbedtls.c
+# does not compile.
+CONFIG_ESP_TLS_USING_MBEDTLS=y
+CONFIG_MBEDTLS_SSL_PROTO_DTLS=y
+CONFIG_MBEDTLS_SSL_DTLS_SRTP=y
+CONFIG_MBEDTLS_SSL_ALPN=y
+CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
+CONFIG_MBEDTLS_ASYMMETRIC_CONTENT_LEN=y
+
+# No dynamic mbedTLS buffers, and there cannot be: MBEDTLS_DYNAMIC_BUFFER is
+# `depends on !MBEDTLS_SSL_PROTO_DTLS`, and WebRTC needs DTLS. Kconfig drops
+# MBEDTLS_DYNAMIC_* silently, so setting them does nothing.
+
+# bitbang_init runs from app_main.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+
+# The cap is one more than the number of clients served: a reconnection needs
+# a slot before the session it replaces is reclaimed. Four is three clients.
+# A one-viewer app can lower it; each session costs pthreads with 32-48 KB
+# stacks.
+CONFIG_KVS_MAX_CONCURRENT_STREAMS=4
+
+# Each session opens two UDP sockets (host and srflx), and the signaling
+# WebSocket and DNS want their own. Staying under 61 keeps FD_SETSIZE out of
+# it.
+CONFIG_LWIP_MAX_SOCKETS=24
+
+
+# -- Measured tuning; see bitbang-docs/esp32-video-transport.md --
+
+# 240 MHz rather than the default 160. Sending is CPU-bound inside SCTP and
+# DTLS.
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+
+# -O2 rather than -Og, and no assertions. The default build is
+# optimize-for-debugging with assertion level 2, which puts checks through
+# mbedTLS, usrsctp and lwIP -- precisely the hot path.
+CONFIG_COMPILER_OPTIMIZATION_PERF=y
+CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_DISABLE=y
+
+# A 1 ms tick rather than 10. Worth about 2%. Every timed wait in the path
+# resolves ten times finer: usrsctp's retransmit and SACK timers, a sender
+# blocking on the transport. It is also what arduino-esp32 ships.
+CONFIG_FREERTOS_HZ=1000
+
+# Without hardware GCM, mbedTLS drives the AES accelerator one 16-byte block
+# at a time, and coordinating each block through an interrupt costs more than
+# the block is worth. Worth about 15%.
+CONFIG_MBEDTLS_HARDWARE_AES=y
+# CONFIG_MBEDTLS_AES_USE_INTERRUPT is not set
+
+# One task drains every socket and processes each packet inline, so a burst of
+# inbound SACKs can outrun it. At the default depth of 6 lwIP then drops
+# whatever arrives next. Worth 3-5%, and 33% at small message sizes. What it
+# drops is sometimes one of the peer's connectivity checks; Chrome retries on
+# its own schedule, so a lost check shows up as a multi-second gap and
+# eventually as iceConnectionState -> disconnected. The queue holds pointers,
+# so the cost is small.
+CONFIG_LWIP_UDP_RECVMBOX_SIZE=32
+
+# Wi-Fi and lwIP buffers may come from PSRAM, which leaves internal RAM for
+# stacks. Throughput is the same either way.
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y

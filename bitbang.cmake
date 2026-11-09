@@ -28,3 +28,11 @@ message(STATUS "BitBang: KVS ESP port at ${KVS_ESP_PORT}")
 list(APPEND EXTRA_COMPONENT_DIRS
     "${BITBANG_ROOT}/components"
     "${KVS_ESP_PORT}/components")
+
+# The settings BitBang needs, plus its measured tuning. List it first in
+# SDKCONFIG_DEFAULTS so the project's own files override it:
+#
+#     set(SDKCONFIG_DEFAULTS "${BITBANG_SDKCONFIG_DEFAULTS}" "sdkconfig.defaults")
+#
+# IDF also reads sdkconfig.bitbang.<target> next to it, when one exists.
+set(BITBANG_SDKCONFIG_DEFAULTS "${BITBANG_ROOT}/sdkconfig.bitbang")

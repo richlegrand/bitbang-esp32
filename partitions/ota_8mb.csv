@@ -1,0 +1,26 @@
+# Two app slots on 8 MB flash, so the device can be updated over BitBang
+# (CONFIG_BITBANG_OTA). Point a project at it with
+#     CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="path/to/partitions/ota_8mb.csv"
+# relative to the project directory.
+#
+# nvs keeps the offset and size it has in every BitBang example's single-slot
+# table. The device identity lives there and the UID is what its URL
+# addresses, so moving nvs would hand every device a new identity on the very
+# update that introduced updates. It takes everything before otadata, 84 KB.
+#
+# No phy_init. Nothing reads it unless CONFIG_ESP_PHY_INIT_DATA_IN_PARTITION is
+# set, and by default the radio's init data is compiled into the app.
+#
+# 3 MB a slot against images of 1.4-1.7 MB today. Generous on purpose: a slot
+# too small for the next image is a device that can no longer be updated
+# remotely, which is the one failure this table exists to prevent. The 1.9 MB
+# left over stays unallocated for an app that wants a filesystem.
+#
+# otadata records which slot to boot and whether it is still on probation.
+# Without it the bootloader has nothing to roll back to.
+#
+# Name,     Type, SubType, Offset,   Size,     Flags
+nvs,        data, nvs,     0x9000,   0x15000,
+otadata,    data, ota,     0x1e000,  0x2000,
+ota_0,      app,  ota_0,   0x20000,  0x300000,
+ota_1,      app,  ota_1,   0x320000, 0x300000,

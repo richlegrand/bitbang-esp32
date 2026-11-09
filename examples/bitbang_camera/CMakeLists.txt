@@ -14,8 +14,9 @@ if(NOT EXISTS "${ESP32_CAMERA}/driver")
 endif()
 list(APPEND EXTRA_COMPONENT_DIRS "${ESP32_CAMERA}")
 
-# Wi-Fi credentials are not tracked; keep them in sdkconfig.defaults.local.
-set(SDKCONFIG_DEFAULTS "sdkconfig.defaults")
+# BitBang's settings first, so this example's own override them. Wi-Fi
+# credentials are not tracked; keep them in sdkconfig.defaults.local.
+set(SDKCONFIG_DEFAULTS "${BITBANG_SDKCONFIG_DEFAULTS}" "sdkconfig.defaults")
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sdkconfig.defaults.local")
     list(APPEND SDKCONFIG_DEFAULTS "sdkconfig.defaults.local")
 endif()

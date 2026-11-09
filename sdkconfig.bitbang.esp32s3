@@ -1,0 +1,11 @@
+# sdkconfig.bitbang, ESP32-S3 only. IDF reads this on its own when the target
+# is esp32s3, after sdkconfig.bitbang.
+
+# 32 KB of instruction cache instead of 16. The working set is protocol code
+# and it does not fit in 16.
+CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB=y
+
+# 64 KB of data cache instead of 32. Worth about 5% -- 281 KB/s to 295 on the
+# camera. The frame buffers and the mbedTLS buffers are in PSRAM, so the hot
+# data is behind this cache. It costs 32 KB of internal RAM.
+CONFIG_ESP32S3_DATA_CACHE_64KB=y

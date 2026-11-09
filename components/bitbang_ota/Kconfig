@@ -1,0 +1,22 @@
+menu "BitBang updates"
+
+config BITBANG_OTA
+    bool "Firmware updates over BitBang"
+    default n
+    help
+        Lets an admin link upload new firmware to the device, at
+        /__bitbang/ota. Off, the device reports that it cannot update
+        itself and refuses an upload.
+
+        The cost of turning it on is flash, not RAM: the second app slot
+        (3 MB of an 8 MB part) and a cap on image size. The code is a
+        few KB, and its RAM is under 100 bytes.
+
+        On, it needs a partition table with otadata and two app slots
+        (see partitions/ in bitbang-esp32), and rollback in the
+        bootloader (CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE), so an image
+        that boots but never reaches the network is undone. The build
+        fails without rollback, since nothing else would say it is
+        missing.
+
+endmenu

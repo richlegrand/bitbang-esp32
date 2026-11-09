@@ -11,8 +11,27 @@
 #include "esp_image_format.h"
 #include "esp_log.h"
 #include "esp_ota_ops.h"
+#include "sdkconfig.h"
+
+/* Without rollback the bootloader never boots an update on probation, so an
+ * image that cannot reach the network is never undone -- and nothing looks
+ * wrong: the code that would undo it is all present and reads correctly. */
+#if CONFIG_BITBANG_OTA && !CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE
+#error "CONFIG_BITBANG_OTA needs CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y, or a bad update is never rolled back."
+#endif
 
 static const char *TAG = "bitbang_ota";
+
+/* Where an update would go: the inactive slot, or nowhere when updates are off
+ * in this build. Off looks to the page exactly like a one-slot table. */
+static const esp_partition_t *next_slot(void)
+{
+#if CONFIG_BITBANG_OTA
+    return esp_ota_get_next_update_partition(NULL);
+#else
+    return NULL;
+#endif
+}
 
 /* volatile because producers poll it from their own tasks. A torn read is
  * not possible on a bool here, and the worst a stale one costs is one frame
@@ -46,7 +65,7 @@ static const char *state_name(esp_ota_img_states_t st)
 char *bitbang_ota_status_json(void)
 {
     const esp_partition_t *running = esp_ota_get_running_partition();
-    const esp_partition_t *target = esp_ota_get_next_update_partition(NULL);
+    const esp_partition_t *target = next_slot();
     const esp_app_desc_t *app = esp_app_get_description();
 
     cJSON *o = cJSON_CreateObject();
@@ -62,7 +81,8 @@ char *bitbang_ota_status_json(void)
         }
     }
 
-    /* Absent when the table has one app slot. See the header. */
+    /* Absent when the table has one app slot, or updates are off. See the
+     * header. */
     if (target != NULL) {
         cJSON_AddStringToObject(o, "target", target->label);
         cJSON_AddNumberToObject(o, "target_size", (double) target->size);
@@ -101,7 +121,13 @@ esp_err_t bitbang_ota_begin(char *err, size_t errlen)
 {
     bitbang_ota_cancel();               /* anything left from a failed run */
 
-    s_target = esp_ota_get_next_update_partition(NULL);
+#if !CONFIG_BITBANG_OTA
+    s_target = NULL;
+    say(err, errlen, "updates are off in this build (CONFIG_BITBANG_OTA)");
+    return ESP_ERR_NOT_SUPPORTED;
+#endif
+
+    s_target = next_slot();
     if (s_target == NULL) {
         /* A single-slot partition table. Worth saying plainly: the fix is a
          * table with two app slots, not a retry. */
