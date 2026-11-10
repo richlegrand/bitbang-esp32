@@ -81,6 +81,48 @@ int bitbang_json_to_webrtc_message(const char *json, size_t json_len,
         return 1;
     }
 
+    /* A candidate is the browser's RTCIceCandidateInit, carried as an object
+     * under "candidate" -- the shape the outbound side below sends, and what
+     * the browser and the Go connectors send. The SDK expects that object on
+     * its own, so hand it just that. Given the whole envelope, the SDK's
+     * parser (before the fork fixed it) read the nested object as the
+     * candidate and left JSON on the end of every one.
+     *
+     * A connector that sends the candidate string itself, flat in the
+     * envelope, already matches what the SDK parses, so that goes through
+     * whole, as everything did before. */
+    if (out->message_type == WEBRTC_MESSAGE_TYPE_ICE_CANDIDATE) {
+        const cJSON *inner = cJSON_GetObjectItem(root, "candidate");
+        const cJSON *str = cJSON_IsObject(inner)
+                         ? cJSON_GetObjectItem(inner, "candidate") : inner;
+        /* Firefox ends gathering with an empty candidate. Nothing to add,
+         * and the SDK would report it as an error. */
+        if (!cJSON_IsString(str) || cJSON_GetStringValue(str)[0] == '\0') {
+            ESP_LOGD(TAG, "candidate with no candidate string; ignored");
+            cJSON_Delete(root);
+            return 1;
+        }
+    }
+    if (out->message_type == WEBRTC_MESSAGE_TYPE_ICE_CANDIDATE &&
+        cJSON_IsObject(cJSON_GetObjectItem(root, "candidate"))) {
+        char *init = cJSON_PrintUnformatted(cJSON_GetObjectItem(root, "candidate"));
+        if (init == NULL) {
+            ESP_LOGE(TAG, "candidate: out of memory");
+            cJSON_Delete(root);
+            return -1;
+        }
+        out->payload = dup_psram(init, strlen(init));
+        out->payload_len = (uint32_t) strlen(init);
+        cJSON_free(init);
+        if (out->payload == NULL) {
+            ESP_LOGE(TAG, "payload alloc failed");
+            cJSON_Delete(root);
+            return -1;
+        }
+        cJSON_Delete(root);
+        return 0;
+    }
+
     out->payload = dup_psram(json, json_len);
     if (out->payload == NULL) {
         ESP_LOGE(TAG, "payload alloc failed (%u bytes)", (unsigned) json_len);
