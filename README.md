@@ -94,5 +94,9 @@ RSA-2048 key on first boot and keeps it in NVS; the UID and public key are
 derived from it at load. On the ESP32-S3-EYE, `examples/hello` leaves about
 89 KB of internal RAM free at the low-water mark with a session open.
 
-Not yet done: verify checks the access code and answers the nonce, but does
-not compare the fingerprint in the encrypted payload with the one in the SDP.
+Each offer carries a fresh challenge, and verify accepts a payload only if it
+names that challenge and the answer SDP's DTLS fingerprint
+(`components/bitbang_signaling/src/verify_binding.c`, tested on the host in
+`components/bitbang_signaling/host_test`). The older payload, from connectors
+that predate the challenge, is still accepted and logged as replayable; a
+later release refuses it.

@@ -13,6 +13,7 @@
 #include "esp_heap_caps.h"
 #include "app_webrtc_if.h"
 #include "bitbang_conversion.h"
+#include "bitbang_verify.h"
 
 static const char *TAG = "bitbang_conversion";
 
@@ -168,6 +169,18 @@ char *bitbang_webrtc_message_to_json(const webrtc_message_t *msg)
         /* The browser expects the field even when empty; a device with no
          * media still has to say so. */
         cJSON_AddItemToObject(root, "streams", cJSON_CreateObject());
+
+        /* A fresh challenge per offer, which the answer's encrypted payload
+         * has to name: a payload captured on its way out of the device page
+         * is then good for this connection only. Without a peer to hold it
+         * for there is nothing to answer it, so the offer goes without, and
+         * only an old-form payload can answer it. */
+        char challenge[BITBANG_CHALLENGE_B64_LEN];
+        if (bitbang_verify_issue_challenge(msg->peer_client_id, challenge) == 0) {
+            cJSON_AddStringToObject(root, "challenge", challenge);
+        } else {
+            ESP_LOGE(TAG, "offer has no peer; sent without a challenge");
+        }
     }
 
     char *out = cJSON_PrintUnformatted(root);

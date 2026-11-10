@@ -3,8 +3,16 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Decrypt and check the answer's encrypted_request. 0 on success; the nonce
- * is held until the data channel opens. */
+/* A fresh challenge for an offer to `peer`, as standard base64 with padding
+ * (24 characters and a NUL). It replaces any challenge held for that peer, so
+ * only the latest offer's can be answered. 0, or -1 with no peer. */
+#define BITBANG_CHALLENGE_B64_LEN 25
+int  bitbang_verify_issue_challenge(const char *peer, char out[BITBANG_CHALLENGE_B64_LEN]);
+
+/* Decrypt and check the answer's encrypted_request: the code, then that the
+ * payload belongs to this connection (its challenge and its DTLS
+ * fingerprint). 0 on success; the nonce is held until the data channel
+ * opens. */
 int  bitbang_verify_handle_answer(const char *answer_json, size_t len);
 
 /* Send sha256(nonce) as a stream-0 SYN frame. Call when the data channel

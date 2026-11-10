@@ -1,6 +1,7 @@
 idf_component_register(
     SRCS "src/bitbang_identity.c"
          "src/bitbang_verify.c"
+         "src/verify_binding.c"
          "src/bitbang_protocol.c"
          "src/bitbang_conversion.c"
          "src/bitbang_signaling_interface.c"

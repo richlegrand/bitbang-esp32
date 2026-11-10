@@ -2,11 +2,14 @@
  * Bidirectional verify: proving to the browser that this device holds the
  * private key its UID was derived from.
  *
- * The browser puts {fingerprint, nonce, code} in the answer, RSA-OAEP
- * encrypted to our public key. We decrypt it, check the access code, and
- * the moment the data channel opens we send sha256(nonce) back as a
- * stream-0 SYN frame. Until that frame arrives the browser shows nothing --
- * which is what makes a relay that swapped the fingerprints visible.
+ * Each offer carries a fresh challenge. The browser puts {fp, nonce, code,
+ * challenge} in the answer, RSA-OAEP encrypted to our public key. We decrypt
+ * it, check the access code, then that the payload is this connection's: its
+ * challenge is the one our offer carried, and fp is the answer SDP's DTLS
+ * fingerprint (verify_binding.c). The moment the data channel opens we send
+ * sha256(nonce) back as a stream-0 SYN frame. Until that frame arrives the
+ * browser shows nothing -- which is what makes a relay that swapped the
+ * fingerprints visible.
  *
  * SWSP frame: 4-byte stream id, 2-byte flags, 2-byte length, all little
  * endian, then the payload.
@@ -21,12 +24,14 @@
 #include "esp_timer.h"
 #include "esp_log.h"
 #include "esp_heap_caps.h"
+#include "esp_random.h"
 #include "mbedtls/base64.h"
 #include "mbedtls/sha256.h"
 #include "cJSON.h"
 #include "app_webrtc.h"
 #include "bitbang_identity.h"
 #include "bitbang_verify.h"
+#include "verify_binding.h"
 
 static const char *TAG = "bitbang_verify";
 
@@ -123,6 +128,85 @@ static bool pending_take(const char *peer, uint8_t *nonce, size_t *n)
     return found;
 }
 
+/*
+ * The challenge each offer carried, per peer, until that peer's answer spends
+ * it. Kept apart from s_pending, which holds only accepted answers: a
+ * challenge is held from the offer, before anything has been accepted. The
+ * same lock, the same keys, and the same reasoning about how many: four
+ * against a cap of two sessions, oldest out if all are in use.
+ */
+typedef struct {
+    bool    used;
+    int64_t at;
+    char    peer[APP_WEBRTC_MAX_SIGNALING_CLIENT_ID_LEN + 1];
+    uint8_t bytes[VERIFY_CHALLENGE_LEN];
+} held_challenge_t;
+
+static held_challenge_t s_challenge[VERIFY_SLOTS];
+
+int bitbang_verify_issue_challenge(const char *peer, char out[BITBANG_CHALLENGE_B64_LEN])
+{
+    if (peer == NULL || peer[0] == '\0') {
+        return -1;
+    }
+    uint8_t c[VERIFY_CHALLENGE_LEN];
+    esp_fill_random(c, sizeof(c));
+
+    size_t olen = 0;
+    if (mbedtls_base64_encode((unsigned char *) out, BITBANG_CHALLENGE_B64_LEN, &olen,
+                              c, sizeof(c)) != 0) {
+        return -1;
+    }
+    out[olen] = '\0';
+
+    portENTER_CRITICAL(&s_pending_lock);
+    held_challenge_t *slot = NULL;
+    for (int i = 0; i < VERIFY_SLOTS && slot == NULL; i++) {
+        if (s_challenge[i].used && strcmp(s_challenge[i].peer, peer) == 0) {
+            slot = &s_challenge[i];
+        }
+    }
+    for (int i = 0; i < VERIFY_SLOTS && slot == NULL; i++) {
+        if (!s_challenge[i].used) {
+            slot = &s_challenge[i];
+        }
+    }
+    if (slot == NULL) {
+        slot = &s_challenge[0];
+        for (int i = 1; i < VERIFY_SLOTS; i++) {
+            if (s_challenge[i].at < slot->at) {
+                slot = &s_challenge[i];
+            }
+        }
+    }
+    slot->used = true;
+    slot->at = esp_timer_get_time();
+    strlcpy(slot->peer, peer, sizeof(slot->peer));
+    memcpy(slot->bytes, c, sizeof(c));
+    portEXIT_CRITICAL(&s_pending_lock);
+    return 0;
+}
+
+/* Take the challenge held for `peer` out of its slot, if there is one. Called
+ * as soon as that peer's answer arrives, whatever then happens to the answer,
+ * so no second answer can name the same challenge. */
+static bool challenge_take(const char *peer, uint8_t out[VERIFY_CHALLENGE_LEN])
+{
+    bool found = false;
+    portENTER_CRITICAL(&s_pending_lock);
+    for (int i = 0; i < VERIFY_SLOTS; i++) {
+        if (s_challenge[i].used && strcmp(s_challenge[i].peer, peer) == 0) {
+            memcpy(out, s_challenge[i].bytes, VERIFY_CHALLENGE_LEN);
+            memset(s_challenge[i].bytes, 0, VERIFY_CHALLENGE_LEN);
+            s_challenge[i].used = false;
+            found = true;
+            break;
+        }
+    }
+    portEXIT_CRITICAL(&s_pending_lock);
+    return found;
+}
+
 int bitbang_verify_handle_answer(const char *answer_json, size_t len)
 {
     int rc = -1;
@@ -148,6 +232,13 @@ int bitbang_verify_handle_answer(const char *answer_json, size_t len)
         ESP_LOGE(TAG, "answer carries no client_id");
         goto done;
     }
+
+    /* Spent by this answer whatever becomes of it, before anything can fail:
+     * no second answer gets to name it. */
+    uint8_t issued[VERIFY_CHALLENGE_LEN];
+    bool have_issued = challenge_take(cJSON_GetStringValue(cid), issued);
+
+    const cJSON *sdp = cJSON_GetObjectItem(root, "sdp");
 
     const char *b64 = cJSON_GetStringValue(enc);
     size_t b64_len = strlen(b64);
@@ -187,14 +278,32 @@ int bitbang_verify_handle_answer(const char *answer_json, size_t len)
     const cJSON *nonce = cJSON_GetObjectItem(req, "nonce");
 
     /* The code is checked before anything else, and a mismatch says nothing
-     * about the fingerprint -- a wrong code must not reveal how far it got. */
-    const char *want = bitbang_identity_access_code();
+     * about the fingerprint -- a wrong code must not reveal how far it got.
+     * In constant time, so neither does how long the compare took. */
     if (!cJSON_IsString(code) ||
-        strlen(cJSON_GetStringValue(code)) != strlen(want) ||
-        strcmp(cJSON_GetStringValue(code), want) != 0) {
+        !verify_code_equal(cJSON_GetStringValue(code), bitbang_identity_access_code())) {
         ESP_LOGE(TAG, "bad access code");
         cJSON_Delete(req);
         goto done;
+    }
+
+    /* Then that the payload is this connection's: its form, its challenge,
+     * and its fingerprint against the answer SDP's. */
+    const char *why = NULL;
+    binding_result_t bind = verify_check_binding(
+        req, cJSON_IsString(sdp) ? cJSON_GetStringValue(sdp) : NULL,
+        have_issued ? issued : NULL, &why);
+    if (bind == BINDING_REJECT) {
+        ESP_LOGE(TAG, "verify payload rejected for %s: %s",
+                 cJSON_GetStringValue(cid), why);
+        cJSON_Delete(req);
+        goto done;
+    }
+    if (bind == BINDING_REPLAYABLE) {
+        /* Accepted for now, so connectors that predate the challenge still
+         * connect; a later release refuses it. */
+        ESP_LOGW(TAG, "%s answered without the challenge (an older connector); "
+                      "its payload is replayable", cJSON_GetStringValue(cid));
     }
 
     if (!cJSON_IsString(nonce)) {
@@ -219,8 +328,9 @@ int bitbang_verify_handle_answer(const char *answer_json, size_t len)
     /* Only now, with the answer accepted in full, does anything get held. */
     pending_put(cJSON_GetStringValue(cid), nbuf, n);
 
-    ESP_LOGI(TAG, "verify payload accepted (%u-byte nonce) for %s, code ok",
-             (unsigned) n, cJSON_GetStringValue(cid));
+    ESP_LOGI(TAG, "verify payload accepted (%u-byte nonce) for %s, code ok, %s",
+             (unsigned) n, cJSON_GetStringValue(cid),
+             bind == BINDING_OK ? "challenge and fingerprint ok" : "fingerprint ok");
     rc = 0;
 
 done:
@@ -294,6 +404,7 @@ void bitbang_verify_reset(void)
 {
     portENTER_CRITICAL(&s_pending_lock);
     memset(s_pending, 0, sizeof(s_pending));
+    memset(s_challenge, 0, sizeof(s_challenge));
     portEXIT_CRITICAL(&s_pending_lock);
 }
 
