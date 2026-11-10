@@ -3,16 +3,16 @@ cmake_minimum_required(VERSION 3.16)
 # Our components and the KVS WebRTC ESP port; see bitbang.cmake.
 include("${CMAKE_CURRENT_SOURCE_DIR}/../../bitbang.cmake")
 
-# The camera driver. Override its path with ESP32_CAMERA.
+# The camera driver comes from the component registry, pinned in
+# main/idf_component.yml. To build against a checkout instead, for example
+# while working on the driver, set ESP32_CAMERA to it: a local component of the
+# same name takes the registry's place.
 if(DEFINED ENV{ESP32_CAMERA})
-    set(ESP32_CAMERA "$ENV{ESP32_CAMERA}")
-else()
-    set(ESP32_CAMERA "${CMAKE_CURRENT_SOURCE_DIR}/../../../esp32-camera")
+    if(NOT EXISTS "$ENV{ESP32_CAMERA}/driver")
+        message(FATAL_ERROR "ESP32_CAMERA has no driver/: $ENV{ESP32_CAMERA}")
+    endif()
+    list(APPEND EXTRA_COMPONENT_DIRS "$ENV{ESP32_CAMERA}")
 endif()
-if(NOT EXISTS "${ESP32_CAMERA}/driver")
-    message(FATAL_ERROR "missing dependency: ${ESP32_CAMERA}/driver")
-endif()
-list(APPEND EXTRA_COMPONENT_DIRS "${ESP32_CAMERA}")
 
 # BitBang's settings first, so this example's own override them. Wi-Fi
 # credentials are not tracked; keep them in sdkconfig.defaults.local.
