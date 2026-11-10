@@ -1,0 +1,99 @@
+<!doctype html><meta charset=utf-8><title>Settings tour</title>
+<meta name=viewport content='width=device-width,initial-scale=1'>
+<!--
+  The tour's page, embedded in the firmware (EMBED_TXTFILES in
+  main/CMakeLists.txt) and served by landing_server.c.
+
+  The settings panel is the left column: data-bitbang-page=settings asks
+  bitbang.js, at the end, to mount it there, and data-bitbang-collapsible adds
+  its fold toggle. The right side shows a few of the settings, read from
+  /state, so a change in the panel has something visible to change.
+-->
+<style>
+*{box-sizing:border-box}
+html{height:100%}
+body{margin:0;min-height:100%;font:16px/1.5 system-ui,sans-serif;
+  color-scheme:light dark;background:Canvas;color:CanvasText}
+
+/* Settings left, the values right; stacked on a narrow screen, values first. */
+#top{display:grid;grid-template-columns:auto 1fr;align-items:start;
+  min-height:100vh}
+#side{width:320px;padding:1rem;border-right:1px solid #8884}
+#side[data-bb-collapsed]{width:auto}
+@media(min-width:640px){#side{height:0;min-height:100%;overflow-y:auto;
+  overscroll-behavior:contain}}
+@media(max-width:639px){
+  #top{grid-template-columns:1fr}
+  #side{width:auto;border-right:none;border-top:1px solid #8884}
+  #main{order:-1}
+}
+
+#main{padding:2rem;max-width:34rem}
+#main.off{opacity:.45}
+h1{font-size:1.4rem;margin:0 0 1rem;overflow-wrap:anywhere}
+dl{display:grid;grid-template-columns:max-content 1fr;gap:.2rem 1rem;margin:0}
+dt{color:GrayText}
+dd{margin:0}
+p{color:GrayText;font-size:.9rem}
+</style>
+
+<div id=top>
+<div id=side data-bitbang-page=settings data-bitbang-collapsible></div>
+<div id=main>
+  <h1 id=label>&nbsp;</h1>
+  <dl>
+    <dt>Enabled<dd id=enabled>
+    <dt>Mode<dd id=mode>
+    <dt>Preset<dd id=preset>
+    <dt>Quality<dd id=quality>
+    <dt>Interval<dd id=interval>
+  </dl>
+  <p>The heading is Label, aligned by Alignment, and the page dims when
+  Enabled is off. Change them in the settings and watch this side follow.
+  Each setting's note says how it was declared.
+  <p id=lan hidden>Opened directly on the LAN, so there is no settings panel.
+  Open the device through BitBang to see it.
+</div>
+</div>
+
+<script>
+/* Show the device's current values. textContent throughout: the label is
+   whatever someone typed. */
+const $ = id => document.getElementById(id);
+async function load() {
+  try {
+    const s = await (await fetch('/state', {cache: 'no-store'})).json();
+    $('label').textContent = s.label;
+    $('label').style.textAlign = s.alignment;
+    $('main').classList.toggle('off', !s.enabled);
+    $('enabled').textContent = s.enabled ? 'on' : 'off';
+    $('mode').textContent = s.mode;
+    $('preset').textContent = s.preset;
+    $('quality').textContent = s.quality;
+    $('interval').textContent = s.interval + ' ms';
+  } catch (e) {
+    /* The next change or focus tries again. */
+  }
+}
+
+/* Re-read after the panel changes something, rather than polling: each
+   request logs a few lines on the serial console, and a poll would bury the
+   ones the tour asks you to watch for. The panel lives in a shadow root, but
+   input, click and focusout events cross it, so listening here sees them.
+   The wait lets the panel's own write reach the device first. */
+let timer;
+const soon = e => {
+  if (!e.composedPath().includes($('side'))) return;
+  clearTimeout(timer);
+  timer = setTimeout(load, 500);
+};
+for (const t of ['input', 'click', 'focusout']) addEventListener(t, soon);
+/* A change made in another window. */
+addEventListener('focus', load);
+
+if (window.self === window.top) $('lan').hidden = false;
+load();
+</script>
+
+<!-- Loads what renders the data-bitbang elements above. -->
+<script src=/__bitbang__/bitbang.js></script>

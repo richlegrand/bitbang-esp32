@@ -4,7 +4,7 @@
 #include "esp_err.h"
 #include "esp_http_server.h"
 
-/* Start the one-page server and hand back its handle.
+/* Start the page server and hand back its handle.
  *
  * The handle is the argument bitbang_start wants: passing it selects DIRECT
  * mode, where browser requests are injected into this server with no socket in

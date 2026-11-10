@@ -8,6 +8,7 @@ device, brings up a data channel, and serves a page over it.
 
     components/bitbang_signaling/   the reusable component
     examples/hello/                 one page, an LED switch, free memory
+    examples/settings_tour/         every kind of setting, each explained
     third_party/kvs-webrtc-esp/     our KVS WebRTC fork, a submodule
     bitbang.cmake                   include from a project to use all of it
 
