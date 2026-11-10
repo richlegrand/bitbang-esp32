@@ -1,0 +1,120 @@
+# bitbang_camera
+
+A camera you can watch from anywhere. One page has the live video, the
+sensor's controls beside it and the device's log underneath, and the firmware
+can be updated from the browser.
+
+Tested on the ESP32-S3-EYE, whose settings are the defaults here.
+
+## Build and flash
+
+    idf.py build flash monitor
+
+The camera driver comes from the ESP Component Registry, pinned to 2.1.8 in
+`main/idf_component.yml`, and is fetched on the first build. To build against
+a checkout of the driver instead, point `ESP32_CAMERA` at it:
+
+    ESP32_CAMERA=~/src/esp32-camera idf.py build
+
+For Wi-Fi, either put your network in `sdkconfig.defaults.local`:
+
+    cp sdkconfig.defaults.local.example sdkconfig.defaults.local
+    $EDITOR sdkconfig.defaults.local
+
+or leave it out. With no network to join, the device opens an access point
+named `bitbang-` and four characters of its ID. Join it from a phone, pick a
+network on the page that opens, and the device remembers it.
+
+### Another board
+
+Choose it under BitBang camera, Camera board, in menuconfig: ESP32-S3-EYE,
+AI-Thinker ESP32-CAM, Seeed XIAO ESP32S3 Sense, ESP-WROVER-KIT, or Custom with
+your own pins. `sdkconfig.defaults` also names the S3-EYE's chip, flash size,
+PSRAM mode and console port; change those to match. Only the S3-EYE is tested
+for this release.
+
+## Opening it
+
+The monitor prints the device's URL once it registers:
+
+    I (7865) bitbang_camera: open https://test.bitba.ng/<uid>#<code>
+
+The access code after `#` is what grants access, so share the URL only with
+people who should see the camera.
+
+The page (`main/web/index.html`) is a few tags and no rendering code of its
+own:
+
+    <div data-bitbang-page=settings data-bitbang-collapsible></div>
+    <canvas data-bitbang-stream=cam></canvas>
+    <audio data-bitbang-stream=cam controls></audio>
+    <div data-bitbang-page=console data-bitbang-collapsible></div>
+    <script src=/__bitbang__/bitbang.js></script>
+
+`bitbang.js` fills them in: the settings column, video drawn on the canvas,
+audio if the device sends it, and the console. Both panels fold. Video goes
+over a data channel of its own as whole JPEG frames, which every browser can
+draw, including on iOS.
+
+Opened directly on the LAN, at the device's IP address, the page falls back to
+the `/stream` endpoint in an image instead.
+
+## How fast
+
+With one viewer, about 285 to 300 KB/s of video on the S3-EYE. The frame
+rate that buys depends on Frame size, Quality and the scene; the page shows it
+under the video.
+
+**Each viewer gets their own copy,** so two viewers each get about half.
+Two tabs open on the same camera count as two viewers: if the frame rate
+drops by half, check for a second tab first.
+
+## The settings
+
+The Camera tab is the sensor: frame size and quality, image adjustments,
+exposure and gain, white balance and the sensor's corrections. It is declared
+in `main/camera_settings.c` with `bitbang_settings`, so the page draws it and
+checks values against it, and every value is saved. A manual control greys out
+while its automatic counterpart is on, with the reason beside it.
+
+## The microphone
+
+Off by default. Turn on "Capture the microphone and send it as cam/audio"
+under BitBang camera in menuconfig. Audio is u-law over its own data channel,
+and once a second the log shows its level, which tells a dead microphone from
+a transport problem. Only the S3-EYE's microphone pins are declared so far
+(`main/board_config.h`).
+
+## Updating the firmware
+
+This example has two app slots (`partitions/ota_8mb.csv` at the repo root) and
+`CONFIG_BITBANG_OTA=y`. Open `/*ota` on the device, after the access code in
+the URL, and upload `build/bitbang_camera.bin`. The device restarts into it.
+
+A new image boots on probation. It is accepted once it registers with the
+server; if it has not within ten minutes, the device restarts and the
+bootloader goes back to the previous image. So an update that cannot get
+online undoes itself.
+
+Expect the upload to be slow while video is playing: the two share one
+connection.
+
+## Menuconfig
+
+Under **BitBang camera**: the board, its pins, the microphone, and an access
+point test that forgets the stored network at every boot, for trying Wi-Fi
+setup.
+
+Under **BitBang camera: diagnostics**: the KVS SDK's own debug log, and
+whether requests reach the server directly (the default) or over a loopback
+socket.
+
+## What is in it
+
+- `main/bitbang_camera_main.c`: startup, the update probation, and a memory
+  report every ten seconds.
+- `main/camera_server.c`: an ordinary `esp_http_server` camera server -- the
+  page, `/capture`, `/stream`, `/stats` -- plus the `cam` stream.
+- `main/camera_settings.c`: the sensor's controls as a settings table.
+- `main/audio_stream.c`: the microphone.
+- `main/board_config.h`: pin maps.

@@ -1,21 +1,17 @@
 /*
- * ESP-IDF's file_serving example, reached over BitBang instead of Wi-Fi.
+ * A camera you can watch from anywhere: live video, the sensor's controls on
+ * the settings page, the device's log, and firmware updates, all over BitBang.
  *
- * file_server.c and mount.c are copied from
- * examples/protocols/http_server/file_serving verbatim -- no edits, not even
- * to the port it listens on. That is the point: an existing esp_http_server
- * program should work over a data channel without being touched. All this
- * file adds is signaling and the bridge.
+ * bitbang_init brings up NVS, identity and Wi-Fi. camera_server.c is an
+ * ordinary esp_http_server camera server that registers the "cam" stream;
+ * camera_settings.c puts the sensor's controls in a settings table;
+ * audio_stream.c adds the microphone when it is turned on in menuconfig.
+ * bitbang_start connects and serves.
  *
- * Brings up Wi-Fi, opens the signaling WebSocket, registers, and prints the
- * device URL. No peer connection and no media -- the point is to prove the
- * protocol layer talks to a real server before anything harder is built on
- * top of it.
- *
- * The identity is baked in. A device is meant to generate its own RSA-2048
- * key and keep it in NVS, deriving UID = base64url(sha256(pubDER)[:16]);
- * that component does not exist yet, and this is a throwaway key so that
- * its absence does not block testing the protocol.
+ * Updates arrive through the device's firmware update page. An image that came
+ * that way boots on probation and is accepted only once it registers with the
+ * server; one that has not within ten minutes restarts, and the bootloader
+ * rolls back to the previous image (see watch_probation below).
  */
 
 #include <string.h>

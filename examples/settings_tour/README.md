@@ -14,12 +14,16 @@ every case the page can render.
 
 ## Build and flash
 
-Wi-Fi credentials are not tracked. Copy the example and fill it in:
+    idf.py build flash monitor
+
+For Wi-Fi, either put your network in `sdkconfig.defaults.local`:
 
     cp sdkconfig.defaults.local.example sdkconfig.defaults.local
     $EDITOR sdkconfig.defaults.local
 
-    idf.py build flash monitor
+or leave it out. With no network to join, the device opens an access point
+named `bitbang-` and four characters of its ID. Join it from a phone, pick a
+network on the page that opens, and the device remembers it.
 
 ## Opening it
 
@@ -137,8 +141,8 @@ to re-read the other rows.
 
 None has a default, so this tab has no Restore defaults button.
 
-BitBang's own settings (log level, Wi-Fi, identity) are on tabs of their own,
-ahead of these.
+BitBang's own settings (address, Wi-Fi, memory, log level) are on a Device
+tab ahead of these.
 
 ## Reading a setting from elsewhere
 

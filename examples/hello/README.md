@@ -1,0 +1,62 @@
+# hello
+
+The smallest BitBang device worth having: a page of its own, an LED you can
+switch from anywhere, and the free memory, which changes by itself. Start
+here, and copy it to start your own.
+
+## Build and flash
+
+    idf.py build flash monitor
+
+The defaults are for an ESP32-S3-EYE (`sdkconfig.defaults`). For another
+board, change the target, flash size, PSRAM mode and console port there.
+
+For Wi-Fi, either put your network in `sdkconfig.defaults.local`:
+
+    cp sdkconfig.defaults.local.example sdkconfig.defaults.local
+    $EDITOR sdkconfig.defaults.local
+
+or leave it out. With no network to join, the device opens an access point
+named `bitbang-` and four characters of its ID. Join it from a phone, pick a
+network on the page that opens, and the device remembers it.
+
+## Opening it
+
+The monitor prints the device's URL once it registers:
+
+    I (7865) hello: open https://test.bitba.ng/<uid>#<code>
+    I (7865) hello: pairing code 123456
+
+Open the URL anywhere. The access code after `#` is what grants access, so
+share the URL only with people who should have the device. The pairing code
+pairs a BitBang command-line client with this device.
+
+The page has a Settings link. The settings page has a Hello tab with the LED
+switch and the free memory, beside BitBang's own Device tab (address, Wi-Fi,
+memory, log level). The device's log is at `/*console`.
+
+## The LED
+
+`HELLO_LED_GPIO` in menuconfig (BitBang hello) is the pin, driven high for
+on. It is -1 by default, so this runs on any board: the switch still works,
+and greys out with "no LED pin set" beside it. The setting is saved, so the
+LED comes back as it was after a restart.
+
+## What is in it
+
+`main/hello_main.c`, about 70 lines of code, in the order every BitBang sketch
+follows:
+
+1. `bitbang_init` brings up NVS, the device's identity and Wi-Fi, and returns
+   once there is an address.
+2. An ordinary `esp_http_server` serves the page.
+3. A two-row settings table registers the LED and the free memory.
+4. `bitbang_start(handle)` connects and serves. Passing the server's handle
+   puts browser requests straight into it, with no socket in between.
+
+The settings page, the console and Wi-Fi setup come with BitBang; nothing
+here builds them. For every kind of setting BitBang can show, see
+`examples/settings_tour`.
+
+The monitor prints free memory every ten seconds. On the ESP32-S3-EYE, about
+89 KB of internal RAM is free at the lowest with a session open.

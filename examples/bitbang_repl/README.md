@@ -11,12 +11,16 @@ stdin and stdout rather than in the code -- see `main/repl_main.c`, and
 
 ## Build and flash
 
-Wi-Fi credentials are not tracked. Copy the example and fill it in:
+    idf.py build flash monitor
+
+For Wi-Fi, either put your network in `sdkconfig.defaults.local`:
 
     cp sdkconfig.defaults.local.example sdkconfig.defaults.local
     $EDITOR sdkconfig.defaults.local
 
-    idf.py build flash monitor
+or leave it out. With no network to join, the device opens an access point
+named `bitbang-` and four characters of its ID. Join it from a phone, pick a
+network on the page that opens, and the device remembers it.
 
 The monitor prints the device's URL. Opening it shows the REPL, full window and
 with no toolbar, and you can type straight away.

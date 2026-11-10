@@ -9,6 +9,10 @@ device, brings up a data channel, and serves a page over it.
     components/bitbang_signaling/   the reusable component
     examples/hello/                 one page, an LED switch, free memory
     examples/settings_tour/         every kind of setting, each explained
+    examples/bitbang_camera/        live video, sensor settings, updates
+    examples/bitbang_file_server/   ESP-IDF's file_serving example, from anywhere
+    examples/bitbang_repl/          an esp_console command line in a browser
+    tools/bitbang_bench/            transport benchmark
     third_party/kvs-webrtc-esp/     our KVS WebRTC fork, a submodule
     bitbang.cmake                   include from a project to use all of it
 
