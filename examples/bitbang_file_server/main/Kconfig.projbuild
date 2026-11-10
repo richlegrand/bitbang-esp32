@@ -1,4 +1,4 @@
-menu "BitBang Registration Test"
+menu "BitBang file server"
 
 
 config BITBANG_KVS_DEBUG_LOG

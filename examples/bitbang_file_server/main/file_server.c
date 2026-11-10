@@ -470,7 +470,10 @@ static esp_err_t delete_post_handler(httpd_req_t *req)
 static esp_err_t example_sock_nodelay(httpd_handle_t hd, int sockfd)
 {
     int one = 1;
-    if (setsockopt(sockfd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one)) < 0) {
+    /* EBADF means the session was injected by the bridge and has no socket,
+     * so there is no Nagle to turn off. */
+    if (setsockopt(sockfd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one)) < 0
+        && errno != EBADF) {
         ESP_LOGW(TAG, "TCP_NODELAY failed: %d", errno);
     }
     return ESP_OK;
