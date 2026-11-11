@@ -17,6 +17,20 @@ endif()
 # BitBang's settings first, so this example's own override them. Wi-Fi
 # credentials are not tracked; keep them in sdkconfig.defaults.local.
 set(SDKCONFIG_DEFAULTS "${BITBANG_SDKCONFIG_DEFAULTS}" "sdkconfig.defaults")
+
+# sdkconfig.defaults is the ESP32-S3-EYE. For another board, name its file in
+# boards/ and give it a build folder and sdkconfig of its own, so the two
+# boards' builds do not overwrite each other:
+#
+#   idf.py -B build-xiao -D SDKCONFIG=sdkconfig.board-xiao \
+#          -D BITBANG_BOARD=xiao_esp32s3_sense flash monitor
+if(BITBANG_BOARD)
+    if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/boards/${BITBANG_BOARD}.defaults")
+        message(FATAL_ERROR "no boards/${BITBANG_BOARD}.defaults")
+    endif()
+    list(APPEND SDKCONFIG_DEFAULTS "boards/${BITBANG_BOARD}.defaults")
+endif()
+
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sdkconfig.defaults.local")
     list(APPEND SDKCONFIG_DEFAULTS "sdkconfig.defaults.local")
 endif()

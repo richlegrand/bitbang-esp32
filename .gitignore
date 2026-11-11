@@ -6,6 +6,9 @@ managed_components/
 # sdkconfig.defaults, which is tracked.
 sdkconfig
 sdkconfig.old
+# The same for a second board's build (see bitbang_camera/CMakeLists.txt).
+build-*/
+sdkconfig.board-*
 dependencies.lock
 sdkconfig.defaults.local
 output.txt
