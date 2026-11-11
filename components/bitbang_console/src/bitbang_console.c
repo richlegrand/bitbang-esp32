@@ -390,22 +390,31 @@ static esp_err_t redirect(FILE *stream, const char *how, int mode)
     return ESP_OK;
 }
 
+/* The size is defined exactly when BITBANG_CONSOLE is on. Tested rather than
+ * BITBANG_CONSOLE itself, which a build configured before that option existed
+ * lacks until it reconfigures -- and would then lose its console silently. */
+#ifdef CONFIG_BITBANG_CONSOLE_RING_BYTES
+#define RING_BYTES CONFIG_BITBANG_CONSOLE_RING_BYTES
+#else
+#define RING_BYTES 0
+#endif
+
 esp_err_t bitbang_console_init(void)
 {
-    if (s_buf != NULL || CONFIG_BITBANG_CONSOLE_RING_BYTES == 0) {
+    if (s_buf != NULL || RING_BYTES == 0) {
         return ESP_OK;
     }
 
     /* PSRAM explicitly. Internal RAM is the scarce pool on this part -- the
      * camera example runs with about 37 KB of internal headroom at its
      * tightest, and a 64 KB ring there would not fit at all. */
-    s_buf = heap_caps_malloc(CONFIG_BITBANG_CONSOLE_RING_BYTES, MALLOC_CAP_SPIRAM);
+    s_buf = heap_caps_malloc(RING_BYTES, MALLOC_CAP_SPIRAM);
     if (s_buf == NULL) {
         ESP_LOGE("bb_console", "no PSRAM for a %d byte ring",
-                 CONFIG_BITBANG_CONSOLE_RING_BYTES);
+                 RING_BYTES);
         return ESP_ERR_NO_MEM;
     }
-    s_cap = CONFIG_BITBANG_CONSOLE_RING_BYTES;
+    s_cap = RING_BYTES;
     s_head = 0;
 
     /* The way back to the serial port, opened before stdout stops being it.

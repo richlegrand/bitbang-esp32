@@ -1,7 +1,7 @@
 menu "BitBang Wi-Fi"
 
     config BITBANG_WIFI_SSID
-        string "Network to fall back on"
+        string "Default network"
         default ""
         help
             Used only when BitBang brings Wi-Fi up itself (bitbang_config_t.netif
@@ -17,7 +17,7 @@ menu "BitBang Wi-Fi"
             one. For a bench or CI build, set it in sdkconfig.defaults.local.
 
     config BITBANG_WIFI_PASSWORD
-        string "Its password"
+        string "Password"
         default ""
         help
             Tried and stored with BITBANG_WIFI_SSID, under the same rule.

@@ -1,21 +1,26 @@
 menu "BitBang console"
 
-config BITBANG_CONSOLE_RING_BYTES
-    int "Device console ring buffer size (bytes)"
-    default 65536
-    range 0 1048576
+config BITBANG_CONSOLE
+    bool "Enable the device console"
+    default y
     help
-        History kept for a console viewer that connects late -- which is the
-        whole point, since a serial monitor shows nothing that happened before
-        it was opened.
+        Keeps the device's recent log output so a browser can read it on the
+        console page, including what was logged before it connected -- which
+        a serial monitor cannot show.
+
+        Off, nothing is captured and no memory is spent. An app can also
+        leave it unstarted at run time with bitbang_config_t.console = false.
+
+config BITBANG_CONSOLE_RING_BYTES
+    int "Ring buffer size (bytes)"
+    depends on BITBANG_CONSOLE
+    default 65536
+    range 4096 1048576
+    help
+        How much history a console viewer that connects late gets to see.
 
         Allocated from PSRAM, so it costs this many bytes of the PSRAM heap and
-        none of the internal heap.
-
-        0 disables the console: nothing is captured and no memory is spent.
-
-        The setting worth changing is 0. A ladder of sizes earns little --
-        64 KB is under 1% of an 8 MB PSRAM -- but a build that wants BitBang
-        without the console should not pay for one.
+        none of the internal heap. A ladder of sizes earns little -- 64 KB is
+        under 1% of an 8 MB PSRAM.
 
 endmenu
