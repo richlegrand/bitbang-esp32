@@ -28,7 +28,6 @@
 #include "lwip/sockets.h"
 #include "lwip/tcp.h"
 #include "esp_http_server.h"
-#include "loopback_bench.h"
 
 /* Max length a file path can have on storage */
 #define FILE_PATH_MAX (ESP_VFS_PATH_MAX + CONFIG_SPIFFS_OBJ_NAME_LEN)
@@ -522,17 +521,10 @@ esp_err_t example_start_file_server(const char *base_path)
         return ESP_FAIL;
     }
 
-    /* URI handler for getting uploaded files */
-    /* Added to the upstream example: lets the loopback benchmark be taken
-     * from the browser during a live session, so its numbers can be
-     * compared against the idle ones printed at boot.
-     *
-     * Registered before file_download, whose uri is a bare wildcard --
-     * httpd takes the first handler that matches in registration order, so
-     * anything added after it is unreachable. */
-    loopback_bench_register(server);
+    /* Added to the upstream example: kept so main can hand it to BitBang. */
     example_file_server_handle = server;
 
+    /* URI handler for getting uploaded files */
     httpd_uri_t file_download = {
         .uri       = "/*",  // Match all URIs of type /path/to/file
         .method    = HTTP_GET,

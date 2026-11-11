@@ -23,7 +23,6 @@
 #include "esp_heap_caps.h"
 #include "bitbang.h"
 #include "bitbang_settings.h"
-#include "loopback_bench.h"
 #include "file_serving_example_common.h"
 #if CONFIG_BITBANG_KVS_DEBUG_LOG
 #include "com/amazonaws/kinesis/video/utils/Include.h"   /* LOG_LEVEL_DEBUG */
@@ -97,10 +96,6 @@ void app_main(void)
 #if !CONFIG_BITBANG_KVS_DEBUG_LOG
     bitbang_settings_log_pin("kvs_webrtc", ESP_LOG_WARN);
 #endif
-
-    /* The loopback hop measured at boot, with nothing else running; GET
-     * /bench repeats it during a session. */
-    loopback_bench_run();
 
 #if CONFIG_BITBANG_HTTPD_DIRECT
     ESP_ERROR_CHECK(bitbang_start(example_file_server_handle));

@@ -8,8 +8,8 @@ This is the case for existing code: an `esp_http_server` program works over
 BitBang without being rewritten. `main/file_server.c` and `main/mount.c` come
 from `examples/protocols/http_server/file_serving`. The few changes are each
 marked "Added to the upstream example". Only one is for BitBang: keeping the
-server's handle where `main` can pass it on. The others add file types,
-turn off Nagle on real sockets, and add the `/bench` page below.
+server's handle where `main` can pass it on. The others add file types and
+turn off Nagle on real sockets.
 
 ## Build and flash
 
@@ -62,14 +62,11 @@ BitBang. The file server's `/*` wildcard does not hide them.
 `example_file_server_handle` is one of the marked additions: the upstream
 example keeps its server handle to itself.
 
-## Measuring the hop
+## The socket path
 
-`main/loopback_bench.c` times the other way in, through a loopback socket to
-`127.0.0.1:80`, at boot and again whenever you open `/bench` during a session.
-It is what showed that the socket costs about 250 ms per request until Nagle
-is turned off, and why the direct path is the default.
-
-To use the socket path anyway, turn off "Inject requests into esp_http_server
-directly" under BitBang file server in menuconfig. That is for code that calls
-`send()` or `recv()` on a request's socket, which the direct path does not
-have.
+The other way in is a loopback socket to `127.0.0.1:80`. Measured on an
+ESP32-S3, it cost about 250 ms per request until Nagle was turned off, which
+is why the direct path is the default. To use it anyway, turn off "Inject
+requests into esp_http_server directly" under BitBang file server in
+menuconfig. That is for code that calls `send()` or `recv()` on a request's
+socket, which the direct path does not have.
