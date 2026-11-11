@@ -50,6 +50,23 @@ against that instead, for example while working on the fork.
     cp sdkconfig.defaults.local.example sdkconfig.defaults.local   # then fill in wifi
     idf.py build flash monitor
 
+### KVS settings
+
+The KVS port has two menus in menuconfig, and three of their settings matter
+to BitBang:
+
+- **Maximum concurrent streams** (App WebRTC Configuration): sessions at
+  once. It is one more than the clients served, since a reconnecting browser
+  needs a slot before the session it replaces is reclaimed.
+  `sdkconfig.bitbang` sets 4, three clients; the camera example sets 3. Each
+  session costs pthreads with 32-48 KB stacks.
+- **Enable Data channel support** (KVS WebRTC Configuration): must stay on.
+  Everything BitBang serves goes over data channels, and a build with it off
+  stops with an `#error`.
+- **Log transport timing and state** (KVS WebRTC Configuration): reports from
+  the DTLS, ICE and SCTP layers every five seconds, for transport problems.
+  Off by default; it buries everything else in the log.
+
 ### The fork
 
 `beta-reference-esp-port` needs changes to serve a data channel to a browser

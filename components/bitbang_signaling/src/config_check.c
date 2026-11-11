@@ -34,5 +34,12 @@
 #error "BitBang needs CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y. List sdkconfig.bitbang first in SDKCONFIG_DEFAULTS (see bitbang.cmake) and delete sdkconfig."
 #endif
 
+/* Everything BitBang serves goes over data channels. Without this the fork's
+ * kvs_webrtc.c fails to compile, on functions it no longer declares, with
+ * nothing pointing at the setting. */
+#if !CONFIG_ENABLE_DATA_CHANNEL
+#error "BitBang needs CONFIG_ENABLE_DATA_CHANNEL=y (KVS WebRTC Configuration in menuconfig). List sdkconfig.bitbang first in SDKCONFIG_DEFAULTS (see bitbang.cmake) and delete sdkconfig."
+#endif
+
 /* Nothing to link; the checks above are the point. */
 typedef int bitbang_config_check_t;
