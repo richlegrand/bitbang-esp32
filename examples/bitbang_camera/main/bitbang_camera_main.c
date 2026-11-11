@@ -260,8 +260,8 @@ void app_main(void)
     /* Declares the streams, connects, and starts serving. The handle makes
      * it inject straight into the server above. bitbang_start also holds
      * kvs_webrtc's log lines to WARN, which on a 115200 console was most of
-     * the gap between frames; BitBang diagnostics in menuconfig turns them,
-     * and the SDK's debug log, back on. */
+     * the gap between frames; BitBang > Diagnostics in menuconfig turns
+     * them, and the SDK's debug log, back on. */
     ESP_ERROR_CHECK(bitbang_start(camera_server_handle));
 
     heap_report("after start");

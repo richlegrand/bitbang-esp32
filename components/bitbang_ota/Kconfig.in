@@ -1,4 +1,4 @@
-menu "BitBang updates"
+menu "Updates"
 
 config BITBANG_OTA
     bool "Firmware updates over BitBang"

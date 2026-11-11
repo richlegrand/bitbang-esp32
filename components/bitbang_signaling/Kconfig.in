@@ -1,4 +1,4 @@
-menu "BitBang signaling"
+menu "Signaling"
 
 config BITBANG_SERVER
     string "Signaling server host"

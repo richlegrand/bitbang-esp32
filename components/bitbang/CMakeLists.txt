@@ -1,3 +1,7 @@
+# This component's Kconfig.projbuild holds the whole BitBang menu and sources
+# the other components' Kconfig.in. (It was a Kconfig per component until
+# 2026-11-11; this comment also makes an older build folder reconfigure, since
+# it would otherwise still list those files and fail.)
 idf_component_register(
     SRCS "src/bitbang.c" "src/bb_wifi.c" "src/bb_portal.c"
     INCLUDE_DIRS "include"

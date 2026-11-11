@@ -1,4 +1,4 @@
-menu "BitBang console"
+menu "Console"
 
 config BITBANG_CONSOLE
     bool "Enable the device console"

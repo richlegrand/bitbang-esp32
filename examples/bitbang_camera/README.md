@@ -103,11 +103,11 @@ connection.
 
 Under **BitBang camera**: the board, its pins and the microphone.
 
-The rest is the library's and the same in every example: **BitBang Wi-Fi**
+Under **BitBang**: the library's settings, the same in every example. Wi-Fi
 (the default network, and an access point test that forgets the stored
-network at every boot, for trying Wi-Fi setup) and **BitBang diagnostics**
-(the KVS SDK's own debug log, and sending requests over a loopback socket
-instead of straight into the server).
+network at every boot, for trying Wi-Fi setup), the signaling server, the
+console, updates, and diagnostics (the KVS SDK's own debug log, and sending
+requests over a loopback socket instead of straight into the server).
 
 ## What is in it
 

@@ -204,7 +204,7 @@ esp_err_t bitbang_init(const bitbang_config_t *cfg);
  * between. Pass NULL to bridge over loopback to bridge_host:bridge_port
  * instead, which is what a server that is not esp_http_server needs, or one
  * whose handlers reach for httpd_req_to_sockfd(). BITBANG_HTTPD_LOOPBACK, under
- * BitBang diagnostics in menuconfig, does the same without changing the app.
+ * BitBang > Diagnostics in menuconfig, does the same without changing the app.
  *
  * It also holds the kvs_webrtc log tag to WARN (bitbang_settings_log_pin),
  * since its two lines per data-channel message cost milliseconds of console

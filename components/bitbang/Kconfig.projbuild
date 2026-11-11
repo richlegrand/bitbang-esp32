@@ -1,4 +1,11 @@
-menu "BitBang Wi-Fi"
+# Everything BitBang, in one menu on menuconfig's top screen. A component's
+# Kconfig.projbuild lands there; a file named Kconfig would land under
+# Component config instead, among ESP-IDF's own. So the other components name
+# theirs Kconfig.in, which ESP-IDF does not load, and they are sourced here.
+# They are parts of this library, never built without it.
+menu "BitBang"
+
+menu "Wi-Fi"
 
     config BITBANG_WIFI_SSID
         string "Default network"
@@ -40,7 +47,11 @@ menu "BitBang Wi-Fi"
 
 endmenu
 
-menu "BitBang diagnostics"
+rsource "../bitbang_signaling/Kconfig.in"
+rsource "../bitbang_console/Kconfig.in"
+rsource "../bitbang_ota/Kconfig.in"
+
+menu "Diagnostics"
 
     config BITBANG_KVS_DEBUG_LOG
         bool "Turn on the KVS SDK's own debug logging"
@@ -69,5 +80,7 @@ menu "BitBang diagnostics"
             An app whose handlers call send() or recv() on
             httpd_req_to_sockfd() needs loopback for good, and should pass
             NULL to bitbang_start rather than rely on this.
+
+endmenu
 
 endmenu
