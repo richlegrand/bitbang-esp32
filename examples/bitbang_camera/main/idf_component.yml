@@ -1,6 +1,5 @@
-## The camera driver, pinned. The KVS port's media_stream already asks for
-## espressif/esp32-camera (^2.0.2); this holds it to the version this example
-## is tested with, since dependencies.lock is not tracked. Set ESP32_CAMERA to
-## a checkout to build against that instead (see ../CMakeLists.txt).
+## The camera driver, pinned to the version this example is tested with, since
+## dependencies.lock is not tracked. Set ESP32_CAMERA to a checkout to build
+## against that instead (see ../CMakeLists.txt).
 dependencies:
   espressif/esp32-camera: "==2.1.8"

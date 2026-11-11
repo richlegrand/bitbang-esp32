@@ -4,10 +4,10 @@
 #     include(path/to/bitbang-esp32/bitbang.cmake)
 #     include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 #
-# It adds two component trees to EXTRA_COMPONENT_DIRS: ours, and the KVS
-# WebRTC ESP port from the third_party/kvs-webrtc-esp submodule. Set the
-# KVS_ESP_PORT environment variable to use another checkout's esp_port
-# directory instead, for example while working on the fork itself.
+# It adds our components to EXTRA_COMPONENT_DIRS, and the parts of the KVS
+# WebRTC ESP port (the third_party/kvs-webrtc-esp submodule) that BitBang
+# uses. Set the KVS_ESP_PORT environment variable to use another checkout's
+# esp_port directory instead, for example while working on the fork itself.
 
 set(BITBANG_ROOT "${CMAKE_CURRENT_LIST_DIR}")
 
@@ -25,9 +25,15 @@ if(NOT EXISTS "${KVS_ESP_PORT}/components/app_webrtc")
 endif()
 message(STATUS "BitBang: KVS ESP port at ${KVS_ESP_PORT}")
 
-list(APPEND EXTRA_COMPONENT_DIRS
-    "${BITBANG_ROOT}/components"
-    "${KVS_ESP_PORT}/components")
+# Only the KVS components BitBang uses; their manifests bring in what they in
+# turn depend on. The rest of the port (its media_stream encoders and camera,
+# the esp_hosted bridge for two-chip designs, the P4 board support) would
+# otherwise be built into every project and show up in menuconfig, where its
+# settings do nothing for a BitBang device.
+list(APPEND EXTRA_COMPONENT_DIRS "${BITBANG_ROOT}/components")
+foreach(kvs_component app_webrtc kvs_webrtc kvs_utils)
+    list(APPEND EXTRA_COMPONENT_DIRS "${KVS_ESP_PORT}/components/${kvs_component}")
+endforeach()
 
 # The settings BitBang needs, plus its measured tuning. List it first in
 # SDKCONFIG_DEFAULTS so the project's own files override it:
