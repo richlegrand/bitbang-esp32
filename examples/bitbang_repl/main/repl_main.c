@@ -259,7 +259,6 @@ void app_main(void)
      * command just as well. Pinned so that choosing a log level on the
      * console's toolbar cannot bring them back. */
     bitbang_settings_log_pin("bitbang_signaling_if", ESP_LOG_WARN);
-    bitbang_settings_log_pin("kvs_webrtc", ESP_LOG_WARN);
     bitbang_settings_log_pin("bitbang_httpd", ESP_LOG_WARN);
     bitbang_settings_log_pin("bb_direct", ESP_LOG_WARN);
     bitbang_settings_log_pin("sctp", ESP_LOG_WARN);            /* every 10 s */

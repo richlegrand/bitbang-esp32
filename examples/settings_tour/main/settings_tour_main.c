@@ -84,13 +84,6 @@ void app_main(void)
      * for it. Registering also applies defaults and saved values. */
     ESP_ERROR_CHECK(settings_table_register());
 
-    /* kvs_webrtc logs two INFO lines per data-channel message, which on a
-     * 115200 console is milliseconds of blocking UART per message. Pinned
-     * rather than set, because choosing a log level on the settings page
-     * overwrites every per-tag level, and someone touring the settings will
-     * try that one. */
-    bitbang_settings_log_pin("kvs_webrtc", ESP_LOG_WARN);
-
     /* The handle selects DIRECT mode: requests are injected into the server
      * above with no socket in between. */
     ESP_ERROR_CHECK(bitbang_start(landing));

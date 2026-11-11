@@ -22,7 +22,6 @@
 #include "esp_ota_ops.h"
 #include "esp_app_desc.h"
 #include "esp_timer.h"
-#include "com/amazonaws/kinesis/video/utils/Include.h"
 #include "esp_log.h"
 #include "esp_heap_caps.h"
 #include "esp_wifi.h"
@@ -39,7 +38,6 @@
 #include "camera_server.h"
 #include "camera_settings.h"
 #include "audio_stream.h"
-#include "app_webrtc.h"
 #include "kvs_peer_connection.h"
 
 static const char *TAG = "bitbang_camera";
@@ -242,10 +240,6 @@ void app_main(void)
     bitbang_config_t cfg = BITBANG_CONFIG_DEFAULT();
     cfg.on_state       = on_state;      /* to print the URL and pairing code */
     cfg.on_message     = on_message;
-#if !CONFIG_BITBANG_HTTPD_DIRECT
-    cfg.bridge_host    = "127.0.0.1";
-    cfg.bridge_port    = 80;
-#endif
 
     /* nvs, identity, and the network. Returns with an address. */
     ESP_ERROR_CHECK(bitbang_init(&cfg));
@@ -263,37 +257,13 @@ void app_main(void)
      * camera_server_start, because the getters read the driver's status. */
     ESP_ERROR_CHECK(camera_settings_register());
 
-    /* kvs_webrtc logs two INFO lines per data-channel message. At 115200
-     * that is ~15ms of blocking UART per frame -- measured as a 14.2ms
-     * average gap between frames, which is most of the time a 40KB image
-     * took to send. The bytes were never the bottleneck; describing them
-     * was. Raise it back with CONFIG_BITBANG_KVS_DEBUG_LOG when tracing.
-     *
-     * Pinned rather than simply set: the log level setting on the settings
-     * page calls esp_log_level_set("*", ...), which overwrites every per-tag
-     * level. Registering the ceiling means choosing "info" there raises
-     * everything except this, instead of quietly restoring the frame gap. */
-#if !CONFIG_BITBANG_KVS_DEBUG_LOG
-    bitbang_settings_log_pin("kvs_webrtc", ESP_LOG_WARN);
-#endif
-
     /* Declares the streams, connects, and starts serving. The handle makes
-     * it inject straight into the server above; NULL would bridge over
-     * loopback instead. */
-#if CONFIG_BITBANG_HTTPD_DIRECT
+     * it inject straight into the server above. bitbang_start also holds
+     * kvs_webrtc's log lines to WARN, which on a 115200 console was most of
+     * the gap between frames; BitBang diagnostics in menuconfig turns them,
+     * and the SDK's debug log, back on. */
     ESP_ERROR_CHECK(bitbang_start(camera_server_handle));
-#else
-    ESP_ERROR_CHECK(bitbang_start(NULL));
-#endif
 
-#if CONFIG_BITBANG_KVS_DEBUG_LOG
-    /* After bitbang_start, never before: app_webrtc_init calls
-     * SET_LOGGER_LOG_LEVEL itself and silently discards anything set
-     * earlier. The DLOG macros dispatch through a function pointer, so this
-     * needs no SDK rebuild. */
-    app_webrtc_set_log_level(LOG_LEVEL_DEBUG);
-    ESP_LOGW(TAG, "KVS debug logging on -- noisy, and it logs from the ICE task");
-#endif
     heap_report("after start");
 
     /* Off unless asked for in menuconfig, and deliberately not checked: a

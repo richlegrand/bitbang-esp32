@@ -18,6 +18,9 @@
 
 #include "app_webrtc.h"
 #include "kvs_peer_connection.h"
+#if CONFIG_BITBANG_KVS_DEBUG_LOG
+#include "com/amazonaws/kinesis/video/utils/Include.h"   /* LOG_LEVEL_DEBUG */
+#endif
 
 #include "esp_log.h"
 #include "nvs_flash.h"
@@ -25,6 +28,14 @@
 #include "bb_wifi.h"
 
 static const char *TAG = "bitbang";
+
+/* A Kconfig bool that is off is undefined, not 0, so it cannot appear in an
+ * if (). */
+#if CONFIG_BITBANG_HTTPD_LOOPBACK
+#define FORCE_LOOPBACK true
+#else
+#define FORCE_LOOPBACK false
+#endif
 
 static bitbang_config_t  s_cfg;
 static bool              s_inited;
@@ -121,10 +132,28 @@ esp_err_t bitbang_start(void *local_server)
         return err;
     }
 
+    /* kvs_webrtc logs two INFO lines per data-channel message. At 115200
+     * that is ~15 ms of blocking UART per message -- measured as a 14.2 ms
+     * average gap between camera frames, most of the time a 40 KB image took
+     * to send. Pinned rather than set, so choosing "info" on the settings
+     * page raises everything but this. Every example did this itself; an app
+     * that wants the lines back unpins it with a ceiling of -1. */
+#if !CONFIG_BITBANG_KVS_DEBUG_LOG
+    bitbang_settings_log_pin("kvs_webrtc", ESP_LOG_WARN);
+#endif
+
     if (app_webrtc_init(&wcfg) != WEBRTC_STATUS_SUCCESS) {
         ESP_LOGE(TAG, "app_webrtc_init failed");
         return ESP_FAIL;
     }
+
+#if CONFIG_BITBANG_KVS_DEBUG_LOG
+    /* After app_webrtc_init, never before: init sets the KVS log level
+     * itself and silently discards anything set earlier. The DLOG macros
+     * dispatch through a function pointer, so this needs no SDK rebuild. */
+    app_webrtc_set_log_level(LOG_LEVEL_DEBUG);
+    ESP_LOGW(TAG, "KVS debug logging on -- noisy, and it logs from the ICE task");
+#endif
 
     /* After app_webrtc_init, not before: init runs bitbang_protocol_init,
      * which zeroes the protocol state and would drop an observer set
@@ -187,10 +216,14 @@ esp_err_t bitbang_start(void *local_server)
         if (local_server != NULL) {
             ESP_LOGW(TAG, "bridge is off; the server handle will not be used");
         }
-    } else if (local_server != NULL) {
+    } else if (local_server != NULL && !FORCE_LOOPBACK) {
         hc.mode   = BITBANG_HTTPD_DIRECT;
         hc.server = local_server;
     } else {
+        if (local_server != NULL) {
+            ESP_LOGW(TAG, "BITBANG_HTTPD_LOOPBACK: bridging over %s:%u, not"
+                          " into the handle", s_cfg.bridge_host, s_cfg.bridge_port);
+        }
         hc.mode = BITBANG_HTTPD_LOOPBACK;
         hc.host = s_cfg.bridge_host;
         hc.port = s_cfg.bridge_port;

@@ -203,7 +203,12 @@ esp_err_t bitbang_init(const bitbang_config_t *cfg);
  * and browser requests are injected straight into it with no socket in
  * between. Pass NULL to bridge over loopback to bridge_host:bridge_port
  * instead, which is what a server that is not esp_http_server needs, or one
- * whose handlers reach for httpd_req_to_sockfd().
+ * whose handlers reach for httpd_req_to_sockfd(). BITBANG_HTTPD_LOOPBACK, under
+ * BitBang diagnostics in menuconfig, does the same without changing the app.
+ *
+ * It also holds the kvs_webrtc log tag to WARN (bitbang_settings_log_pin),
+ * since its two lines per data-channel message cost milliseconds of console
+ * each. BITBANG_KVS_DEBUG_LOG lifts that and turns on the SDK's debug log.
  *
  * A device with no server of its own sets cfg.bridge = false and passes NULL.
  * The reserved paths still answer, so the settings and console pages work; a

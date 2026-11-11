@@ -9,7 +9,7 @@
  * and bitbang_start with the server's handle.
  *
  * Requests reach the server by direct injection, with no socket in between,
- * unless BITBANG_HTTPD_DIRECT is off in menuconfig; then they go over
+ * unless BITBANG_HTTPD_LOOPBACK is on in menuconfig; then they go over
  * loopback to 127.0.0.1:80, for code that calls send() or recv() on the
  * request's socket.
  */
@@ -24,10 +24,6 @@
 #include "bitbang.h"
 #include "bitbang_settings.h"
 #include "file_serving_example_common.h"
-#if CONFIG_BITBANG_KVS_DEBUG_LOG
-#include "com/amazonaws/kinesis/video/utils/Include.h"   /* LOG_LEVEL_DEBUG */
-#include "app_webrtc.h"
-#endif
 
 static const char *TAG = "bitbang_file_server";
 
@@ -88,27 +84,7 @@ void app_main(void)
     ESP_ERROR_CHECK(example_mount_storage("/data"));
     ESP_ERROR_CHECK(example_start_file_server("/data"));
 
-    /* kvs_webrtc logs two INFO lines per data-channel message. At 115200
-     * that is ~15 ms of blocking UART per frame -- measured as a 14.2 ms
-     * average gap between frames, which was most of the time a 40 KB image
-     * took to send. Pinned so raising the log level on the settings page
-     * leaves it quiet. */
-#if !CONFIG_BITBANG_KVS_DEBUG_LOG
-    bitbang_settings_log_pin("kvs_webrtc", ESP_LOG_WARN);
-#endif
-
-#if CONFIG_BITBANG_HTTPD_DIRECT
     ESP_ERROR_CHECK(bitbang_start(example_file_server_handle));
-#else
-    ESP_ERROR_CHECK(bitbang_start(NULL));            /* loopback to 127.0.0.1:80 */
-#endif
-
-#if CONFIG_BITBANG_KVS_DEBUG_LOG
-    /* After bitbang_start, which runs app_webrtc_init: init sets the KVS log
-     * level itself and discards anything set earlier. */
-    app_webrtc_set_log_level(LOG_LEVEL_DEBUG);
-    ESP_LOGW(TAG, "KVS debug logging on -- noisy, and it logs from the ICE task");
-#endif
 
     while (1) {
         heap_report();

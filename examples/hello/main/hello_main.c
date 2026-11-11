@@ -168,11 +168,6 @@ void app_main(void)
                                               sizeof SETTINGS / sizeof SETTINGS[0],
                                               BITBANG_SETTINGS_INIT_AS_FOUND));
 
-    /* kvs_webrtc logs two lines per data-channel message, which costs
-     * milliseconds of console time each. Pinned so raising the log level on
-     * the settings page leaves it quiet. */
-    bitbang_settings_log_pin("kvs_webrtc", ESP_LOG_WARN);
-
     /* The handle puts requests straight into the server above, with no
      * socket in between. */
     ESP_ERROR_CHECK(bitbang_start(page));

@@ -39,3 +39,35 @@ menu "BitBang Wi-Fi"
             reboot.
 
 endmenu
+
+menu "BitBang diagnostics"
+
+    config BITBANG_KVS_DEBUG_LOG
+        bool "Turn on the KVS SDK's own debug logging"
+        default n
+        help
+            Raises the KVS logger to DEBUG, which is the only way to see the
+            ICE agent's candidate pairs and connectivity checks, and lifts the
+            WARN ceiling bitbang_start otherwise holds kvs_webrtc to. Noisy,
+            and it logs from the ICE timer task, so it can perturb the timing
+            of the thing you are trying to observe. Diagnostic use only.
+
+    config BITBANG_HTTPD_LOOPBACK
+        bool "Bridge requests over a loopback socket, even given a server handle"
+        default n
+        help
+            A handle passed to bitbang_start normally has each request
+            injected straight into that esp_http_server, with no socket in
+            between. This sends them over 127.0.0.1 (bridge_host:bridge_port)
+            instead, as if the handle were NULL, without changing the app.
+
+            For telling whether a request that misbehaves is the injection
+            path's fault, and for keeping the loopback path exercised. It is
+            slower: measured on an ESP32-S3, about 250 ms of Nagle/delayed-ACK
+            stall per request and a ceiling near 350 KB/s.
+
+            An app whose handlers call send() or recv() on
+            httpd_req_to_sockfd() needs loopback for good, and should pass
+            NULL to bitbang_start rather than rely on this.
+
+endmenu

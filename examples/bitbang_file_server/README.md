@@ -66,7 +66,7 @@ example keeps its server handle to itself.
 
 The other way in is a loopback socket to `127.0.0.1:80`. Measured on an
 ESP32-S3, it cost about 250 ms per request until Nagle was turned off, which
-is why the direct path is the default. To use it anyway, turn off "Inject
-requests into esp_http_server directly" under BitBang file server in
-menuconfig. That is for code that calls `send()` or `recv()` on a request's
-socket, which the direct path does not have.
+is why the direct path is the default. To try it anyway, turn on "Bridge
+requests over a loopback socket" under BitBang diagnostics in menuconfig. Code
+that calls `send()` or `recv()` on a request's socket, which the direct path
+does not have, needs it for good: pass `NULL` to `bitbang_start` instead.

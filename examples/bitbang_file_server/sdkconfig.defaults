@@ -29,6 +29,3 @@ CONFIG_PARTITION_TABLE_OFFSET=0x8000
 
 # The bridge dials the local server over loopback.
 CONFIG_LWIP_NETIF_LOOPBACK=y
-
-# Flip to n to route through 127.0.0.1 instead of injecting directly.
-CONFIG_BITBANG_HTTPD_DIRECT=y

@@ -101,13 +101,13 @@ connection.
 
 ## Menuconfig
 
-Under **BitBang camera**: the board, its pins, the microphone, and an access
-point test that forgets the stored network at every boot, for trying Wi-Fi
-setup.
+Under **BitBang camera**: the board, its pins and the microphone.
 
-Under **BitBang camera: diagnostics**: the KVS SDK's own debug log, and
-whether requests reach the server directly (the default) or over a loopback
-socket.
+The rest is the library's and the same in every example: **BitBang Wi-Fi**
+(the default network, and an access point test that forgets the stored
+network at every boot, for trying Wi-Fi setup) and **BitBang diagnostics**
+(the KVS SDK's own debug log, and sending requests over a loopback socket
+instead of straight into the server).
 
 ## What is in it
 

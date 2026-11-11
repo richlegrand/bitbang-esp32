@@ -75,9 +75,6 @@ CONFIG_KVS_MAX_CONCURRENT_STREAMS=3
 # The bridge dials the local server over loopback.
 CONFIG_LWIP_NETIF_LOOPBACK=y
 
-# Flip to y for direct injection, n to go through 127.0.0.1.
-CONFIG_BITBANG_HTTPD_DIRECT=y
-
 # The camera wants PSRAM for frame buffers.
 CONFIG_CAMERA_TASK_STACK_SIZE=4096
 
