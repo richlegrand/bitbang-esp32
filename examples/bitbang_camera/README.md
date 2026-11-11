@@ -30,8 +30,16 @@ network on the page that opens, and the device remembers it.
 Choose it under BitBang camera, Camera board, in menuconfig: ESP32-S3-EYE,
 AI-Thinker ESP32-CAM, Seeed XIAO ESP32S3 Sense, ESP-WROVER-KIT, or Custom with
 your own pins. `sdkconfig.defaults` also names the S3-EYE's chip, flash size,
-PSRAM mode and console port; change those to match. Only the S3-EYE is tested
-for this release.
+PSRAM mode and console port; change those to match.
+
+The XIAO has its own file in `boards/`, which the build adds on top of
+`sdkconfig.defaults`. Give it its own build folder and sdkconfig so the two
+boards' builds don't overwrite each other:
+
+    idf.py -B build-xiao -D SDKCONFIG=$PWD/sdkconfig.board-xiao \
+           -D BITBANG_BOARD=xiao_esp32s3_sense flash monitor
+
+The S3-EYE and the XIAO are tested, camera and microphone; the others are not.
 
 ## Opening it
 
@@ -79,11 +87,13 @@ while its automatic counterpart is on, with the reason beside it.
 
 ## The microphone
 
-Off by default. Turn on "Capture the microphone and send it as cam/audio"
-under BitBang camera in menuconfig. Audio is u-law over its own data channel,
-and once a second the log shows its level, which tells a dead microphone from
-a transport problem. Only the S3-EYE's microphone pins are declared so far
-(`main/board_config.h`).
+On in this example's `sdkconfig.defaults` ("Capture the microphone and send it
+as cam/audio" under BitBang camera in menuconfig). Audio is u-law over its own
+data channel, and once a second the log shows its level, which tells a dead
+microphone from a transport problem. Microphone pins are declared in
+`main/board_config.h` for two boards: the S3-EYE's I2S microphone, and the
+XIAO's PDM one. The XIAO's samples go through a DC-blocking filter first,
+since this chip's PDM receiver has no high-pass of its own.
 
 ## Updating the firmware
 

@@ -40,9 +40,18 @@
 #include "bitbang_ota.h"
 #include "board_config.h"
 
-#if defined(CONFIG_BITBANG_AUDIO_STREAM) && defined(MIC_I2S_DIN_GPIO)
+/* A board declares either standard I2S pins (the S3-EYE) or PDM pins (the
+ * XIAO ESP32S3 Sense) in board_config.h. */
+#if defined(CONFIG_BITBANG_AUDIO_STREAM) && \
+    (defined(MIC_I2S_DIN_GPIO) || defined(MIC_PDM_DIN_GPIO))
 #define AUDIO_STREAM_SUPPORTED 1
+#if defined(MIC_PDM_DIN_GPIO)
+#define MIC_PDM 1
+#include "driver/i2s_pdm.h"
+#else
+#define MIC_PDM 0
 #include "driver/i2s_std.h"
+#endif
 #endif
 
 static const char *TAG = "audio";
@@ -54,8 +63,11 @@ static const char *TAG = "audio";
  * means picking again later. See av-streaming-api.md. */
 #define SAMPLE_RATE 16000
 
-/* Captured at 48 kHz and decimated, because the microphone will not run at
- * 16 kHz.
+/* PDM: the S3's PDM receiver filters and decimates in hardware, and hands
+ * over PCM at the rate asked for, so it is captured at 16 kHz, one slot.
+ *
+ * Standard I2S (the S3-EYE): captured at 48 kHz and decimated, because that
+ * microphone will not run at 16 kHz.
  *
  * Clocked at 16 kHz it holds each sample for two frames: the stream arrives at
  * the right rate carrying half the content, which showed up as 60% of samples
@@ -64,7 +76,13 @@ static const char *TAG = "audio";
  * outside what it supports rather than merely unusual.
  *
  * 48 kHz divides by exactly 3, so no resampling arithmetic is needed. */
+#if MIC_PDM
+#define CAPTURE_RATE   SAMPLE_RATE
+#define SLOTS          1
+#else
 #define CAPTURE_RATE   48000
+#define SLOTS          2        /* see CAPTURE_SAMPLES */
+#endif
 #define DECIMATE       (CAPTURE_RATE / SAMPLE_RATE)
 
 /* 20 ms a read, which is what every codec under consideration wants, and what
@@ -97,7 +115,8 @@ static const char *TAG = "audio";
 #define READS_PER_FRAME (FRAME_MS / READ_MS)
 #define FRAME_SAMPLES (READ_SAMPLES * READS_PER_FRAME)
 
-/* Captured as stereo and halved here, rather than asked for as mono.
+/* Standard I2S: captured as stereo and halved here, rather than asked for as
+ * mono. (PDM is captured mono: the receiver has no such register pair.)
  *
  * I2S_SLOT_MODE_MONO makes the driver set rx_mono and rx_mono_fst_vld
  * (i2s_hal.c:185) on top of the channel mask, and the two together produced a
@@ -115,7 +134,7 @@ static const char *TAG = "audio";
  *
  * Both slots and three input frames per output sample, so one 20 ms frame is
  * 960 stereo pairs in and 320 mono samples out. */
-#define CAPTURE_SAMPLES (READ_SAMPLES * DECIMATE * 2)
+#define CAPTURE_SAMPLES (READ_SAMPLES * DECIMATE * SLOTS)
 
 /* The capture task never touches the transport, so it needs only enough
  * for logging. The send task descends through SCTP, DTLS and mbedtls and
@@ -159,6 +178,28 @@ typedef struct {
 
 static i2s_chan_handle_t s_rx;
 static QueueHandle_t s_frames;
+
+#if MIC_PDM
+/* A one-pole DC blocker, y = x - x[-1] + R * y[-1], corner about 13 Hz.
+ *
+ * The S3's PDM receiver has no high-pass (SOC_I2S_SUPPORTS_PDM_RX_HP_FILTER is
+ * not set for this part), and on the XIAO the mean wandered between -1000 and
+ * +550 from one second to the next. That is inaudible as a tone and audible
+ * through u-law, whose fine steps are all near zero: around 0 a step is 2
+ * counts, around 1000 it is 32, so quiet sound riding on the offset came out
+ * as static, and the offset moving came out as clicks. The S3-EYE's I2S
+ * microphone removes DC itself, so this is the PDM path's alone. */
+static int16_t dc_block(int16_t in)
+{
+    static float x1, y1;
+    float y = (float) in - x1 + 0.995f * y1;
+    x1 = (float) in;
+    y1 = y;
+    if (y > 32767.0f)  return 32767;
+    if (y < -32768.0f) return -32768;
+    return (int16_t) y;
+}
+#endif
 /* Subscribers, framing and fan-out live in bitbang_stream; what is left here
  * is the microphone. */
 static bb_stream_t *s_stream;
@@ -277,7 +318,8 @@ static void audio_capture_task(void *arg)
     size_t fill = 0;
     int64_t sumsq = 0, sum = 0;
     int32_t peak = 0, lo = INT16_MAX, hi = INT16_MIN;
-    uint32_t n = 0, zeros = 0, dups = 0;
+    uint32_t n = 0, zeros = 0, dups = 0, jumps = 0;
+    int32_t prev = 0;
     int64_t win_t0 = esp_timer_get_time();
     int64_t slot_sum[2] = { 0, 0 }, slot_sq[2] = { 0, 0 };
     uint32_t slot_n = 0;
@@ -297,9 +339,9 @@ static void audio_capture_task(void *arg)
 
         /* Dumped before the slots are separated, because how the two
          * interleave is exactly what the dump is for. */
-        size_t frames = (got / sizeof(int16_t)) / 2;
+        size_t frames = (got / sizeof(int16_t)) / SLOTS;
         if (!dumped && frames > 0) {
-            dumped = dump_samples(raw, frames * 2);
+            dumped = dump_samples(raw, frames * SLOTS);
         }
 
         /* Keep the microphone's slot, and average each run of DECIMATE input
@@ -318,8 +360,8 @@ static void audio_capture_task(void *arg)
         for (size_t i = 0; i < count; i++) {
             int32_t acc = 0;
             for (size_t k = 0; k < DECIMATE; k++) {
-                int32_t a = raw[2 * (i * DECIMATE + k)];
-                int32_t b = raw[2 * (i * DECIMATE + k) + 1];
+                int32_t a = raw[SLOTS * (i * DECIMATE + k)];
+                int32_t b = SLOTS == 2 ? raw[SLOTS * (i * DECIMATE + k) + 1] : 0;
                 /* Both slots are tracked so the window can tell which one is
                  * carrying signal. Variance, not energy: the unused slot on
                  * this board sits at 0x8000, and a stuck rail has enormous
@@ -330,6 +372,9 @@ static void audio_capture_task(void *arg)
                 acc += a;
             }
             pcm[i] = (int16_t) (acc / DECIMATE);
+#if MIC_PDM
+            pcm[i] = dc_block(pcm[i]);
+#endif
         }
         slot_n += count * DECIMATE;
 
@@ -343,6 +388,13 @@ static void audio_capture_task(void *arg)
              * correct and half the bandwidth is gone. Quiet audio repeats
              * sometimes, so this is a proportion rather than a flag. */
             if (i > 0 && v == pcm[i - 1]) dups++;
+            /* A click is a step no microphone produces at 16 kHz. Counted, so
+             * a click heard at the far end can be told apart from one made
+             * here: zero jumps with clicks still audible is the transport or
+             * the renderer. Across read boundaries too, which is where a
+             * dropped or repeated DMA buffer would put one. */
+            if (abs(v - prev) > 8000) jumps++;
+            prev = v;
             if (v < lo) lo = v;
             if (v > hi) hi = v;
             if (v < 0) v = -v;
@@ -440,13 +492,13 @@ static void audio_capture_task(void *arg)
          * symptom was reads timing out -- so the number that would have named
          * it immediately is worth printing. */
         ESP_LOGW(TAG, "%u samples at %.0f Hz: peak %d, rms %.0f (%.1f dBFS), "
-                      "min %d, max %d, mean %.1f, %u%% repeats | %u sent, %u failed, "
+                      "min %d, max %d, mean %.1f, %u%% repeats, %u jumps | %u sent, %u failed, "
                       "%u queue-dropped, send avg %.1f ms worst %u ms "
                       "[lock %u ms, transport %.1f ms avg / %u ms worst over %u], "
                       "stack %u of %u free",
                  (unsigned) n, hz, (int) peak, rms, dbfs,
                  (int) lo, (int) hi, (double) sum / (double) n,
-                 (unsigned) (100 * dups / n),
+                 (unsigned) (100 * dups / n), (unsigned) jumps,
                  (unsigned) tx.frames_sent, (unsigned) tx.chunks_dropped,
                  (unsigned) s_queue_dropped,
                  send_n ? (double) send_total / send_n / 1000.0 : 0.0,
@@ -478,7 +530,7 @@ static void audio_capture_task(void *arg)
          * kept slot reads tens and the other reads tens of thousands, and
          * which is the microphone is obvious to a person and evidently not to
          * a threshold. */
-        if (slot_n > 0) {
+        if (SLOTS == 2 && slot_n > 0) {
             static bool said;
             if (!said) {
                 said = true;
@@ -494,7 +546,7 @@ static void audio_capture_task(void *arg)
         peak = 0;
         lo = INT16_MAX;
         hi = INT16_MIN;
-        n = zeros = dups = 0;
+        n = zeros = dups = jumps = 0;
         s_queue_dropped = 0;
         /* Subtracting what was printed rather than zeroing, so sends that
            landed between the snapshot and here are counted in the next
@@ -589,6 +641,24 @@ esp_err_t audio_stream_start(void)
         return err;
     }
 
+#if MIC_PDM
+    i2s_pdm_rx_config_t cfg = {
+        .clk_cfg  = I2S_PDM_RX_CLK_DEFAULT_CONFIG(CAPTURE_RATE),
+        .slot_cfg = I2S_PDM_RX_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT,
+                                                   I2S_SLOT_MODE_MONO),
+        .gpio_cfg = {
+            .clk = MIC_PDM_CLK_GPIO,
+            .din = MIC_PDM_DIN_GPIO,
+            .invert_flags = { .clk_inv = false },
+        },
+    };
+
+    err = i2s_channel_init_pdm_rx_mode(s_rx, &cfg);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "i2s_channel_init_pdm_rx_mode: %s", esp_err_to_name(err));
+        return err;
+    }
+#else
     i2s_std_config_t cfg = {
         .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(CAPTURE_RATE),
         /* Stereo on purpose; see CAPTURE_SAMPLES. Both slots are captured and
@@ -611,16 +681,22 @@ esp_err_t audio_stream_start(void)
         ESP_LOGE(TAG, "i2s_channel_init_std_mode: %s", esp_err_to_name(err));
         return err;
     }
+#endif
     err = i2s_channel_enable(s_rx);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "i2s_channel_enable: %s", esp_err_to_name(err));
         return err;
     }
 
+#if MIC_PDM
+    ESP_LOGW(TAG, "PDM microphone on clk %d, din %d: %d Hz mono, u-law",
+             MIC_PDM_CLK_GPIO, MIC_PDM_DIN_GPIO, SAMPLE_RATE);
+#else
     ESP_LOGW(TAG, "microphone on bclk %d, ws %d, din %d: %d Hz stereo in, "
                   "%d Hz mono out, u-law",
              MIC_I2S_BCLK_GPIO, MIC_I2S_WS_GPIO, MIC_I2S_DIN_GPIO,
              CAPTURE_RATE, SAMPLE_RATE);
+#endif
 
     s_frames = xQueueCreate(AUDIO_QUEUE_DEPTH, sizeof(audio_frame_t));
     if (s_frames == NULL) {

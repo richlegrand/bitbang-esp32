@@ -107,6 +107,12 @@
 #define HREF_GPIO_NUM  47
 #define PCLK_GPIO_NUM  13
 
+/* The Sense board's microphone is PDM: a clock and a data line, no word
+ * select. Seeed's own examples open it with I2S.setPinsPdmRx(42, 41), clock
+ * first. Neither pin is the camera's. */
+#define MIC_PDM_CLK_GPIO   42
+#define MIC_PDM_DIN_GPIO   41
+
 #elif defined(CAMERA_MODEL_WROVER_KIT)
 /* ESP-WROVER-KIT with the camera daughterboard. */
 #define PWDN_GPIO_NUM  -1

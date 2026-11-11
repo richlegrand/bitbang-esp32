@@ -76,7 +76,7 @@ config BITBANG_AUDIO_STREAM
     bool "Capture the microphone and send it as cam/audio"
     default n
     help
-        Capture from the onboard I2S microphone, u-law encode it, and send it
+        Capture from the onboard microphone, u-law encode it, and send it
         on its own data channel as the audio component of the cam
         presentation. Also logs peak, RMS, min, max and mean once a second,
         which is what distinguishes a dead microphone from a transport problem
@@ -85,7 +85,7 @@ config BITBANG_AUDIO_STREAM
         A listener has to subscribe before anything is sent, so declaring the
         channel costs a channel per session and nothing else.
 
-        Needs a board whose microphone pins are declared in board_config.h.
-        Only the ESP32-S3-EYE has them so far.
+        Needs a board whose microphone pins are declared in board_config.h:
+        so far the ESP32-S3-EYE (I2S) and the XIAO ESP32S3 Sense (PDM).
 
 endmenu
