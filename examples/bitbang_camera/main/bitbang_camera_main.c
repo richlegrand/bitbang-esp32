@@ -222,16 +222,6 @@ void app_main(void)
         ESP_ERROR_CHECK(nvs_flash_erase());
         ESP_ERROR_CHECK(nvs_flash_init());
     }
-#if CONFIG_BITBANG_CAMERA_AP_TEST
-    /* bb_wifi's namespace, so boot has only the build's network to try. */
-    nvs_handle_t wh;
-    if (nvs_open("bb_wifi", NVS_READWRITE, &wh) == ESP_OK) {
-        nvs_erase_all(wh);
-        nvs_commit(wh);
-        nvs_close(wh);
-    }
-    ESP_LOGW(TAG, "AP test build: stored network forgotten");
-#endif
 
     /* The build's ELF hash, not its compile time. IDF only recompiles the
      * app descriptor when its own source changes, so the "Compile time" in
@@ -255,9 +245,6 @@ void app_main(void)
 #if !CONFIG_BITBANG_HTTPD_DIRECT
     cfg.bridge_host    = "127.0.0.1";
     cfg.bridge_port    = 80;
-#endif
-#if CONFIG_BITBANG_CAMERA_AP_TEST
-    cfg.ap_after_ms    = 30 * 1000;
 #endif
 
     /* nvs, identity, and the network. Returns with an address. */

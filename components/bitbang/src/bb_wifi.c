@@ -132,7 +132,11 @@ static int64_t now_ms(void) { return esp_timer_get_time() / 1000; }
  * after it. */
 static uint32_t ap_after_ms(void)
 {
+#if CONFIG_BITBANG_WIFI_AP_TEST
+    return 30 * 1000;
+#else
     return s.cfg->ap_after_ms ? s.cfg->ap_after_ms : 5 * 60 * 1000;
+#endif
 }
 
 static void notify(bitbang_net_state_t st)
@@ -274,6 +278,16 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 static void load_stored(void)
 {
     nvs_handle_t h;
+#if CONFIG_BITBANG_WIFI_AP_TEST
+    /* Only this namespace: the identity and settings survive. */
+    if (nvs_open(NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
+        nvs_erase_all(h);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+    ESP_LOGW(TAG, "access point test build: stored network forgotten, "
+                  "access point after 30 s");
+#endif
     if (nvs_open(NVS_NS, NVS_READONLY, &h) != ESP_OK) {
         return;     /* nothing stored yet: the ordinary first boot */
     }
