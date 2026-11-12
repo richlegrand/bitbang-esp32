@@ -24,6 +24,7 @@
 
 #include "esp_log.h"
 #include "nvs_flash.h"
+#include "bootloader_random.h"
 
 #include "bb_wifi.h"
 
@@ -71,8 +72,25 @@ esp_err_t bitbang_init(const bitbang_config_t *cfg)
     }
 
     /* Before anything reads the uid. On a blank device this generates a
-     * keypair, which is slow enough to be worth the line it logs. */
+     * keypair, which is slow enough to be worth the line it logs.
+     *
+     * The key is only as good as the RNG, and mbedtls's entropy here is
+     * esp_fill_random() and nothing else (mbedtls/port/esp_hardware.c).
+     * ESP-IDF calls that pseudo-random once the app is running, until the
+     * radio starts or the SAR ADC noise source is re-enabled (random.rst).
+     * On the owned path the radio is not up yet, so the noise source is
+     * turned on for the duration, and off again before bb_wifi_up: it shares
+     * the ADC with Wi-Fi. With an app's own netif the radio is normally
+     * already running, which is entropy enough, and enabling the source
+     * then would fight it. */
+    bool noise = (s_cfg.netif == NULL);
+    if (noise) {
+        bootloader_random_enable();
+    }
     err = bitbang_identity_init();
+    if (noise) {
+        bootloader_random_disable();
+    }
     if (err != ESP_OK) {
         return err;
     }

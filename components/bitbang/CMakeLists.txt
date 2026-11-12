@@ -11,5 +11,5 @@ idf_component_register(
     REQUIRES bitbang_signaling bitbang_stream bitbang_httpd bitbang_settings
              bitbang_console bitbang_ota app_webrtc kvs_webrtc
              esp_wifi esp_netif esp_event nvs_flash
-             esp_http_server esp_timer json lwip
+             esp_http_server esp_timer json lwip bootloader_support
 )
