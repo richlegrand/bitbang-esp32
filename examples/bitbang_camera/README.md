@@ -32,14 +32,17 @@ AI-Thinker ESP32-CAM, Seeed XIAO ESP32S3 Sense, ESP-WROVER-KIT, or Custom with
 your own pins. `sdkconfig.defaults` also names the S3-EYE's chip, flash size,
 PSRAM mode and console port; change those to match.
 
-The XIAO has its own file in `boards/`, which the build adds on top of
-`sdkconfig.defaults`. Give it its own build folder and sdkconfig so the two
-boards' builds don't overwrite each other:
+Two boards have their own file in `boards/`, which the build adds on top of
+`sdkconfig.defaults`: `xiao_esp32s3_sense` and `esp32s3_cam`, for the generic
+ESP32-S3-CAM boards that copy Freenove's ESP32-S3 WROOM CAM. That one uses the
+S3-EYE's camera pins and has no microphone. Give each board its own build
+folder and sdkconfig so their builds don't overwrite each other:
 
     idf.py -B build-xiao -D SDKCONFIG=$PWD/sdkconfig.board-xiao \
            -D BITBANG_BOARD=xiao_esp32s3_sense flash monitor
 
-The S3-EYE and the XIAO are tested, camera and microphone; the others are not.
+Tested: the S3-EYE and the XIAO, camera and microphone, and an ESP32-S3-CAM,
+camera. The others are not.
 
 ## Opening it
 
