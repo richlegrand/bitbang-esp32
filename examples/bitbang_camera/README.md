@@ -47,7 +47,7 @@ camera. The others are not.
 
 The classic ESP32-CAM (AI-Thinker's) has a board file too, `esp32cam`, and needs
 `-D IDF_TARGET=esp32` as well, since `sdkconfig.defaults` names the S3. It
-works with one viewer at about 170 KB/s, against the S3's 290. See the file
+works with one viewer at about 250 KB/s, against the S3's 290. See the file
 for what was measured.
 
 `BITBANG_BOARD` takes several names, comma-separated, layered in order. If the

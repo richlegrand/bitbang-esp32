@@ -10,14 +10,22 @@
 # PSRAM, of which this chip maps 4. At 40 MHz flash and PSRAM: 8.6 h stable,
 # internal heap flat at 74 KB, no errors, but 72-79 KB/s whatever the frame
 # size, and a 390-600 ms SCTP round trip (60 ms on an S3, same network). At
-# 80 MHz: 171 KB/s and a 200 ms round trip, the heap unchanged. The S3 does
-# about 290 KB/s.
+# 80 MHz: 171 KB/s and a 200 ms round trip, the heap unchanged. With QIO flash
+# as well (and esp32_rev3): 248 KB/s, 126 ms, 25 fps at 10 KB frames, which is
+# the camera's capture rate, so the transport is no longer the limit there.
+# The S3 does about 290 KB/s.
 CONFIG_IDF_TARGET="esp32"
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 # Flash and PSRAM at 80 MHz, as on the S3; the original ESP32 needs the two
 # together. At 40 MHz every flash cache miss and PSRAM access (frames, mbedTLS,
 # SCTP) runs at half speed, and the stack is far larger than the 32 KB cache.
 CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
+# Quad I/O: flash reads over four data lines instead of two, so a cache miss
+# fills twice as fast. The module wires all four (GPIO 6-11). The flash header
+# still says dio; the bootloader switches to QIO, and logs "SPI Mode: QIO".
+# A flash chip without quad mode would fail right at boot: build with
+# CONFIG_ESPTOOLPY_FLASHMODE_DIO=y instead.
+CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
 CONFIG_SPIRAM_SPEED_80M=y
 CONFIG_ESP_CONSOLE_UART_DEFAULT=y
 
