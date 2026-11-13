@@ -1,0 +1,25 @@
+# AI-Thinker ESP32-CAM: the original ESP32, 4 MB flash, quad PSRAM, console on
+# UART0 through an external USB-serial adapter. Everything in sdkconfig.defaults
+# that names the S3 is replaced here. The example's defaults name the S3, so the
+# target has to be given on the command line too:
+#
+#   idf.py -B build-esp32cam -D SDKCONFIG=$PWD/sdkconfig.board-esp32cam \
+#          -D IDF_TARGET=esp32 -D BITBANG_BOARD=esp32cam flash monitor
+#
+# Run for 8.6 h with one viewer (2026-11-13): stable, internal heap flat at
+# 74 KB, no errors. Slow: the data channel's round trip was 390-600 ms against
+# 60 ms on an S3 on the same network, so the 48 KB send buffer caps it near
+# 100 KB/s and many captured frames are replaced before they are sent. The
+# unit had an OV3660 and 8 MB of PSRAM, of which this chip maps 4.
+CONFIG_IDF_TARGET="esp32"
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_SPIRAM_SPEED_40M=y
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+
+# Two app slots of 1.94 MB each; see partitions/ota_4mb.csv.
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="../../partitions/ota_4mb.csv"
+CONFIG_PARTITION_TABLE_FILENAME="../../partitions/ota_4mb.csv"
+
+CONFIG_BITBANG_CAMERA_MODEL_AI_THINKER=y
+# No microphone; and on this chip the camera driver uses I2S0 itself.
+# CONFIG_BITBANG_AUDIO_STREAM is not set

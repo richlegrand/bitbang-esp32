@@ -32,8 +32,8 @@ AI-Thinker ESP32-CAM, Seeed XIAO ESP32S3 Sense, ESP-WROVER-KIT, or Custom with
 your own pins. `sdkconfig.defaults` also names the S3-EYE's chip, flash size,
 PSRAM mode and console port; change those to match.
 
-Two boards have their own file in `boards/`, which the build adds on top of
-`sdkconfig.defaults`: `xiao_esp32s3_sense` and `esp32s3_cam`, for the generic
+Other S3 boards have their own file in `boards/`, which the build adds on top
+of `sdkconfig.defaults`: `xiao_esp32s3_sense` and `esp32s3_cam`, for the generic
 ESP32-S3-CAM boards that copy Freenove's ESP32-S3 WROOM CAM. That one uses the
 S3-EYE's camera pins and has no microphone. Give each board its own build
 folder and sdkconfig so their builds don't overwrite each other:
@@ -43,6 +43,11 @@ folder and sdkconfig so their builds don't overwrite each other:
 
 Tested: the S3-EYE and the XIAO, camera and microphone, and an ESP32-S3-CAM,
 camera. The others are not.
+
+The original AI-Thinker ESP32-CAM has a board file too, `esp32cam`, and needs
+`-D IDF_TARGET=esp32` as well, since `sdkconfig.defaults` names the S3. It
+works with one viewer and is slow: the classic chip sends at a fraction of
+the S3's rate. See the file for what was measured.
 
 ## Opening it
 
