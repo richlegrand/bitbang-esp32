@@ -460,6 +460,15 @@ static void video_task(void *arg)
     int64_t win_t0 = esp_timer_get_time();
     uint32_t frames = 0, win_frames = 0;
 
+    /* A short window beside the long one: delivered frames and bytes every
+     * 5 s, counted here rather than from the stream's stats, which the long
+     * window takes and resets. The long window stays the one to read trends
+     * from (see STATS_WINDOW); this one is for what the long one averages
+     * away -- how fast a stream gets going, and comparing two builds at
+     * matching frame sizes. */
+    int64_t s5_t0 = 0;
+    uint32_t s5_frames = 0, s5_bytes = 0;
+
     for (;;) {
         camera_fb_t *fb = slot_take();
         if (fb == NULL) {
@@ -496,9 +505,30 @@ static void video_task(void *arg)
                                BB_STREAM_FLAG_KEYFRAME) > 0) {
                 frames++;
                 win_frames++;
+                s5_frames++;
+                s5_bytes += fb->len;
             }
         }
         esp_camera_fb_return(fb);
+
+        if (watching) {
+            int64_t now = esp_timer_get_time();
+            if (s5_t0 == 0) {
+                s5_t0 = now;
+            } else if (now - s5_t0 >= 5000000) {
+                double secs = (now - s5_t0) / 1e6;
+                ESP_LOGI(TAG, "video 5s: %.1f fps, %.0f KB/s, %.1f KB/frame",
+                         s5_frames / secs, s5_bytes / 1024.0 / secs,
+                         s5_frames ? s5_bytes / 1024.0 / s5_frames : 0.0);
+                s5_t0 = now;
+                s5_frames = 0;
+                s5_bytes = 0;
+            }
+        } else {
+            s5_t0 = 0;              /* restart when someone watches again */
+            s5_frames = 0;
+            s5_bytes = 0;
+        }
 
         if (win_frames >= STATS_WINDOW) {
             int64_t now = esp_timer_get_time();
