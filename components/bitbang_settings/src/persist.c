@@ -393,7 +393,7 @@ static void apply_wanted(size_t index, bitbang_settings_init_t init,
 {
     for (size_t i = 0; i < s_tables[index].count; i++) {
         const bitbang_setting_t *s = &s_tables[index].settings[i];
-        char saved[VALUE_MAX], now[VALUE_MAX];
+        char saved[VALUE_MAX], now[VALUE_MAX] = "";
         const char *wanted = NULL;
         bool from_store = false;
 
@@ -440,6 +440,11 @@ static void apply_wanted(size_t index, bitbang_settings_init_t init,
         char err_msg[BITBANG_SETTINGS_ERR_MAX] = "";
         if (bb_setting_apply(s, v, err_msg, sizeof(err_msg)) == ESP_OK) {
             ++*(from_store ? restored : applied);
+            /* Named, not only counted. "1 restored" said something was put
+             * back but not what, and a camera that came up at the wrong size
+             * could not be explained from the log because of it. */
+            ESP_LOGI(TAG, "%s: %s %s (was %s)", s->key,
+                     from_store ? "restored" : "default", wanted, now[0] ? now : "unreadable");
         } else {
             ++*refused;
             ESP_LOGW(TAG, "%s: %s value \"%s\" refused: %s", s->key,

@@ -394,8 +394,12 @@ static const char *framesize_get(void)
         }
     }
     /* A size the sensor was left in that this list does not offer -- possible,
-     * since the driver knows more of them than are worth exposing. */
-    return "VGA";
+     * since the driver knows more of them than are worth exposing. Not "VGA":
+     * that is also the declared default, so an unknown state read as "already
+     * at the default" and registration skipped applying it, leaving the sensor
+     * wherever it was while the page said VGA. A name that is no choice never
+     * matches anything wanted, so the wanted size is always applied. */
+    return "unknown";
 }
 
 static esp_err_t framesize_set(const char *v, char *err, size_t errlen)
