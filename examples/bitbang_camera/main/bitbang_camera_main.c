@@ -24,6 +24,10 @@
 #include "esp_timer.h"
 #include "esp_log.h"
 #include "esp_heap_caps.h"
+#include "soc/soc_caps.h"
+#if SOC_TEMP_SENSOR_SUPPORTED
+#include "driver/temperature_sensor.h"
+#endif
 #include "esp_wifi.h"
 #include "esp_event.h"
 #include "esp_netif.h"
@@ -194,6 +198,27 @@ static void on_state(bitbang_protocol_state_t state, void *user)
 }
 
 /* Internal DRAM and PSRAM, current free and lowest ever seen. */
+#if SOC_TEMP_SENSOR_SUPPORTED
+/* The chip's own temperature, on the same line as memory. It reads the die,
+ * not the board or the camera, and is only as accurate as the factory offset
+ * the driver takes from eFuse (it logs "Calibration failed" when a chip has
+ * none), so read it as a trend over a run rather than an absolute number. It
+ * is here because a XIAO streaming for an hour started losing frames at the
+ * sensor and on the radio, and heat was the leading suspect with nothing to
+ * measure it. Range 20-100 C: a board that is streaming is warm. */
+static temperature_sensor_handle_t s_tsens;
+
+static void tsens_start(void)
+{
+    temperature_sensor_config_t cfg = TEMPERATURE_SENSOR_CONFIG_DEFAULT(20, 100);
+    if (temperature_sensor_install(&cfg, &s_tsens) != ESP_OK ||
+        temperature_sensor_enable(s_tsens) != ESP_OK) {
+        ESP_LOGW(TAG, "no chip temperature: the sensor did not start");
+        s_tsens = NULL;
+    }
+}
+#endif
+
 static void heap_report(const char *tag)
 {
     size_t i_free = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
@@ -203,10 +228,18 @@ static void heap_report(const char *tag)
     size_t p_min  = heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM);
     size_t p_tot  = heap_caps_get_total_size(MALLOC_CAP_SPIRAM);
 
-    ESP_LOGI(TAG, "%s: internal %u/%u free (low %u) | psram %u/%u free (low %u)",
+    char temp[24] = "";
+#if SOC_TEMP_SENSOR_SUPPORTED
+    float c;
+    if (s_tsens != NULL && temperature_sensor_get_celsius(s_tsens, &c) == ESP_OK) {
+        snprintf(temp, sizeof(temp), " | chip %.1f C", c);
+    }
+#endif
+
+    ESP_LOGI(TAG, "%s: internal %u/%u free (low %u) | psram %u/%u free (low %u)%s",
              tag,
              (unsigned) i_free, (unsigned) i_tot, (unsigned) i_min,
-             (unsigned) p_free, (unsigned) p_tot, (unsigned) p_min);
+             (unsigned) p_free, (unsigned) p_tot, (unsigned) p_min, temp);
 }
 
 void app_main(void)
@@ -232,6 +265,9 @@ void app_main(void)
         snprintf(build_id + i * 2, 3, "%02x", desc->app_elf_sha256[i]);
     }
     ESP_LOGI(TAG, "BitBang camera, build %s", build_id);
+#if SOC_TEMP_SENSOR_SUPPORTED
+    tsens_start();
+#endif
 
     /* Early, so the clock on a bad update starts before anything that could
      * hang. Arms nothing unless this image arrived by OTA and is unaccepted. */
