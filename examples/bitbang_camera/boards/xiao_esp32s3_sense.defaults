@@ -2,3 +2,9 @@
 # console on the USB-C port's USB-serial-JTAG. Everything in sdkconfig.defaults
 # already matches it except the camera's pins.
 CONFIG_BITBANG_CAMERA_MODEL_XIAO_ESP32S3=y
+
+# Quad I/O flash, as on the ESP32-CAM, where it took throughput from 168 KB/s
+# to 248. The XIAO's flash is quad; the header still says dio and the
+# bootloader switches, logging "SPI Mode: QIO". A flash chip without quad mode
+# fails right at boot.
+CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
