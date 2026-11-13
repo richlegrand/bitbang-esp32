@@ -6,14 +6,19 @@
 #   idf.py -B build-esp32cam -D SDKCONFIG=$PWD/sdkconfig.board-esp32cam \
 #          -D IDF_TARGET=esp32 -D BITBANG_BOARD=esp32cam flash monitor
 #
-# Run for 8.6 h with one viewer (2026-11-13): stable, internal heap flat at
-# 74 KB, no errors. Slow: the data channel's round trip was 390-600 ms against
-# 60 ms on an S3 on the same network, so the 48 KB send buffer caps it near
-# 100 KB/s and many captured frames are replaced before they are sent. The
-# unit had an OV3660 and 8 MB of PSRAM, of which this chip maps 4.
+# Measured with one viewer (2026-11-13), on a unit with an OV3660 and 8 MB of
+# PSRAM, of which this chip maps 4. At 40 MHz flash and PSRAM: 8.6 h stable,
+# internal heap flat at 74 KB, no errors, but 72-79 KB/s whatever the frame
+# size, and a 390-600 ms SCTP round trip (60 ms on an S3, same network). At
+# 80 MHz: 171 KB/s and a 200 ms round trip, the heap unchanged. The S3 does
+# about 290 KB/s.
 CONFIG_IDF_TARGET="esp32"
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
-CONFIG_SPIRAM_SPEED_40M=y
+# Flash and PSRAM at 80 MHz, as on the S3; the original ESP32 needs the two
+# together. At 40 MHz every flash cache miss and PSRAM access (frames, mbedTLS,
+# SCTP) runs at half speed, and the stack is far larger than the 32 KB cache.
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
+CONFIG_SPIRAM_SPEED_80M=y
 CONFIG_ESP_CONSOLE_UART_DEFAULT=y
 
 # Two app slots of 1.94 MB each; see partitions/ota_4mb.csv.
