@@ -56,10 +56,14 @@ config BITBANG_URL_QR
     default y
     help
         BitBang prints the device's URL in a box each time it registers with
-        the signaling server. With this on, the first
-        registration after a boot also prints the URL as a QR code, for a
-        phone to scan off the serial monitor. It is drawn for a dark
-        terminal: light modules are the printed blocks.
+        the signaling server. With this on, the first registration after a
+        boot also prints the URL as a QR code, for a phone to scan off the
+        serial monitor. It is drawn for a dark terminal: light modules are the
+        printed blocks.
+
+        This is the default for bitbang_config_t.print_qr; an app can set
+        that field itself, and print_url beside it. For a display of the
+        app's own, bitbang_url gives the URL and bitbang_qr its QR code.
 
         The URL includes the access code, so the QR code is as much the
         device's key as the printed URL is. Both also land in the console

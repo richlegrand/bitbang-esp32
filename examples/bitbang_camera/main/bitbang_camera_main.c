@@ -266,7 +266,7 @@ void app_main(void)
     watch_probation();
 
     bitbang_config_t cfg = BITBANG_CONFIG_DEFAULT();
-    cfg.on_state       = on_state;      /* to print the URL and pairing code */
+    cfg.on_state       = on_state;      /* to know when it registers */
     cfg.on_message     = on_message;
 
     /* nvs, identity, and the network. Returns with an address. */

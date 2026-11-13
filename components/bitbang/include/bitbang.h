@@ -24,6 +24,7 @@
 #include <stdint.h>
 #include "esp_err.h"
 #include "esp_netif.h"
+#include "sdkconfig.h"
 #include "bitbang_protocol.h"
 
 #ifdef __cplusplus
@@ -48,6 +49,7 @@ typedef struct {
 
 typedef void (*bitbang_net_cb_t)(bitbang_net_state_t state,
                                  const bitbang_net_info_t *info, void *user);
+
 
 typedef struct {
     /* NULL: BitBang owns Wi-Fi. It connects to the network stored in settings
@@ -108,8 +110,9 @@ typedef struct {
 
     /* Watch connection state and inbound control messages, without owning
      * the callbacks -- app_webrtc installs the real handlers, and these are
-     * called after it. Printing the device URL and pairing code once
-     * registration lands is the usual reason.
+     * called after it. Knowing when registration lands is the usual reason:
+     * on CONNECTED the device is reachable at bitbang_url(), and the library
+     * has printed it (print_url, below).
      *
      * Here rather than a call of your own because the window is narrow and
      * entirely inside bitbang_start: the observer has to go in after
@@ -144,7 +147,27 @@ typedef struct {
      * point, or starts blinking. Called with observer_user. May be called from
      * inside bitbang_init, which is where provisioning happens. */
     bitbang_net_cb_t on_net;
+
+    /* -- the device's URL, at each registration with the signaling server -- */
+
+    /* Print it on the console in a box. printf, so no log level hides it.
+     * Default true. */
+    bool print_url;
+
+    /* Print it as a QR code too, the first time after each boot, drawn for a
+     * dark terminal. Default: BITBANG_URL_QR in menuconfig (on).
+     *
+     * For a display or a label of the app's own, see bitbang_url and
+     * bitbang_qr. No pairing code here or there yet: nothing verifies a
+     * second code, so offering one would offer nothing. */
+    bool print_qr;
 } bitbang_config_t;
+
+#if CONFIG_BITBANG_URL_QR
+#define BITBANG_PRINT_QR_DEFAULT true
+#else
+#define BITBANG_PRINT_QR_DEFAULT false
+#endif
 
 #define BITBANG_CONFIG_DEFAULT() (bitbang_config_t){  \
     .netif = NULL,                                    \
@@ -155,6 +178,8 @@ typedef struct {
     .bridge_host = "127.0.0.1",                       \
     .bridge_port = 80,                                \
     .connect_timeout_ms = 10000,                      \
+    .print_url = true,                                \
+    .print_qr = BITBANG_PRINT_QR_DEFAULT,             \
 }
 
 /*
@@ -221,6 +246,40 @@ esp_err_t bitbang_init(const bitbang_config_t *cfg);
  * owned path, so the handle cannot exist when init is called.
  */
 esp_err_t bitbang_start(void *local_server);
+
+/*
+ * The device's URL, https://<server>/<uid>#<access code>, into buf. Returns
+ * its length, as snprintf does, so a short buf is detectable. Valid from
+ * bitbang_init on: the identity exists by then, though the device is only
+ * reachable at it once on_state has reported CONNECTED.
+ *
+ * The access code is in it, so whatever shows it grants access to the
+ * device, as the printed URL does.
+ */
+size_t bitbang_url(char *buf, size_t cap);
+
+/*
+ * The same URL as a QR code, for an app to draw on a display or a label at
+ * whatever scale suits it: a new array of size*size bytes, row by row, 1 where
+ * a module is dark, which the caller frees. *size is set to the modules per
+ * side, 33 for a URL of ours (so 1089 bytes, from PSRAM where there is some).
+ *
+ *     int n;
+ *     uint8_t *qr = bitbang_qr(&n);
+ *     if (qr != NULL) {
+ *         for (int y = 0; y < n; y++)
+ *             for (int x = 0; x < n; x++)
+ *                 if (qr[y * n + x]) draw_square(x, y);
+ *         free(qr);
+ *     }
+ *
+ * Encoded on each call and kept by nobody but the caller, as cJSON_Print does
+ * with its string. Leave a light margin around it, four modules by the
+ * standard; scanners manage with two. NULL, with *size 0, before
+ * bitbang_init, if it cannot be encoded, or if there is no memory. Safe from
+ * any task.
+ */
+uint8_t *bitbang_qr(int *size);
 
 /* The device's uid, and the access code that goes after '#' in its URL.
  * Valid after bitbang_init. */

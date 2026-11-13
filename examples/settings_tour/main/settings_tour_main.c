@@ -66,7 +66,7 @@ void app_main(void)
     ESP_LOGI(TAG, "BitBang settings tour, build %s", build_id);
 
     bitbang_config_t cfg = BITBANG_CONFIG_DEFAULT();
-    cfg.on_state = on_state;      /* to print the URL and pairing code */
+    cfg.on_state = on_state;      /* to print the settings page link */
     ESP_ERROR_CHECK(bitbang_init(&cfg));
 
     /* After bitbang_init, because esp_http_server needs the network stack,

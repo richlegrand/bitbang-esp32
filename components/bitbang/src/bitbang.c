@@ -23,7 +23,11 @@
 #endif
 
 #include <stdio.h>
+#include <stdlib.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "esp_log.h"
+#include "esp_heap_caps.h"
 #include "nvs_flash.h"
 #include "bootloader_random.h"
 #include "qrcode.h"
@@ -43,6 +47,12 @@ static const char *TAG = "bitbang";
 static bitbang_config_t  s_cfg;
 static bool              s_inited;
 
+/* bitbang_qr's, for the length of one call: the encoder's display function
+ * takes no context argument, so this is where it finds the result's home. */
+static SemaphoreHandle_t s_qr_lock;
+static uint8_t          *s_qr_out;
+static int               s_qr_n;
+
 /* The owned network path -- the stored network, Apply, provisioning -- is
  * bb_wifi.c. */
 
@@ -54,6 +64,9 @@ esp_err_t bitbang_init(const bitbang_config_t *cfg)
         return ESP_ERR_INVALID_STATE;
     }
     s_cfg = cfg ? *cfg : BITBANG_CONFIG_DEFAULT();
+    if (s_qr_lock == NULL) {
+        s_qr_lock = xSemaphoreCreateMutex();
+    }
     if (s_cfg.bridge_host == NULL) s_cfg.bridge_host = "127.0.0.1";
     if (s_cfg.bridge_port == 0)    s_cfg.bridge_port = 80;
     if (s_cfg.connect_timeout_ms == 0) s_cfg.connect_timeout_ms = 10000;
@@ -132,7 +145,13 @@ esp_err_t bitbang_init(const bitbang_config_t *cfg)
  * fewer lines. */
 #define QR_BORDER 2
 
-static void print_qr_dark(esp_qrcode_handle_t qr)
+/* Dark at (x, y), with everything outside the symbol light. */
+static bool qr_at(const uint8_t *qr, int n, int x, int y)
+{
+    return x >= 0 && y >= 0 && x < n && y < n && qr[y * n + x];
+}
+
+static void print_qr_dark(const uint8_t *qr, int n)
 {
     static const char *const HALF[4] = {
         " ",            /* neither half light */
@@ -140,37 +159,94 @@ static void print_qr_dark(esp_qrcode_handle_t qr)
         "\u2584",      /* bottom light: lower half block */
         "\u2588",      /* both light: full block */
     };
-    const int n = esp_qrcode_get_size(qr);
     const int lo = -QR_BORDER, hi = n + QR_BORDER;     /* hi is exclusive */
 
     for (int y = lo; y < hi; y += 2) {
         for (int x = lo; x < hi; x++) {
-            /* Outside the symbol is the light quiet zone, which get_module
-             * already reports as not dark; past the bottom edge is the
-             * terminal's own background. */
-            bool top = !esp_qrcode_get_module(qr, x, y);
-            bool bot = (y + 1 < hi) && !esp_qrcode_get_module(qr, x, y + 1);
+            /* Outside the symbol is the light quiet zone; past the bottom
+             * edge is the terminal's own background. */
+            bool top = !qr_at(qr, n, x, y);
+            bool bot = (y + 1 < hi) && !qr_at(qr, n, x, y + 1);
             fputs(HALF[(top ? 1 : 0) | (bot ? 2 : 0)], stdout);
         }
         fputc('\n', stdout);
     }
 }
 
-/* The URL in a box, on every registration, so it stands out from the boot log
- * it used to be one line of; and the first time after a boot, as a QR code
- * under it. Every example printed its own copy of this, each a little
- * different. printf, not ESP_LOG: the log level does not hide it, and a log
- * prefix on every line would break the code apart.
- *
- * No pairing code. Nothing verifies a second code yet, so printing one beside
- * the URL would offer a credential that does nothing. */
-static void print_url(void)
+size_t bitbang_url(char *buf, size_t cap)
 {
-    static bool qr_done;
-    char url[160];
-    snprintf(url, sizeof(url), "https://%s/%s#%s", CONFIG_BITBANG_SERVER,
-             bitbang_identity_uid(), bitbang_identity_access_code());
+    const char *uid = bitbang_identity_uid();
+    const char *code = bitbang_identity_access_code();
+    if (uid == NULL || code == NULL) {
+        if (cap > 0) {
+            buf[0] = '\0';
+        }
+        return 0;
+    }
+    int n = snprintf(buf, cap, "https://%s/%s#%s", CONFIG_BITBANG_SERVER, uid, code);
+    return n < 0 ? 0 : (size_t) n;
+}
 
+/* The encoder hands its result to a display function, then frees it; this
+ * unpacks it, eight modules a byte into one, into a new array. */
+static void qr_copy_out(esp_qrcode_handle_t code)
+{
+    int n = esp_qrcode_get_size(code);
+    uint8_t *m = heap_caps_malloc((size_t) n * (size_t) n,
+                                  MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (m == NULL) {
+        m = malloc((size_t) n * (size_t) n);
+    }
+    if (m == NULL) {
+        return;
+    }
+    for (int y = 0; y < n; y++) {
+        for (int x = 0; x < n; x++) {
+            m[y * n + x] = esp_qrcode_get_module(code, x, y) ? 1 : 0;
+        }
+    }
+    s_qr_out = m;
+    s_qr_n = n;
+}
+
+uint8_t *bitbang_qr(int *size)
+{
+    uint8_t *qr = NULL;
+    int n = 0;
+    char url[160];
+
+    if (s_qr_lock != NULL && bitbang_url(url, sizeof(url)) > 0) {
+        /* The component logs the text it encodes and the largest version it
+         * was allowed, at INFO: the URL a second time, and a "Version 10"
+         * that is not the version drawn. Pinned rather than set, so a log
+         * level chosen on the settings page leaves it quiet. */
+        bitbang_settings_log_pin("QRCODE", ESP_LOG_WARN);
+
+        xSemaphoreTake(s_qr_lock, portMAX_DELAY);
+        s_qr_out = NULL;
+        s_qr_n = 0;
+        esp_qrcode_config_t qc = ESP_QRCODE_CONFIG_DEFAULT();   /* version <= 10, ECC low */
+        qc.display_func = qr_copy_out;
+        if (esp_qrcode_generate(&qc, url) == ESP_OK) {
+            qr = s_qr_out;
+            n = s_qr_n;
+        }
+        s_qr_out = NULL;
+        xSemaphoreGive(s_qr_lock);
+
+        if (qr == NULL) {
+            ESP_LOGW(TAG, "could not encode the URL as a QR code");
+            n = 0;
+        }
+    }
+    if (size != NULL) {
+        *size = n;
+    }
+    return qr;
+}
+
+static void print_box(const char *url)
+{
     char line[200];
     snprintf(line, sizeof(line), "BitBang: open %s", url);
     int w = (int) strlen(line);
@@ -185,21 +261,39 @@ static void print_url(void)
         putchar('-');
     }
     printf("+\n");
+}
 
-#if CONFIG_BITBANG_URL_QR
-    if (!qr_done) {
-        /* The component logs the text it encodes and the largest version it
-         * was allowed, at INFO, just before the code: the URL a second time,
-         * and a "Version 10" that is not the version drawn. Pinned rather than
-         * set, so a log level chosen on the settings page leaves it quiet. */
-        bitbang_settings_log_pin("QRCODE", ESP_LOG_WARN);
-        esp_qrcode_config_t qc = ESP_QRCODE_CONFIG_DEFAULT();
-        qc.display_func = print_qr_dark;
-        qr_done = (esp_qrcode_generate(&qc, url) == ESP_OK);
+/* At each registration: the URL in a box (print_url), and as a QR code the
+ * first time after a boot (print_qr). Every example used to print its own
+ * copy, each a little different, as one log line among the boot's. printf, not
+ * ESP_LOG: the log level does not hide it, and a log prefix on every line
+ * would break the code apart.
+ *
+ * No pairing code. Nothing verifies a second code yet, so printing one beside
+ * the URL would offer a credential that does nothing. */
+static void on_registered(void)
+{
+    static bool qr_printed;
+    char url[160];
+    bitbang_url(url, sizeof(url));
+
+    if (s_cfg.print_url) {
+        print_box(url);
     }
-#endif
-    putchar('\n');
-    fflush(stdout);
+    bool qr_now = s_cfg.print_qr && !qr_printed;
+    if (qr_now) {
+        int n;
+        uint8_t *qr = bitbang_qr(&n);
+        if (qr != NULL) {
+            print_qr_dark(qr, n);
+            free(qr);
+            qr_printed = true;
+        }
+    }
+    if (s_cfg.print_url || qr_now) {
+        putchar('\n');
+        fflush(stdout);
+    }
 }
 
 /* Ahead of the application's own state callback, which still gets every
@@ -209,7 +303,7 @@ static void observe_state(bitbang_protocol_state_t state, void *user)
 {
     (void) user;
     if (state == BITBANG_PROTO_CONNECTED) {
-        print_url();
+        on_registered();
     }
     if (s_cfg.on_state != NULL) {
         s_cfg.on_state(state, s_cfg.observer_user);
