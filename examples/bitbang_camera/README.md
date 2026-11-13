@@ -47,8 +47,15 @@ camera. The others are not.
 
 The classic ESP32-CAM (AI-Thinker's) has a board file too, `esp32cam`, and needs
 `-D IDF_TARGET=esp32` as well, since `sdkconfig.defaults` names the S3. It
-works with one viewer and is slow: the classic chip sends at a fraction of
-the S3's rate. See the file for what was measured.
+works with one viewer at about 170 KB/s, against the S3's 290. See the file
+for what was measured.
+
+`BITBANG_BOARD` takes several names, comma-separated, layered in order. If the
+boot log says `chip revision: v3.x`, add the `esp32_rev3` overlay for about
+16 KB more internal RAM; the image then refuses to boot on an older chip:
+
+    idf.py -B build-esp32cam -D SDKCONFIG=$PWD/sdkconfig.board-esp32cam \
+           -D IDF_TARGET=esp32 -D BITBANG_BOARD=esp32cam,esp32_rev3 flash monitor
 
 ## Opening it
 

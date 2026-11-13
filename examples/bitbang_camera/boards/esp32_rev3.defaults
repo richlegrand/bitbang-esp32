@@ -1,0 +1,16 @@
+# An overlay for an original-ESP32 board whose chip is revision 3 or later
+# (the boot log says "chip revision: v3.x"), layered on the board's own file:
+#
+#   -D BITBANG_BOARD=esp32cam,esp32_rev3
+#
+# Revisions 0-2 have a PSRAM cache bug, and the build works around it with a
+# memory barrier at PSRAM accesses throughout the code
+# (CONFIG_SPIRAM_CACHE_WORKAROUND). Revision 3 fixed it in silicon, so
+# requiring it drops the workaround. An image built with this refuses to boot
+# on an older chip, which is why it is not in the board file itself.
+#
+# Measured on the ESP32-CAM (2026-11-13): no change in throughput (168 KB/s
+# against 171), but the image is 35 KB smaller, and the IRAM that frees goes to
+# the heap: internal free while streaming rose from 74 KB to 90 KB. That is
+# the chip's scarce memory, so it is worth having where the chip allows.
+CONFIG_ESP32_REV_MIN_3=y

@@ -24,11 +24,17 @@ set(SDKCONFIG_DEFAULTS "${BITBANG_SDKCONFIG_DEFAULTS}" "sdkconfig.defaults")
 #
 #   idf.py -B build-xiao -D SDKCONFIG=sdkconfig.board-xiao \
 #          -D BITBANG_BOARD=xiao_esp32s3_sense flash monitor
+#
+# Several names, comma-separated, are layered in order, so a small overlay can
+# go on top of a board: -D BITBANG_BOARD=esp32cam,esp32_rev3.
 if(BITBANG_BOARD)
-    if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/boards/${BITBANG_BOARD}.defaults")
-        message(FATAL_ERROR "no boards/${BITBANG_BOARD}.defaults")
-    endif()
-    list(APPEND SDKCONFIG_DEFAULTS "boards/${BITBANG_BOARD}.defaults")
+    string(REPLACE "," ";" bitbang_boards "${BITBANG_BOARD}")
+    foreach(board ${bitbang_boards})
+        if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/boards/${board}.defaults")
+            message(FATAL_ERROR "no boards/${board}.defaults")
+        endif()
+        list(APPEND SDKCONFIG_DEFAULTS "boards/${board}.defaults")
+    endforeach()
 endif()
 
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sdkconfig.defaults.local")
