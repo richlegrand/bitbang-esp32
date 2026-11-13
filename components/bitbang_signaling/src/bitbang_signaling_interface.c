@@ -404,14 +404,19 @@ static WEBRTC_STATUS bbInit(void *signaling_cfg, void **ppClient)
     }
     /* Stack in PSRAM, control block internal -- the allocation the SDK uses
      * for its own task, so 16 KB does not come out of the internal heap the
-     * session needs. */
+     * session needs.
+     *
+     * MALLOC_CAP_8BIT on both: on the original ESP32, MALLOC_CAP_INTERNAL
+     * alone can return spare IRAM, which takes only 32-bit accesses, and the
+     * first byte FreeRTOS writes into the TCB faults (LoadStoreError). */
     if (g.offer_tcb == NULL) {
-        g.offer_tcb = heap_caps_calloc(1, sizeof(StaticTask_t), MALLOC_CAP_INTERNAL);
+        g.offer_tcb = heap_caps_calloc(1, sizeof(StaticTask_t),
+                                       MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     }
     if (g.offer_stack == NULL) {
         g.offer_stack = heap_caps_calloc_prefer(1, BB_OFFER_STACK, 2,
-                                                MALLOC_CAP_SPIRAM,
-                                                MALLOC_CAP_INTERNAL);
+                                                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT,
+                                                MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     }
     if (g.offer_tcb == NULL || g.offer_stack == NULL) {
         ESP_LOGE(TAG, "offer task buffers alloc failed");
