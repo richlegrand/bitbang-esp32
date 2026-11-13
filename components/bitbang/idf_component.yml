@@ -1,0 +1,5 @@
+## The QR code printed beside the device's URL at registration (see
+## BITBANG_URL_QR). Espressif's packaging of Project Nayuki's qrcodegen, the
+## encoder ESP-IDF's own provisioning example prints with.
+dependencies:
+  espressif/qrcode: "^0.1.0"

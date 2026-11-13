@@ -108,14 +108,9 @@ static const bitbang_setting_t SETTINGS[] = {
 static void on_state(bitbang_protocol_state_t state, void *user)
 {
     (void) user;
-    if (state == BITBANG_PROTO_CONNECTED) {
-        ESP_LOGI(TAG, "open https://%s/%s#%s", CONFIG_BITBANG_SERVER,
-                 bitbang_uid(), bitbang_access_code());
-        const char *code = bitbang_protocol_pairing_code();
-        if (code && code[0]) {
-            ESP_LOGI(TAG, "pairing code %s", code);
-        }
-    } else if (state == BITBANG_PROTO_DISCONNECTED) {
+    /* The URL and pairing code are the library's to print, in a box, when
+     * this reports CONNECTED. */
+    if (state == BITBANG_PROTO_DISCONNECTED) {
         ESP_LOGW(TAG, "signaling: disconnected");
     }
 }

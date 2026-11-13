@@ -40,3 +40,7 @@ CONFIG_PARTITION_TABLE_OFFSET=0x8000
 # allows; "same as default" would cap it at error.
 CONFIG_LOG_DEFAULT_LEVEL_ERROR=y
 CONFIG_LOG_MAXIMUM_LEVEL_INFO=y
+
+# The REPL's console page is the user's screen, and the QR code would be the
+# first thing in its backlog. The URL box stays; `url` prints it again.
+# CONFIG_BITBANG_URL_QR is not set

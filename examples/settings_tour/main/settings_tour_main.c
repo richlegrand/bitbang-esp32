@@ -32,13 +32,8 @@ static void on_state(bitbang_protocol_state_t state, void *user)
         break;
 
     case BITBANG_PROTO_CONNECTED: {
-        const char *code = bitbang_protocol_pairing_code();
+        /* The URL and pairing code are the library's to print, in a box. */
         ESP_LOGI(TAG, "signaling: registered");
-        ESP_LOGI(TAG, "  URL:  https://%s/%s#%s", CONFIG_BITBANG_SERVER,
-                 bitbang_uid(), bitbang_access_code());
-        if (code && code[0]) {
-            ESP_LOGI(TAG, "  code: %s", code);
-        }
         /* The same device, straight to its settings page. */
         ESP_LOGI(TAG, "  settings:  https://%s/%s#%s/*settings",
                  CONFIG_BITBANG_SERVER, bitbang_uid(), bitbang_access_code());

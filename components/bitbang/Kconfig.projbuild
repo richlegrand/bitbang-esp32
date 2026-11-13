@@ -51,6 +51,20 @@ rsource "../bitbang_signaling/Kconfig.in"
 rsource "../bitbang_console/Kconfig.in"
 rsource "../bitbang_ota/Kconfig.in"
 
+config BITBANG_URL_QR
+    bool "Print a QR code of the device's URL when it registers"
+    default y
+    help
+        BitBang prints the device's URL in a box each time it registers with
+        the signaling server. With this on, the first
+        registration after a boot also prints the URL as a QR code, for a
+        phone to scan off the serial monitor. It is drawn for a dark
+        terminal: light modules are the printed blocks.
+
+        The URL includes the access code, so the QR code is as much the
+        device's key as the printed URL is. Both also land in the console
+        page's backlog.
+
 menu "Diagnostics"
 
     config BITBANG_KVS_DEBUG_LOG

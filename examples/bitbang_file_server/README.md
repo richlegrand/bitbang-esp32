@@ -32,9 +32,15 @@ network on the page that opens, and the device remembers it.
 
 ## Opening it
 
-The monitor prints the device's URL once it registers:
+The monitor prints the device's URL in a box once it registers,
 
-    I (22663) bitbang_file_server: open https://test.bitba.ng/<uid>#<code>
+    +---------------------------------------------------------+
+    |  BitBang: open https://test.bitba.ng/<uid>#<code>       |
+    +---------------------------------------------------------+
+
+followed, the first time after each boot, by the same URL as a QR code to
+scan with a phone (drawn for a dark terminal; turn it off with "Print a QR
+code of the device's URL" under BitBang in menuconfig).
 
 The access code after `#` is what grants access, and anyone with it can
 upload and delete files, so share it accordingly.

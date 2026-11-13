@@ -22,14 +22,18 @@ network on the page that opens, and the device remembers it.
 
 ## Opening it
 
-The monitor prints the device's URL once it registers:
+The monitor prints the device's URL in a box once it registers,
 
-    I (7865) hello: open https://test.bitba.ng/<uid>#<code>
-    I (7865) hello: pairing code 123456
+    +---------------------------------------------------------+
+    |  BitBang: open https://test.bitba.ng/<uid>#<code>       |
+    +---------------------------------------------------------+
+
+followed, the first time after each boot, by the same URL as a QR code to
+scan with a phone (drawn for a dark terminal; turn it off with "Print a QR
+code of the device's URL" under BitBang in menuconfig).
 
 Open the URL anywhere. The access code after `#` is what grants access, so
-share the URL only with people who should have the device. The pairing code
-pairs a BitBang command-line client with this device.
+share the URL only with people who should have the device.
 
 The page has a Settings link. The settings page has a Hello tab with the LED
 switch and the free memory, beside BitBang's own Device tab (address, Wi-Fi,

@@ -59,9 +59,15 @@ boot log says `chip revision: v3.x`, add the `esp32_rev3` overlay for about
 
 ## Opening it
 
-The monitor prints the device's URL once it registers:
+The monitor prints the device's URL in a box once it registers,
 
-    I (7865) bitbang_camera: open https://test.bitba.ng/<uid>#<code>
+    +---------------------------------------------------------+
+    |  BitBang: open https://test.bitba.ng/<uid>#<code>       |
+    +---------------------------------------------------------+
+
+followed, the first time after each boot, by the same URL as a QR code to
+scan with a phone (drawn for a dark terminal; turn it off with "Print a QR
+code of the device's URL" under BitBang in menuconfig).
 
 The access code after `#` is what grants access, so share the URL only with
 people who should see the camera.

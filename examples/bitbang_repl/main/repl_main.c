@@ -94,18 +94,15 @@ static int cmd_log(int argc, char **argv)
     return 0;
 }
 
-/* Where this device is, and the code that pairs a CLI with it. Logged when the
- * device connects too, but at INFO, which this REPL keeps quiet. */
+/* Where this device is. The library prints it in a box when the device
+ * registers; this prints it again. No pairing code: nothing verifies a second
+ * code yet, so printing one would offer a credential that does nothing. */
 static int cmd_url(int argc, char **argv)
 {
     (void) argc;
     (void) argv;
     printf("https://%s/%s#%s\n", CONFIG_BITBANG_SERVER, bitbang_uid(),
            bitbang_access_code());
-    const char *code = bitbang_protocol_pairing_code();
-    if (code && code[0]) {
-        printf("pairing code %s\n", code);
-    }
     return 0;
 }
 
@@ -138,7 +135,7 @@ static void register_commands(void)
         { .command = "uptime",  .help = "Time since boot",             .func = cmd_uptime },
         { .command = "version", .help = "What is running",             .func = cmd_version },
         { .command = "log",     .help = "Show or set the log level",   .func = cmd_log },
-        { .command = "url",     .help = "This device's URL and pairing code", .func = cmd_url },
+        { .command = "url",     .help = "This device's URL", .func = cmd_url },
         { .command = "echo",    .help = "Print the arguments",         .func = cmd_echo },
         { .command = "restart", .help = "Restart the device",          .func = cmd_restart },
     };
@@ -228,14 +225,9 @@ static httpd_handle_t page_server_start(void)
 static void on_state(bitbang_protocol_state_t state, void *user)
 {
     (void) user;
-    if (state == BITBANG_PROTO_CONNECTED) {
-        ESP_LOGI(TAG, "reachable at https://%s/%s#%s", CONFIG_BITBANG_SERVER,
-                 bitbang_uid(), bitbang_access_code());
-        const char *code = bitbang_protocol_pairing_code();
-        if (code && code[0]) {
-            ESP_LOGI(TAG, "pairing code %s", code);
-        }
-    } else if (state == BITBANG_PROTO_DISCONNECTED) {
+    /* The URL and pairing code are the library's to print, in a box, when
+     * this reports CONNECTED; `url` prints them again. */
+    if (state == BITBANG_PROTO_DISCONNECTED) {
         ESP_LOGW(TAG, "signaling: disconnected");
     }
 }
@@ -263,15 +255,6 @@ void app_main(void)
     bitbang_settings_log_pin("bb_direct", ESP_LOG_WARN);
     bitbang_settings_log_pin("sctp", ESP_LOG_WARN);            /* every 10 s */
     bitbang_settings_log_pin("bitbang_verify", ESP_LOG_WARN);  /* while busy */
-
-    /* Where to find it, for whoever is at the serial port. printf and not a
-     * log line, because this build logs errors only (sdkconfig.defaults), and
-     * printed before bitbang_start, where the console starts capturing, so it
-     * goes to the serial port and not into the page's backlog. The identity is
-     * ready once bitbang_init has run. `url` prints it again, with the pairing
-     * code. */
-    printf("\nBitBang REPL at https://%s/%s#%s\n\n", CONFIG_BITBANG_SERVER,
-           bitbang_uid(), bitbang_access_code());
 
     ESP_ERROR_CHECK(bitbang_start(page));   /* the console starts capturing here */
 

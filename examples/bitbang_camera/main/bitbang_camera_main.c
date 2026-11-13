@@ -46,8 +46,6 @@
 
 static const char *TAG = "bitbang_camera";
 
-#define BB_SERVER   CONFIG_BITBANG_SERVER
-#define BB_UID      bitbang_identity_uid()
 #define BB_PUBKEY   bitbang_identity_public_b64()
 
 /* Wi-Fi, the event group and the AP-selection policy moved to
@@ -179,14 +177,8 @@ static void on_state(bitbang_protocol_state_t state, void *user)
         break;
 
     case BITBANG_PROTO_CONNECTED: {
-        const char *code = bitbang_protocol_pairing_code();
+        /* The URL and pairing code are the library's to print, in a box. */
         ESP_LOGI(TAG, "signaling: registered");
-        ESP_LOGI(TAG, "  URL:  https://%s/%s#%s", BB_SERVER, BB_UID,
-                 bitbang_identity_access_code());
-        if (code && code[0]) {
-            ESP_LOGI(TAG, "  code: %s", code);
-        }
-        ESP_LOGI(TAG, "  open that URL to reach the device");
         /* Here, and nowhere earlier. See mark_running_image_valid. */
         mark_running_image_valid();
         break;

@@ -27,10 +27,13 @@ network on the page that opens, and the device remembers it.
 
 ## Opening it
 
-The device prints two URLs when it registers. The first opens its page; the
-second is the standalone settings page:
+The device prints its URL in a box when it registers, with a QR code of it
+the first time after each boot, then a second URL for the standalone settings
+page:
 
-    I (7865) settings_tour:   URL:  https://test.bitba.ng/<uid>#<code>
+    +---------------------------------------------------------+
+    |  BitBang: open https://test.bitba.ng/<uid>#<code>       |
+    +---------------------------------------------------------+
     I (7865) settings_tour:   settings:  https://test.bitba.ng/<uid>#<code>/*settings
 
 The page (`main/web/index.html`) has the settings panel as a foldable left

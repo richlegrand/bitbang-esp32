@@ -22,9 +22,11 @@
 #include "com/amazonaws/kinesis/video/utils/Include.h"   /* LOG_LEVEL_DEBUG */
 #endif
 
+#include <stdio.h>
 #include "esp_log.h"
 #include "nvs_flash.h"
 #include "bootloader_random.h"
+#include "qrcode.h"
 
 #include "bb_wifi.h"
 
@@ -120,6 +122,100 @@ esp_err_t bitbang_init(const bitbang_config_t *cfg)
     return ESP_OK;
 }
 
+/* -- the URL, for whoever is at the serial port -- */
+
+/* Drawn for a dark terminal: a light module is a printed block and a dark one
+ * is the background, so the code reads the right way round where the
+ * background is dark. Two modules a character, top and bottom, which keeps it
+ * square in a terminal's tall cells. The quiet zone is light too, and two
+ * modules wide rather than the standard four: phones manage, and it is four
+ * fewer lines. */
+#define QR_BORDER 2
+
+static void print_qr_dark(esp_qrcode_handle_t qr)
+{
+    static const char *const HALF[4] = {
+        " ",            /* neither half light */
+        "\u2580",      /* top light: upper half block */
+        "\u2584",      /* bottom light: lower half block */
+        "\u2588",      /* both light: full block */
+    };
+    const int n = esp_qrcode_get_size(qr);
+    const int lo = -QR_BORDER, hi = n + QR_BORDER;     /* hi is exclusive */
+
+    for (int y = lo; y < hi; y += 2) {
+        for (int x = lo; x < hi; x++) {
+            /* Outside the symbol is the light quiet zone, which get_module
+             * already reports as not dark; past the bottom edge is the
+             * terminal's own background. */
+            bool top = !esp_qrcode_get_module(qr, x, y);
+            bool bot = (y + 1 < hi) && !esp_qrcode_get_module(qr, x, y + 1);
+            fputs(HALF[(top ? 1 : 0) | (bot ? 2 : 0)], stdout);
+        }
+        fputc('\n', stdout);
+    }
+}
+
+/* The URL in a box, on every registration, so it stands out from the boot log
+ * it used to be one line of; and the first time after a boot, as a QR code
+ * under it. Every example printed its own copy of this, each a little
+ * different. printf, not ESP_LOG: the log level does not hide it, and a log
+ * prefix on every line would break the code apart.
+ *
+ * No pairing code. Nothing verifies a second code yet, so printing one beside
+ * the URL would offer a credential that does nothing. */
+static void print_url(void)
+{
+    static bool qr_done;
+    char url[160];
+    snprintf(url, sizeof(url), "https://%s/%s#%s", CONFIG_BITBANG_SERVER,
+             bitbang_identity_uid(), bitbang_identity_access_code());
+
+    char line[200];
+    snprintf(line, sizeof(line), "BitBang: open %s", url);
+    int w = (int) strlen(line);
+
+    printf("\n+");
+    for (int i = 0; i < w + 4; i++) {
+        putchar('-');
+    }
+    printf("+\n|  %s  |\n", line);
+    putchar('+');
+    for (int i = 0; i < w + 4; i++) {
+        putchar('-');
+    }
+    printf("+\n");
+
+#if CONFIG_BITBANG_URL_QR
+    if (!qr_done) {
+        /* The component logs the text it encodes and the largest version it
+         * was allowed, at INFO, just before the code: the URL a second time,
+         * and a "Version 10" that is not the version drawn. Pinned rather than
+         * set, so a log level chosen on the settings page leaves it quiet. */
+        bitbang_settings_log_pin("QRCODE", ESP_LOG_WARN);
+        esp_qrcode_config_t qc = ESP_QRCODE_CONFIG_DEFAULT();
+        qc.display_func = print_qr_dark;
+        qr_done = (esp_qrcode_generate(&qc, url) == ESP_OK);
+    }
+#endif
+    putchar('\n');
+    fflush(stdout);
+}
+
+/* Ahead of the application's own state callback, which still gets every
+ * change. The library needs to see registration whether or not the app asked
+ * to, so this is always the observer and the app's is called from it. */
+static void observe_state(bitbang_protocol_state_t state, void *user)
+{
+    (void) user;
+    if (state == BITBANG_PROTO_CONNECTED) {
+        print_url();
+    }
+    if (s_cfg.on_state != NULL) {
+        s_cfg.on_state(state, s_cfg.observer_user);
+    }
+}
+
 /* -- start -- */
 
 esp_err_t bitbang_start(void *local_server)
@@ -178,10 +274,8 @@ esp_err_t bitbang_start(void *local_server)
      * earlier. And before app_webrtc_run below, after which a browser may
      * already be connecting. That window is why the observer is a config
      * field rather than something the caller sets itself. */
-    if (s_cfg.on_state != NULL || s_cfg.on_message != NULL) {
-        bitbang_protocol_set_observer(s_cfg.on_state, s_cfg.on_message,
-                                      s_cfg.observer_user);
-    }
+    bitbang_protocol_set_observer(observe_state, s_cfg.on_message,
+                                  s_cfg.observer_user);
 
     /* Before anything else worth reading is logged, so the backlog starts at
      * the top of the boot rather than wherever init happened to reach. */
