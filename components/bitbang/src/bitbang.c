@@ -15,6 +15,8 @@
 #include "bitbang_settings.h"
 #include "bitbang_signaling.h"
 #include "bitbang_stream.h"
+#include "bitbang_verify.h"
+#include "cJSON.h"
 
 #include "app_webrtc.h"
 #include "kvs_peer_connection.h"
@@ -310,6 +312,58 @@ static void observe_state(bitbang_protocol_state_t state, void *user)
     }
 }
 
+/* -- streams' events -- */
+
+/* {"type":"stream","name":"cam/audio","on":false} on the control channel:
+ * subscribe or unsubscribe one stream by name. Arrives on stream 0, not on the
+ * stream's own channel, because a stream channel may be unreliable and a lost
+ * subscribe would leave a viewer silently blank. A name this device does not
+ * have is accepted quietly: that is a page written for a device with more
+ * streams, not an error. Any other type falls through (-1). */
+static int on_stream_control(const char *peer_id, void *dc, const char *type,
+                             const void *msg, void *user)
+{
+    (void) dc;
+    (void) user;
+    if (strcmp(type, "stream") != 0) {
+        return -1;
+    }
+    const cJSON *name = cJSON_GetObjectItem((const cJSON *) msg, "name");
+    if (!cJSON_IsString(name)) {
+        return 0;
+    }
+    const cJSON *on = cJSON_GetObjectItem((const cJSON *) msg, "on");
+    bb_stream_on_control(peer_id, cJSON_GetStringValue(name),
+                         !cJSON_IsFalse(on));   /* absent means subscribe */
+    return 0;
+}
+
+/* The control channel, then the streams, then the three events that drive
+ * the streams' subscriber slots. All of it was the camera's to do until
+ * bitbang_start did it here, so another app that registered a stream got
+ * channels whose viewers never subscribed -- and lost its pages too: the SDK
+ * declares the "bitbang" control channel itself only when nothing else is
+ * declared, so the first stream took it away. Declared here every time, ahead
+ * of the streams, which is the order the camera used.
+ *
+ * Peer-gone is a listener, so the application's own handler slot stays free.
+ * Channel-open and the control handler are single slots the library now
+ * takes; an app that sets either replaces stream handling. */
+static esp_err_t declare_channels(void)
+{
+    if (app_webrtc_declare_data_channel(BITBANG_SWSP_CHANNEL, NULL) != WEBRTC_STATUS_SUCCESS) {
+        ESP_LOGE(TAG, "could not declare the %s channel", BITBANG_SWSP_CHANNEL);
+        return ESP_FAIL;
+    }
+    esp_err_t err = bb_stream_declare_all();
+    if (err != ESP_OK) {
+        return err;
+    }
+    bitbang_swsp_set_control_handler(on_stream_control, NULL);
+    bitbang_set_channel_open_handler(bb_stream_on_channel_open);
+    return bitbang_add_peer_gone_handler(bb_stream_on_peer_gone);
+}
+
 /* -- start -- */
 
 esp_err_t bitbang_start(void *local_server)
@@ -335,7 +389,7 @@ esp_err_t bitbang_start(void *local_server)
     /* Before app_webrtc_init, never after: a channel reaches the SDP only in
      * the pre-offer window, and a browser can connect the moment signaling is
      * up. This is the constraint the init/start split exists for. */
-    esp_err_t err = bb_stream_declare_all();
+    esp_err_t err = declare_channels();
     if (err != ESP_OK) {
         return err;
     }

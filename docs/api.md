@@ -187,14 +187,18 @@ are valid from here on.
 
 Returns `ESP_ERR_INVALID_STATE` before `bitbang_init`. In order, it:
 
-1. Declares every registered stream (`bb_stream_declare_all`). After this, no
-   more channels can be declared.
+1. Declares the `bitbang` control channel, which pages, settings, the console
+   and stream subscribes travel on, then every registered stream
+   (`bb_stream_declare_all`), and wires the streams' three events: a channel
+   opening, a peer leaving, a subscribe message (see
+   [streams.md](streams.md)). After this, no more channels can be declared.
 2. Pins the `kvs_webrtc` log tag to WARN, unless `BITBANG_KVS_DEBUG_LOG` is
    set.
 3. Initializes the KVS WebRTC app with BitBang signaling and data channels
    only (no audio or video capture). With `BITBANG_KVS_DEBUG_LOG`, it then
    raises the KVS log level to DEBUG.
-4. Installs your `on_state` and `on_message` observers.
+4. Installs its own state observer, which prints the URL at registration and
+   passes every state change on to your `on_state`, and your `on_message`.
 5. Starts the console, if `cfg.console`.
 6. Registers the built-in settings, if `cfg.settings`, and on the owned path
    the Wi-Fi settings too.

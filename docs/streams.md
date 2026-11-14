@@ -174,49 +174,32 @@ Limits:
 - Each stream allocates a staging buffer of `16 + chunk_payload` bytes in
   PSRAM at registration.
 
-### Wiring the events
+### The events, wired for you
 
 The stream library needs three events from the WebRTC layer: a channel
 opened, a peer left, and a subscribe control message. `bitbang_start`
-does not connect these for you. In the camera example, `camera_server.c`
-does it with the setters from `bitbang_verify.h`:
+connects all three to it, for every registered stream, so an app does
+nothing here:
 
-```c
-static int on_control(const char *peer_id, void *dc, const char *type,
-                      const void *msg, void *user)
-{
-    if (strcmp(type, "stream") != 0) {
-        return -1;                       /* not ours */
-    }
-    const cJSON *name = cJSON_GetObjectItem((const cJSON *) msg, "name");
-    if (!cJSON_IsString(name)) {
-        return 0;
-    }
-    bool want = !cJSON_IsFalse(cJSON_GetObjectItem((const cJSON *) msg, "on"));
-    bb_stream_on_control(peer_id, cJSON_GetStringValue(name), want);
-    return 0;
-}
+| Event | Wired with | Goes to |
+|---|---|---|
+| a channel opened | `bitbang_set_channel_open_handler` | `bb_stream_on_channel_open` |
+| a peer left | `bitbang_add_peer_gone_handler` | `bb_stream_on_peer_gone` |
+| `{"type":"stream",...}` on stream 0 | `bitbang_swsp_set_control_handler` | `bb_stream_on_control` |
 
-static void on_peer_gone(const char *peer_id) { bb_stream_on_peer_gone(peer_id); }
+Peer-gone is added as a listener, so the single handler slot set with
+`bitbang_set_peer_gone_handler` stays free for the app. The channel-open
+and control handlers are single slots the library takes: an app that sets
+either one replaces stream handling.
 
-static void on_channel_open(void *dc, const char *label, const char *peer_id)
-{
-    bb_stream_on_channel_open(dc, label, peer_id);
-}
+`bitbang_start` also declares the ordered, reliable `bitbang` control
+channel ahead of the streams. Pages, settings, the console and subscribe
+messages all travel on it. (The SDK declares that channel on its own only
+when nothing else is declared, so before `bitbang_start` did this, the
+first stream an app registered took it away.)
 
-/* during setup, before bitbang_start */
-bitbang_swsp_set_control_handler(on_control, NULL);
-bitbang_set_channel_open_handler(on_channel_open);
-bitbang_set_peer_gone_handler(on_peer_gone);
-```
-
-These handlers run on the SDK's event thread with its callback list
-locked. Keep them short. The `bb_stream_on_*` functions take one short
-mutex per stream and return.
-
-`bb_stream_on_control` returns `false` if the name is not a registered
-stream, so your own control handler can fall through to other messages.
-The example accepts unknown stream names quietly.
+A subscribe for a name the device does not have is accepted quietly: that
+is a page written for a device with more streams, not an error.
 
 The subscribe message the browser sends on SWSP stream 0 is:
 
@@ -224,8 +207,7 @@ The subscribe message the browser sends on SWSP stream 0 is:
 {"type":"stream","name":"cam/video","on":true}
 ```
 
-An absent `on` means subscribe in the example handler. The browser always
-sends it.
+An absent `on` means subscribe. The browser always sends it.
 
 ### Subscribers and fan-out
 
@@ -753,16 +735,13 @@ Device:
    The codec must be one the server has a renderer for (`mjpeg`, `ulaw`).
 3. Call `bb_stream_register` after `bitbang_init` and before
    `bitbang_start`. Keep the `bb_stream_t *`.
-4. Make sure the three events reach the library: `bb_stream_on_control`,
-   `bb_stream_on_channel_open` and `bb_stream_on_peer_gone`. The camera
-   example's `camera_server.c` shows how.
-5. In your own task, check `bb_stream_has_subscribers`, build a whole
+4. In your own task, check `bb_stream_has_subscribers`, build a whole
    frame, and call `bb_stream_send` with a `pts_ms` from
    `bb_stream_now_ms()` (or the same timebase) and
    `BB_STREAM_FLAG_KEYFRAME`.
-6. Keep capture and send in separate tasks if capture has a deadline.
+5. Keep capture and send in separate tasks if capture has a deadline.
    `bb_stream_send` can block.
-7. Log `bb_stream_take_stats` on your own schedule.
+6. Log `bb_stream_take_stats` on your own schedule.
 
 Page:
 

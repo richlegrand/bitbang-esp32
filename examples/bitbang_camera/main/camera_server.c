@@ -41,8 +41,6 @@
 #include "esp_wifi.h"
 #include "esp_heap_caps.h"
 #include "esp_camera.h"
-#include "cJSON.h"
-#include "bitbang_verify.h"
 #include "bitbang_httpd.h"
 #include "bitbang_ota.h"
 #include "bitbang_settings.h"
@@ -106,59 +104,9 @@ static const char *TAG = "camera_server";
  * bitbang_stream, which is also where audio's second copy of them went. */
 static bb_stream_t *s_video;
 
-/* {"type":"stream","name":"cam/video","on":true} on stream 0.
- *
- * Named rather than implied, so audio can use the same message without a
- * second design. A name this device does not have is accepted quietly: that is
- * a page written for a device with more streams, not an error.
- *
- * Matched by peer rather than by handle -- this arrives on stream 0 and
- * carries that channel's handle, not the video one. */
-static int on_control(const char *peer_id, void *dc, const char *type,
-                      const void *msg, void *user)
-{
-    (void) dc; (void) user;
-    if (strcmp(type, "stream") != 0) {
-        return -1;                      /* not ours; let it fall through */
-    }
-    const cJSON *root = (const cJSON *) msg;
-    const cJSON *name = cJSON_GetObjectItem(root, "name");
-    if (!cJSON_IsString(name)) {
-        return 0;
-    }
-    const cJSON *on = cJSON_GetObjectItem(root, "on");
-    bool want = !cJSON_IsFalse(on);     /* absent means subscribe */
-
-    /* Whichever stream the name belongs to, without this file knowing which
-       streams exist. It used to ask the audio component first by name and
-       then check for its own channel, which meant every new component
-       appeared here. */
-    bb_stream_on_control(peer_id, cJSON_GetStringValue(name), want);
-    return 0;
-}
-
-/* A peer left, a channel opened. Both go straight to bitbang_stream, which
- * holds the slots for every stream and releases them for all of them at
- * once.
- *
- * This file used to do the work for video and then call the audio component
- * by name to do the same for audio -- six such calls in all. That is the
- * arrangement where whichever component happens to own the callbacks
- * accumulates knowledge of every other, and a third one means editing this
- * file again.
- *
- * Runs on the SDK's event thread with its callback list locked, so it takes
- * one short mutex per stream and does nothing else. Anything slower here
- * stalls every other event behind it. */
-static void on_peer_gone(const char *peer_id)
-{
-    bb_stream_on_peer_gone(peer_id);
-}
-
-static void on_channel_open(void *dc, const char *label, const char *peer_id)
-{
-    bb_stream_on_channel_open(dc, label, peer_id);
-}
+/* Subscribe and unsubscribe, a peer leaving, a channel opening: bitbang_start
+ * wires all three to bitbang_stream now, for every stream, so this file no
+ * longer handles them. */
 
 /* Subscribed, not merely connected.
  *
@@ -760,23 +708,18 @@ static esp_err_t camera_init(void)
     return ESP_OK;
 }
 
-/* Declared before app_webrtc_init, not after.
+/* Registered before bitbang_start, which declares it, along with the ordered,
+ * reliable "bitbang" channel that pages and subscribes travel on.
  *
  * The pre-offer window is the only place a channel still reaches the SDP, and
- * a browser can connect at any point once signaling is up -- so declaring this
- * from camera_server_start, which runs later, would work until the day the
- * timing went the other way.
+ * a browser can connect at any point once signaling is up -- so registering
+ * this any later would work until the day the timing went the other way.
  *
- * SWSP keeps ordered and reliable because a lost frame there truncates an HTTP
- * response. Video is unordered so a retransmit of a stale frame cannot hold up
- * a fresh one behind it. No lifetime: measured, it abandons nothing, and
- * backpressure is what bounds staleness here. */
+ * Video is unordered so a retransmit of a stale frame cannot hold up a fresh
+ * one behind it. No lifetime: measured, it abandons nothing, and backpressure
+ * is what bounds staleness here. */
 esp_err_t camera_server_register_streams(void)
 {
-    bitbang_swsp_set_control_handler(on_control, NULL);
-
-    app_webrtc_declare_data_channel(BITBANG_SWSP_CHANNEL, NULL);
-
     bb_stream_desc_t video = BB_STREAM_DESC_DEFAULT();
     video.presentation = "cam";
     video.component    = "video";
@@ -863,8 +806,6 @@ esp_err_t camera_server_start(void)
     ESP_LOGI(TAG, "internal heap: %u free, largest block %u",
              (unsigned) heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
              (unsigned) heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
-    bitbang_set_channel_open_handler(on_channel_open);
-    bitbang_set_peer_gone_handler(on_peer_gone);
 
     err = httpd_start(&server, &config);
     if (err != ESP_OK) {
