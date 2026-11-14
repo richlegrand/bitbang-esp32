@@ -8,6 +8,11 @@
 CONFIG_IDF_TARGET="esp32s3"
 
 CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
+# Quad I/O flash: code runs from flash on every instruction-cache miss, and
+# QIO reads it over four lines instead of DIO's two. On the camera it took the
+# S3-EYE from 288 KB/s to 415 and the XIAO from 288 to about 420. The header
+# still says dio; the bootloader switches and logs "SPI Mode: QIO".
+CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
 
 # The S3-EYE's PSRAM is octal.
 CONFIG_SPIRAM_MODE_OCT=y
