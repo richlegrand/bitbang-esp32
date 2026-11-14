@@ -6,7 +6,11 @@ device, brings up a data channel, and serves a page over it.
 
 ## Layout
 
-    components/bitbang_signaling/   the reusable component
+    components/                     the library: bitbang (start here),
+                                    bitbang_signaling, bitbang_stream,
+                                    bitbang_settings, bitbang_console,
+                                    bitbang_httpd, bitbang_ota
+    docs/                           developer guides, below
     examples/hello/                 one page, an LED switch, free memory
     examples/settings_tour/         every kind of setting, each explained
     examples/bitbang_camera/        live video, sensor settings, updates
@@ -15,6 +19,22 @@ device, brings up a data channel, and serves a page over it.
     tools/bitbang_bench/            transport benchmark
     third_party/kvs-webrtc-esp/     our KVS WebRTC fork, a submodule
     bitbang.cmake                   include from a project to use all of it
+
+## Documentation
+
+Guides for writing firmware with the library, and the pages it serves:
+
+- [docs/api.md](docs/api.md): adding BitBang to a project, `bitbang_init` and
+  `bitbang_start`, the config struct, serving pages, Wi-Fi and provisioning,
+  the device URL and QR code, menuconfig
+- [docs/streams.md](docs/streams.md): media streams, on the device and in the
+  page, with the camera's video and audio as the worked example
+- [docs/settings.md](docs/settings.md): settings tables, persistence, the
+  settings page and its HTTP interface
+- [docs/console.md](docs/console.md): the device console, its backlog, input,
+  and the console page
+- [docs/ota.md](docs/ota.md): firmware updates, partitions, rollback and
+  probation
 
 ## Building
 
