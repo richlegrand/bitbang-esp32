@@ -315,8 +315,8 @@ static esp_err_t preset_set(const char *v, char *err, size_t errlen)
 
 /* -- Guarded: flags that change what the page will do -- */
 
-/* `secret`: the page shows only whether one is set, the value never leaves the
- * device, and export leaves it out, so a backup file cannot leak it. */
+/* `secret`: the page masks the value, and export leaves it out, so a backup
+ * file cannot leak it. */
 static char s_token[64];
 
 static const char *token_get(void) { return s_token; }
@@ -497,8 +497,8 @@ static const bitbang_setting_t TABLE[] = {
     {
         .key = "api_token", .type = BITBANG_SETTING_STR, .group = "Guarded",
         .name = "API token", .maxlen = 63, .secret = true,
-        .hint = "secret = true: the value never leaves the device, and export"
-                " skips it. At least 8 characters.",
+        .hint = "secret = true: the page masks it, and export skips it. At"
+                " least 8 characters.",
         .get_str = token_get, .set_str = token_set,
     },
     {

@@ -128,8 +128,7 @@ to re-read the other rows.
 
 **Guarded** -- flags that change what the page will do.
 
-- `api_token`: `secret`. The page shows only whether it is set, the value never
-  leaves the device, and export leaves it out.
+- `api_token`: `secret`. The page masks the value, and export leaves it out.
 - `usb_console`: `reboot`. The page says the change waits for a restart.
 - `beep`: an action, a button that calls `run()`. It logs `beep` on the serial
   console.
