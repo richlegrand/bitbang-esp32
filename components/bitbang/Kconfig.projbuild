@@ -71,6 +71,27 @@ config BITBANG_URL_QR
 
 menu "Diagnostics"
 
+    config BITBANG_MEMORY_REPORT
+        bool "Log a memory report every minute"
+        default n
+        select FREERTOS_USE_TRACE_FACILITY
+        help
+            Where internal RAM went, logged by bb_memory once a minute: the
+            heaps (free, largest free block, lowest since boot, PSRAM), every
+            task's stack (size, internal or PSRAM, the most it has used), and
+            the largest internal blocks in use, naming the task where a block
+            is a stack.
+
+            For finding what to move or trim when internal RAM runs short.
+            Turns on FreeRTOS's trace facility, which the task list needs; the
+            report's own stack is in PSRAM.
+
+            With ESP-IDF's standalone heap tracing on as well (Component
+            config > Heap memory debugging > Heap tracing: Standalone, stack
+            depth 8, and its hash map in external RAM), each report also lists
+            the live internal allocations of 4 KB or more with the call chain
+            that made each one. Tracing slows every allocation; for one run.
+
     config BITBANG_KVS_DEBUG_LOG
         bool "Turn on the KVS SDK's own debug logging"
         default n

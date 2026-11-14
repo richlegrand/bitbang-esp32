@@ -36,6 +36,9 @@
 
 #include "bb_wifi.h"
 
+void bb_memory_report_start(void);   /* bb_memory.c */
+void bb_memory_trace_start(void);    /* bb_memory.c, with heap tracing on */
+
 static const char *TAG = "bitbang";
 
 /* A Kconfig bool that is off is undefined, not 0, so it cannot appear in an
@@ -65,6 +68,10 @@ esp_err_t bitbang_init(const bitbang_config_t *cfg)
     if (s_inited) {
         return ESP_ERR_INVALID_STATE;
     }
+#if CONFIG_BITBANG_MEMORY_REPORT && CONFIG_HEAP_TRACING_STANDALONE
+    /* First, so the trace sees everything BitBang and the app allocate. */
+    bb_memory_trace_start();
+#endif
     s_cfg = cfg ? *cfg : BITBANG_CONFIG_DEFAULT();
     if (s_qr_lock == NULL) {
         s_qr_lock = xSemaphoreCreateMutex();
@@ -349,6 +356,7 @@ static int on_stream_control(const char *peer_id, void *dc, const char *type,
  * Peer-gone is a listener, so the application's own handler slot stays free.
  * Channel-open and the control handler are single slots the library now
  * takes; an app that sets either replaces stream handling. */
+
 static esp_err_t declare_channels(void)
 {
     if (app_webrtc_declare_data_channel(BITBANG_SWSP_CHANNEL, NULL) != WEBRTC_STATUS_SUCCESS) {
@@ -497,6 +505,9 @@ esp_err_t bitbang_start(void *local_server)
         ESP_LOGE(TAG, "app_webrtc_run failed");
         return ESP_FAIL;
     }
+#if CONFIG_BITBANG_MEMORY_REPORT
+    bb_memory_report_start();
+#endif
     return ESP_OK;
 }
 
