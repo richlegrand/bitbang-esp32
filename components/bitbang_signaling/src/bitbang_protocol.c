@@ -363,6 +363,16 @@ int bitbang_protocol_init(const bitbang_signaling_config_t *cfg,
         /* The floor; every later wait is set at runtime. See
            BB_RECONNECT_MIN_MS. */
         .reconnect_timeout_ms = BB_RECONNECT_MIN_MS,
+        /* A ping every 10 s (the client's default), and the connection given
+         * up after 30 s with no pong rather than the default 120. On an
+         * S3-EYE whose network went bad for 13 minutes, the socket stayed
+         * "connected" and deaf for two minutes at a time, three times over --
+         * no browser could reach the device in those minutes, and it only
+         * started over when the 120 s ran out. A healthy server answers a
+         * ping within a second, even with video filling the separate UDP
+         * path, so three missed pings is a dead connection, not a slow one. */
+        .ping_interval_sec    = 10,
+        .pingpong_timeout_sec = 30,
     };
     g.reconnect_ms = BB_RECONNECT_MIN_MS;
     g.ws = esp_websocket_client_init(&ws_cfg);
