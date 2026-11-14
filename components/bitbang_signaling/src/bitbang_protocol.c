@@ -373,6 +373,11 @@ int bitbang_protocol_init(const bitbang_signaling_config_t *cfg,
          * path, so three missed pings is a dead connection, not a slow one. */
         .ping_interval_sec    = 10,
         .pingpong_timeout_sec = 30,
+        /* 6 KB, not the client's default 4: the memory report measured 3.5 KB
+         * used of 4 on an S3-EYE (86%), and this task also runs the TLS
+         * handshake on every reconnect. Internal RAM, as the client allocates
+         * it; 2 KB is the price of not finding out by overflow. */
+        .task_stack           = 6144,
     };
     g.reconnect_ms = BB_RECONNECT_MIN_MS;
     g.ws = esp_websocket_client_init(&ws_cfg);
