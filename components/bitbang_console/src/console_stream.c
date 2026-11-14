@@ -17,6 +17,7 @@
 #include "freertos/semphr.h"
 #include "cJSON.h"
 #include "esp_log.h"
+#include "esp_heap_caps.h"
 #include "bitbang_console.h"
 #include "bitbang_verify.h"
 
@@ -91,6 +92,7 @@ static void mark_failed_locked(viewer_t *v)
 static viewer_t s_viewers[MAX_VIEWERS];
 static SemaphoreHandle_t s_lock;
 static TaskHandle_t s_pump;
+#define PUMP_STACK 4096
 
 /* Does not log: the caller holds the lock, and a log line here would both
  * lengthen that hold and land in the ring the pump is about to read. */
@@ -393,8 +395,20 @@ int bitbang_console_stream_open(const char *peer_id, void *dc, uint32_t stream,
         bitbang_swsp_set_send_failed_handler(on_send_failed);
         bitbang_add_peer_gone_handler(on_peer_gone);
         /* PSRAM-backed stack: internal RAM is the scarce pool, and this task
-         * does nothing that runs with the cache disabled. */
-        xTaskCreate(console_pump, "bb_console", 4096, NULL, 3, &s_pump);
+         * never writes flash, the one thing a PSRAM stack cannot do (flash
+         * writes turn the cache it sits behind off). This said so for a long
+         * time while calling plain xTaskCreate, which took 4 KB of internal
+         * RAM; the memory report is what showed it. Created once, never
+         * deleted, so the stack is allocated once and kept. Internal if
+         * PSRAM is refused, as before. */
+        static StaticTask_t pump_tcb;
+        StackType_t *stack = heap_caps_malloc(PUMP_STACK, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (stack != NULL) {
+            s_pump = xTaskCreateStatic(console_pump, "bb_console", PUMP_STACK, NULL, 3,
+                                       stack, &pump_tcb);
+        } else {
+            xTaskCreate(console_pump, "bb_console", PUMP_STACK, NULL, 3, &s_pump);
+        }
     }
     ESP_LOGI(TAG, "viewer on stream %u from seq %llu (head %llu)",
              (unsigned) stream, (unsigned long long) cursor,
