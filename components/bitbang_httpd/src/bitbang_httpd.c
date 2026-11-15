@@ -407,6 +407,87 @@ static void serve_console_backlog(stream_t *s, const char *query)
              (unsigned) s->stream, (unsigned) total, (unsigned long long) head);
 }
 
+/* GET or POST /__bitbang/console/crash -- the saved crash.
+ *
+ * GET: its description and the excerpt, as JSON, or 404 when none is saved.
+ * POST {"seen":true}: someone has looked, so the boot-time notice stops. Today
+ * anyone with the access code may; once viewer and admin links exist it is an
+ * admin's (device-access.md). */
+static void reply_json(stream_t *s, int status, cJSON *body)
+{
+    char *out = body ? cJSON_PrintUnformatted(body) : NULL;
+    if (out == NULL) {
+        send_error(s, 500, "bitbang: out of memory\n");
+        return;
+    }
+    cJSON *h = cJSON_CreateObject();
+    if (h != NULL) {
+        cJSON_AddStringToObject(h, "Content-Type", "application/json");
+    }
+    if (send_response_syn(s, status, h) == 0) {
+        /* In frames of BITBANG_SWSP_BODY_MAX: an excerpt is up to 16 KB. */
+        send_body(s, out, strlen(out));
+        bitbang_swsp_send_frame(s->peer_id, s->dc, s->stream, SWSP_FLAG_FIN, "", 0);
+    }
+    cJSON_free(out);
+}
+
+static void serve_console_crash(stream_t *s)
+{
+    bitbang_console_crash_t c;
+    if (!bitbang_console_crash(&c)) {
+        send_error(s, 404, "bitbang: no crash saved\n");
+        return;
+    }
+    if (strcasecmp(s->method, "POST") == 0) {
+        size_t len = 0;
+        uint8_t *body = s->body_q ? collect_body(s, &len) : NULL;
+        cJSON *in = body ? cJSON_ParseWithLength((const char *) body, len) : NULL;
+        free(body);
+        bool seen = cJSON_IsTrue(cJSON_GetObjectItem(in, "seen"));
+        cJSON_Delete(in);
+        if (!seen) {
+            send_error(s, 400, "bitbang: expected {\"seen\":true}\n");
+            return;
+        }
+        esp_err_t err = bitbang_console_crash_seen();
+        cJSON *out = cJSON_CreateObject();
+        cJSON_AddBoolToObject(out, "seen", err == ESP_OK);
+        reply_json(s, err == ESP_OK ? 200 : 500, out);
+        cJSON_Delete(out);
+        return;
+    }
+    if (strcasecmp(s->method, "GET") != 0) {
+        send_error(s, 405, "bitbang: GET or POST\n");
+        return;
+    }
+    size_t len = 0;
+    char *text = bitbang_console_crash_text(&len);
+    cJSON *out = cJSON_CreateObject();
+    if (out != NULL) {
+        cJSON_AddNumberToObject(out, "boot", c.boot);
+        cJSON_AddNumberToObject(out, "this_boot", bitbang_console_boot());
+        cJSON_AddStringToObject(out, "reason", bitbang_console_reason_name(c.reason));
+        cJSON_AddNumberToObject(out, "uptime_ms", c.uptime_ms);
+        cJSON_AddNumberToObject(out, "in_a_row", c.in_a_row);
+        cJSON_AddBoolToObject(out, "seen", c.seen);
+        cJSON_AddStringToObject(out, "app", c.app);
+        cJSON_AddStringToObject(out, "elf", c.elf);
+        /* JSON takes a C string, so a zero byte in the log -- a binary write,
+           a corrupted line -- would end the text there. Replaced with '?',
+           so everything after it is not lost. */
+        for (size_t i = 0; text != NULL && i < len; i++) {
+            if (text[i] == '\0') {
+                text[i] = '?';
+            }
+        }
+        cJSON_AddStringToObject(out, "text", text ? text : "");
+    }
+    free(text);
+    reply_json(s, 200, out);
+    cJSON_Delete(out);
+}
+
 /* GET /__bitbang/ota -- what is running, and where an update would go.
  *
  * Worth answering separately from the write, because "pending-verify" is
@@ -555,6 +636,12 @@ static bool serve_reserved(stream_t *s)
      * config path with a query, not an unknown path. */
     const char *q = strchr(path, '?');
     size_t plen = q ? (size_t)(q - path) : strlen(path);
+
+    if (plen == strlen(BITBANG_CONSOLE_CRASH_PATH) &&
+        strncmp(path, BITBANG_CONSOLE_CRASH_PATH, plen) == 0) {
+        serve_console_crash(s);
+        return true;
+    }
 
     if (plen == strlen(BITBANG_CONSOLE_PATH) &&
         strncmp(path, BITBANG_CONSOLE_PATH, plen) == 0) {

@@ -20,6 +20,13 @@
 # so the WebRTC session keeps the internal heap. The board sets the mode.
 CONFIG_SPIRAM=y
 CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0
+# The console's ring lives in PSRAM that startup does not clear, so the boot
+# after a crash can still read the crashed boot's output and save it. Off, the
+# noinit attribute falls back to internal RAM; bitbang_console.c refuses to
+# build that way. It also makes a board without PSRAM stop at boot rather than
+# carry on without it (it turns off SPIRAM_IGNORE_NOTFOUND), which BitBang
+# needed anyway.
+CONFIG_SPIRAM_ALLOW_NOINIT_SEG_EXTERNAL_MEMORY=y
 
 # wss:// against a public CA.
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y

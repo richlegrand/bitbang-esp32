@@ -27,6 +27,7 @@
 #define BITBANG_CONSOLE_H
 
 #include <stddef.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include "esp_err.h"
 
@@ -37,6 +38,9 @@ extern "C" {
 /* The path the backlog is served on. Everything under /__bitbang/ belongs to
  * BitBang; ?tail=N caps how many bytes are returned. */
 #define BITBANG_CONSOLE_PATH "/__bitbang/console"
+
+/* The saved crash: GET for it, POST {"seen":true} once someone has looked. */
+#define BITBANG_CONSOLE_CRASH_PATH "/__bitbang/console/crash"
 
 /* Allocate the ring and start capturing. Safe to call twice; the second call
  * does nothing. Returns ESP_OK even when the ring size is 0 -- that is a
@@ -110,6 +114,37 @@ bool bitbang_console_input_enabled(void);
  * is called on the thread that receives every packet, and a full queue loses
  * bytes rather than holding that thread up. */
 void bitbang_console_input_push(const void *data, size_t len);
+
+/* -- boots and the saved crash (device-console.md, "Keeping the crash across
+ * a power cycle") -- */
+
+/* This boot's number: a counter in NVS, one more on every boot. 0 when the
+ * console is off or NVS was unavailable. */
+uint32_t bitbang_console_boot(void);
+
+/* The last crash, saved to NVS on the boot that followed it. */
+typedef struct {
+    uint32_t boot;          /* the boot that crashed */
+    uint32_t reason;        /* esp_reset_reason_t of the reset after it */
+    uint32_t uptime_ms;     /* how long that boot had run; 0 if unknown */
+    uint32_t in_a_row;      /* abnormal resets in a row, this one included */
+    bool     seen;          /* someone has viewed or dismissed it */
+    char     app[32];       /* the crashed image's version */
+    char     elf[9];        /* and the start of its ELF SHA-256 */
+} bitbang_console_crash_t;
+
+/* True, filling *out if it is not NULL, when a crash is saved. */
+bool bitbang_console_crash(bitbang_console_crash_t *out);
+
+/* The saved crash's text: the last BITBANG_CONSOLE_CRASH_BYTES of the crashed
+ * boot's output, NUL-terminated, which the caller frees. NULL when none. */
+char *bitbang_console_crash_text(size_t *len);
+
+/* Someone has looked: the boot-time notice stops. */
+esp_err_t bitbang_console_crash_seen(void);
+
+/* "panic", "task watchdog", "power-on": for an esp_reset_reason_t. */
+const char *bitbang_console_reason_name(uint32_t reason);
 
 #ifdef __cplusplus
 }

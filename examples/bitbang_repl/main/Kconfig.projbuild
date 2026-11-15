@@ -1,0 +1,14 @@
+menu "BitBang REPL"
+
+config BITBANG_REPL_TEST_COMMANDS
+    bool "Test commands (panic)"
+    default n
+    help
+        Adds `panic`, which crashes the device on purpose, for testing what
+        the console keeps across a crash: the excerpt it saves, the notice at
+        later boots, the console page's crash strip.
+
+        Never in a build anyone else will use. Anyone with this device's access
+        code can type into the REPL.
+
+endmenu

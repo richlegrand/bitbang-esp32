@@ -13,6 +13,7 @@
  * device-console.md, "The input path", has the design.
  */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "esp_log.h"
 #include "esp_app_desc.h"
@@ -128,6 +129,57 @@ static int cmd_restart(int argc, char **argv)
     return 0;
 }
 
+/* The crash the console saved on the boot after it (device-console.md,
+ * "Keeping the crash across a power cycle"): `crash` prints it, `crash seen`
+ * marks it read, which ends the notice at every boot. */
+static int cmd_crash(int argc, char **argv)
+{
+    bitbang_console_crash_t c;
+    if (!bitbang_console_crash(&c)) {
+        printf("no crash saved (this is boot #%u)\n", (unsigned) bitbang_console_boot());
+        return 0;
+    }
+    if (argc > 1 && strcmp(argv[1], "seen") == 0) {
+        esp_err_t err = bitbang_console_crash_seen();
+        printf("%s\n", err == ESP_OK ? "marked seen" : esp_err_to_name(err));
+        return err == ESP_OK ? 0 : 1;
+    }
+    unsigned now = (unsigned) bitbang_console_boot();
+    unsigned ago = now > c.boot ? now - (unsigned) c.boot : 0;
+    char when[32];
+    if (ago == 1) {
+        snprintf(when, sizeof(when), "the previous boot");
+    } else {
+        snprintf(when, sizeof(when), "%u boots ago", ago);
+    }
+    printf("crash in boot #%u (%s): %s after %.1f min, %u in a row, "
+           "app %s (%s)%s\n",
+           (unsigned) c.boot, when,
+           bitbang_console_reason_name(c.reason), c.uptime_ms / 60000.0,
+           (unsigned) c.in_a_row, c.app, c.elf, c.seen ? ", seen" : "");
+    size_t len = 0;
+    char *text = bitbang_console_crash_text(&len);
+    if (text != NULL) {
+        printf("----\n%s\n----\n", text);
+        free(text);
+    }
+    return 0;
+}
+
+#if CONFIG_BITBANG_REPL_TEST_COMMANDS
+/* For testing what survives a crash. Never in a build anyone else uses: anyone
+ * with the access code can type. */
+static int cmd_panic(int argc, char **argv)
+{
+    (void) argc;
+    (void) argv;
+    printf("panicking on purpose\n");
+    fflush(stdout);
+    abort();
+    return 0;
+}
+#endif
+
 static void register_commands(void)
 {
     const esp_console_cmd_t cmds[] = {
@@ -138,6 +190,10 @@ static void register_commands(void)
         { .command = "url",     .help = "This device's URL", .func = cmd_url },
         { .command = "echo",    .help = "Print the arguments",         .func = cmd_echo },
         { .command = "restart", .help = "Restart the device",          .func = cmd_restart },
+        { .command = "crash",   .help = "The saved crash; 'crash seen' marks it read", .func = cmd_crash },
+#if CONFIG_BITBANG_REPL_TEST_COMMANDS
+        { .command = "panic",   .help = "Crash on purpose (test builds)", .func = cmd_panic },
+#endif
     };
     for (size_t i = 0; i < sizeof(cmds) / sizeof(cmds[0]); i++) {
         ESP_ERROR_CHECK(esp_console_cmd_register(&cmds[i]));

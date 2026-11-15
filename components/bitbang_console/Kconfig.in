@@ -19,8 +19,25 @@ config BITBANG_CONSOLE_RING_BYTES
     help
         How much history a console viewer that connects late gets to see.
 
-        Allocated from PSRAM, so it costs this many bytes of the PSRAM heap and
+        In PSRAM that startup does not clear, so it survives a crash or a
+        restart (not a power cycle): it costs this many bytes of PSRAM and
         none of the internal heap. A ladder of sizes earns little -- 64 KB is
         under 1% of an 8 MB PSRAM.
+
+config BITBANG_CONSOLE_CRASH_BYTES
+    int "Crash excerpt size (bytes)"
+    depends on BITBANG_CONSOLE
+    default 8192
+    range 1024 16384
+    help
+        On the boot after a crash -- a panic, a watchdog, a CPU lockup -- the
+        last this many bytes of the crashed boot's output are saved to NVS, so
+        they outlive a power cycle. The console page and the serial port offer
+        them until someone has looked.
+
+        Part of the ring, not beside it: the excerpt is a copy of the ring's
+        tail, so it cannot be larger than the ring (the build checks). It costs
+        its size in the NVS partition, which is 84 KB and shared with the
+        identity, the Wi-Fi store and the settings; hence 16 KB at most.
 
 endmenu

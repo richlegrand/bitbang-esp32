@@ -1,3 +1,4 @@
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 #include <errno.h>
@@ -8,20 +9,132 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
+#include "esp_app_desc.h"
+#include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_rom_crc.h"
+#include "esp_system.h"
 #include "esp_rom_caps.h"
 #include "esp_rom_sys.h"
 #include "esp_vfs.h"
+#include "soc/soc_caps.h"
+#if SOC_CACHE_WRITEBACK_SUPPORTED
+#include "esp_cache.h"
+#endif
 #include "bitbang_console.h"
 #include "bitbang_verify.h"
+#include "console_internal.h"
+
+/* The size is defined exactly when BITBANG_CONSOLE is on. Tested rather than
+ * BITBANG_CONSOLE itself, which a build configured before that option existed
+ * lacks until it reconfigures -- and would then lose its console silently. */
+#ifdef CONFIG_BITBANG_CONSOLE_RING_BYTES
+#define RING_BYTES CONFIG_BITBANG_CONSOLE_RING_BYTES
+#else
+#define RING_BYTES 0
+#endif
+
+/* The ring and its header live in .ext_ram_noinit: PSRAM that startup never
+ * zeroes, so they survive every reset that keeps the chip powered -- a panic, a
+ * watchdog, esp_restart -- and the boot after a crash can still read the crashed
+ * boot's last output. device-console.md, "Surviving a reboot". */
+#if RING_BYTES > 0
+#if !CONFIG_SPIRAM_ALLOW_NOINIT_SEG_EXTERNAL_MEMORY
+/* Without it EXT_RAM_NOINIT_ATTR quietly falls back to internal RAM, and the
+ * ring takes 64 KB of the pool that runs out first. sdkconfig.bitbang sets it;
+ * a build folder configured before it did keeps the old value. */
+#error "The BitBang console needs CONFIG_SPIRAM_ALLOW_NOINIT_SEG_EXTERNAL_MEMORY=y (Component config > ESP PSRAM > Allow .noinit segment placed in external memory). sdkconfig.bitbang sets it; delete this build's sdkconfig to pick it up."
+#endif
+#if CONSOLE_CRASH_BYTES > RING_BYTES
+#error "BITBANG_CONSOLE_CRASH_BYTES is a copy of the ring's tail, so it cannot be larger than BITBANG_CONSOLE_RING_BYTES"
+#endif
+#endif
+
+#define HDR_MAGIC   0x42425543u     /* 'BBUC' */
+#define HDR_VERSION 1u              /* bump on any change to this layout */
+
+/* What a boot says about itself, for the boot after it. Everything but head is
+ * written once per boot and covered by the CRC; head moves on every write, so it
+ * is not. head advances only after its bytes are copied in, so a crash in the
+ * middle of a write loses at most that write. */
+typedef struct {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t cap;
+    uint32_t boot;          /* this boot's number */
+    uint32_t in_a_row;      /* abnormal resets in a row, ending at this boot */
+    char     app[32];       /* this boot's image */
+    char     elf[9];
+    uint8_t  pad[3];
+    uint32_t crc;
+    uint64_t head;          /* absolute byte count; never wraps in practice */
+} ring_hdr_t;
+
+#if RING_BYTES > 0
+/* One object, so the guard is in front of the ring and not wherever the linker
+ * puts separate variables.
+ *
+ * On the S3, ESP-IDF's flash and PSRAM timing calibration runs at every boot
+ * and writes a 64-byte test pattern to PSRAM address 0
+ * (MSPI_TIMING_PSRAM_TEST_DATA_ADDR in mspi_timing_tuning_configs.h). The
+ * noinit section is the first thing in PSRAM, so whatever starts it loses
+ * its first 64 bytes on every reset: measured 2026-11-15, the ring's first
+ * line came back as that pattern, and its zero byte cut the crash's text to
+ * one character in JSON. 256 bytes also covers the P4's pattern, at 0x80. */
+#define NOINIT_GUARD 256
+typedef struct {
+    uint8_t    guard[NOINIT_GUARD];
+    ring_hdr_t hdr;
+    uint8_t    ring[RING_BYTES];
+} console_noinit_t;
+EXT_RAM_NOINIT_ATTR static console_noinit_t s_noinit;
+#define s_hdr  (s_noinit.hdr)
+#define s_ring (s_noinit.ring)
+#else
+static ring_hdr_t s_hdr;
+#endif
 
 /* Byte-oriented rather than line-oriented, so a partial write never has to be
  * held back waiting for a newline that may never come. */
 static uint8_t *s_buf;
 static size_t   s_cap;
-static uint64_t s_head;            /* absolute, never wraps in practice */
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
+
+/* Push what was just written out of the cache into PSRAM.
+ *
+ * PSRAM sits behind a write-back data cache, and a reset does not write the
+ * cache back: whatever the last boot wrote that had not yet been evicted is
+ * lost, and the boot after it reads what was in PSRAM before. Measured on an
+ * S3 on 2026-11-15: after a `panic`, the saved crash was the boot's early
+ * lines followed by fragments of an older camera build's log, and nothing of
+ * the seconds before the crash, the part it exists to keep. So every write
+ * goes through to PSRAM as it is made, and the header with it, since head says
+ * where the ring ends. A log line is a few cache lines; this costs
+ * microseconds.
+ *
+ * esp_cache_msync rather than the HAL: it holds the lock that keeps two cores'
+ * cache operations apart. Called outside s_lock, since it may take a mutex;
+ * two writers each flushing their own range is still complete. Its only
+ * logging is at debug level or for bad arguments, which these are not, and
+ * goes to the ROM console, not back through here.
+ *
+ * The original ESP32 has no per-address write-back (no
+ * SOC_CACHE_WRITEBACK_SUPPORTED), so there the ring keeps only what the cache
+ * had already evicted when it crashed. */
+static void ring_flush(void *p, size_t n)
+{
+#if SOC_CACHE_WRITEBACK_SUPPORTED
+    if (n > 0) {
+        (void) esp_cache_msync(p, n, ESP_CACHE_MSYNC_FLAG_DIR_C2M |
+                                     ESP_CACHE_MSYNC_FLAG_TYPE_DATA |
+                                     ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+    }
+#else
+    (void) p;
+    (void) n;
+#endif
+}
 
 void bitbang_console_write(const void *data, size_t len)
 {
@@ -41,7 +154,7 @@ void bitbang_console_write(const void *data, size_t len)
      * logging, no calls that might. The writer here is application code and
      * stalling it to serve a viewer is the wrong trade. */
     portENTER_CRITICAL(&s_lock);
-    size_t off = (size_t) (s_head % s_cap);
+    size_t off = (size_t) (s_hdr.head % s_cap);
     size_t first = s_cap - off;
     if (first > len) {
         first = len;
@@ -50,14 +163,18 @@ void bitbang_console_write(const void *data, size_t len)
     if (len > first) {
         memcpy(s_buf, p + first, len - first);
     }
-    s_head += len;
+    s_hdr.head += len;
     portEXIT_CRITICAL(&s_lock);
+
+    ring_flush(s_buf + off, first);
+    ring_flush(s_buf, len - first);
+    ring_flush(&s_hdr.head, sizeof(s_hdr.head));
 }
 
 uint64_t bitbang_console_head(void)
 {
     portENTER_CRITICAL(&s_lock);
-    uint64_t h = s_head;
+    uint64_t h = s_hdr.head;
     portEXIT_CRITICAL(&s_lock);
     return h;
 }
@@ -65,7 +182,7 @@ uint64_t bitbang_console_head(void)
 uint64_t bitbang_console_first(void)
 {
     portENTER_CRITICAL(&s_lock);
-    uint64_t h = s_head;
+    uint64_t h = s_hdr.head;
     portEXIT_CRITICAL(&s_lock);
     return (h > s_cap) ? h - s_cap : 0;
 }
@@ -81,7 +198,7 @@ size_t bitbang_console_read(uint64_t *cursor, void *out, size_t max,
     }
 
     portENTER_CRITICAL(&s_lock);
-    uint64_t head = s_head;
+    uint64_t head = s_hdr.head;
     uint64_t first = (head > s_cap) ? head - s_cap : 0;
 
     /* Behind the oldest surviving byte: the gap is real and is reported
@@ -136,6 +253,18 @@ static int s_out_fd = -1;
 /* Viewers' and the bench's keystrokes; created by bitbang_console_input_enable.
  * See "input" below. */
 static QueueHandle_t s_in;
+
+void console_serial_write(const char *p, size_t n)
+{
+    while (s_out_fd >= 0 && n > 0) {
+        ssize_t w = write(s_out_fd, p, n);
+        if (w <= 0) {
+            break;
+        }
+        p += w;
+        n -= (size_t) w;
+    }
+}
 
 /* Into the ring, and on to the serial port. */
 static void emit_out(const char *p, size_t size)
@@ -390,14 +519,38 @@ static esp_err_t redirect(FILE *stream, const char *how, int mode)
     return ESP_OK;
 }
 
-/* The size is defined exactly when BITBANG_CONSOLE is on. Tested rather than
- * BITBANG_CONSOLE itself, which a build configured before that option existed
- * lacks until it reconfigures -- and would then lose its console silently. */
-#ifdef CONFIG_BITBANG_CONSOLE_RING_BYTES
-#define RING_BYTES CONFIG_BITBANG_CONSOLE_RING_BYTES
-#else
-#define RING_BYTES 0
-#endif
+static uint32_t hdr_crc(const ring_hdr_t *h)
+{
+    return esp_rom_crc32_le(0, (const uint8_t *) h, offsetof(ring_hdr_t, crc));
+}
+
+/* The last boot's header, if it is one: magic, version and size all this
+ * build's, and the CRC good. Version and size matter as much as the magic,
+ * because an update that changes the layout leaves a valid magic in front of a
+ * differently shaped buffer. */
+static bool hdr_valid(void)
+{
+    return s_hdr.magic == HDR_MAGIC && s_hdr.version == HDR_VERSION &&
+           s_hdr.cap == RING_BYTES && s_hdr.crc == hdr_crc(&s_hdr);
+}
+
+/* Resets that keep the chip powered, after which PSRAM still holds the ring.
+ * Power-on loses it; a brownout may leave plausible garbage, which a console
+ * replaying corrupted history would be worse for than one admitting the loss. */
+static bool ring_survives(esp_reset_reason_t why)
+{
+    switch (why) {
+    case ESP_RST_SW:
+    case ESP_RST_PANIC:
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_WDT:
+    case ESP_RST_CPU_LOCKUP:
+        return true;
+    default:
+        return false;
+    }
+}
 
 esp_err_t bitbang_console_init(void)
 {
@@ -405,17 +558,51 @@ esp_err_t bitbang_console_init(void)
         return ESP_OK;
     }
 
-    /* PSRAM explicitly. Internal RAM is the scarce pool on this part -- the
-     * camera example runs with about 37 KB of internal headroom at its
-     * tightest, and a 64 KB ring there would not fit at all. */
-    s_buf = heap_caps_malloc(RING_BYTES, MALLOC_CAP_SPIRAM);
-    if (s_buf == NULL) {
-        ESP_LOGE("bb_console", "no PSRAM for a %d byte ring",
-                 RING_BYTES);
-        return ESP_ERR_NO_MEM;
+#if RING_BYTES > 0
+    /* Adopt the last boot's ring, or start over. On a crash, keep the crashed
+     * boot's tail in NVS before anything new is logged on top of it. */
+    esp_reset_reason_t why = esp_reset_reason();
+    bool adopted = ring_survives(why) && hdr_valid();
+    bool abnormal = ring_survives(why) && why != ESP_RST_SW;
+
+    console_prev_t prev = { 0 };
+    if (adopted) {
+        prev.boot = s_hdr.boot;
+        prev.in_a_row = s_hdr.in_a_row;
+        memcpy(prev.app, s_hdr.app, sizeof(prev.app));
+        memcpy(prev.elf, s_hdr.elf, sizeof(prev.elf));
     }
+
+    /* PSRAM: internal RAM is the scarce pool on this part, and a 64 KB ring
+     * there would not fit at all. */
+    s_buf = s_ring;
     s_cap = RING_BYTES;
-    s_head = 0;
+    if (!adopted) {
+        s_hdr.head = 0;
+    }
+
+    uint32_t boot = console_boot_next();
+    uint32_t in_a_row = !abnormal ? 0 : (adopted ? prev.in_a_row + 1 : 1);
+    if (adopted && abnormal) {
+        console_coredump_note(&prev, why);
+    }
+    bool saved = adopted && abnormal && console_crash_save(&prev, why, in_a_row);
+
+    const esp_app_desc_t *app = esp_app_get_description();
+    s_hdr.magic = HDR_MAGIC;
+    s_hdr.version = HDR_VERSION;
+    s_hdr.cap = RING_BYTES;
+    s_hdr.boot = boot;
+    s_hdr.in_a_row = in_a_row;
+    memset(s_hdr.app, 0, sizeof(s_hdr.app));
+    memcpy(s_hdr.app, app->version, strnlen(app->version, sizeof(s_hdr.app) - 1));
+    esp_app_get_elf_sha256(s_hdr.elf, sizeof(s_hdr.elf));
+    memset(s_hdr.pad, 0, sizeof(s_hdr.pad));
+    s_hdr.crc = hdr_crc(&s_hdr);
+    ring_flush(&s_hdr, sizeof(s_hdr));
+
+    console_crash_load();
+#endif
 
     /* The way back to the serial port, opened before stdout stops being it.
      * Without it the redirect would capture the log by taking it off the
@@ -449,6 +636,21 @@ esp_err_t bitbang_console_init(void)
      * answer with nothing. */
     bitbang_swsp_advertise("console");
     ESP_LOGI("bb_console", "capturing into a %u byte ring", (unsigned) s_cap);
+
+#if RING_BYTES > 0
+    /* The boundary, into the ring and to the serial port: where the last boot
+     * ended and this one begins, and why. A viewer resuming across the reset
+     * reads the old boot's tail, then this, then the new boot. */
+    char row[24] = "";
+    if (in_a_row > 1) {
+        snprintf(row, sizeof(row), " (%u in a row)", (unsigned) in_a_row);
+    }
+    printf("--- boot #%u: %s%s | app %s (%s)%s ---\n", (unsigned) boot,
+           bitbang_console_reason_name(why), row, s_hdr.app, s_hdr.elf,
+           adopted ? "" : " | log starts here");
+    fflush(stdout);
+    console_crash_announce(saved, boot);
+#endif
     return ESP_OK;
 }
 

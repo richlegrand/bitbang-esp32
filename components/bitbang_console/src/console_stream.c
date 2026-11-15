@@ -6,9 +6,8 @@
  * typed-stream path, so nothing in the browser knows what a console is. This
  * file is the device end of that.
  *
- * Output only for now. Keystrokes arriving from the browser are accepted and
- * discarded, because delivering them means injecting into the UART driver's
- * receive path, which is a board-package change rather than one here.
+ * Output, and with bitbang_console_input_enable a viewer's keystrokes onto
+ * the device's stdin (bitbang_console_input_push).
  */
 #include <string.h>
 #include <stdio.h>
@@ -248,14 +247,28 @@ static void console_pump(void *arg)
              * of any data, and none goes until it has: the browser takes its
              * resume point from it. */
             if (v.syn_owed) {
-                /* "input" tells the viewer whether to offer a cursor at all. */
+                /* "input" tells the viewer whether to offer a cursor at all;
+                 * "boot" and "crash" whether there is a saved crash to offer,
+                 * without the viewer having to ask (device-console.md, "Where
+                 * a saved crash is shown"). */
+                char crash[160] = "";
+                bitbang_console_crash_t c;
+                if (bitbang_console_crash(&c)) {
+                    snprintf(crash, sizeof(crash),
+                             ",\"crash\":{\"boot\":%u,\"reason\":\"%s\",\"uptime_ms\":%u,"
+                             "\"in_a_row\":%u,\"seen\":%s}",
+                             (unsigned) c.boot, bitbang_console_reason_name(c.reason),
+                             (unsigned) c.uptime_ms, (unsigned) c.in_a_row,
+                             c.seen ? "true" : "false");
+                }
                 int m = snprintf(s_frame, sizeof(s_frame),
                                  "{\"first_seq\":%llu,\"head\":%llu,\"from\":%llu,"
-                                 "\"input\":%s}",
+                                 "\"input\":%s,\"boot\":%u%s}",
                                  (unsigned long long) v.first,
                                  (unsigned long long) v.live_at,
                                  (unsigned long long) v.cursor,
-                                 bitbang_console_input_enabled() ? "true" : "false");
+                                 bitbang_console_input_enabled() ? "true" : "false",
+                                 (unsigned) bitbang_console_boot(), crash);
                 if (bitbang_swsp_send_frame(v.peer, v.dc, v.stream, SWSP_FLAG_SYN,
                                             s_frame, (size_t) m) == 0) {
                     v.syn_owed = false;

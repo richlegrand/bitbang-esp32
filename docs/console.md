@@ -309,6 +309,97 @@ question. The reported width is a constant 256 columns. All other escape
 sequences pass through unchanged. Before input is enabled, nothing is
 intercepted.
 
+## The crash after a reset
+
+The ring is in PSRAM that ESP-IDF leaves uninitialized
+(`EXT_RAM_NOINIT_ATTR`), so it survives a reset that keeps the chip powered. On
+the boot after a panic, a watchdog, or a CPU lockup, the console adopts the
+ring, so the crashed boot's last output is still in the backlog, and copies
+its last `BITBANG_CONSOLE_CRASH_BYTES` (8 KB by default) to NVS, where it
+outlives a power cycle too. The design is in device-console.md (bitbang-docs),
+"Keeping the crash across a power cycle".
+
+- **One slot.** A new crash replaces the saved one. A crash loop keeps the
+  latest, with how many abnormal resets came in a row.
+- **Written only after an abnormal reset**, never on an ordinary boot, so an
+  uneventful boot cannot overwrite the crash.
+- **A boot counter** in NVS (namespace `bb_crash`) numbers every boot, so a
+  crash reads as "boot #41, 3 boots ago". With the console off, nothing is
+  written.
+- **Every boot prints a banner** into the log: `--- boot #N: reason | app
+  version (elf) ---`.
+- **On the serial port**, the boot after the crash prints the whole excerpt
+  once, between `--- crash in boot #N ... ---` and `--- end of crash ---`, and
+  later boots print one warning while nobody has looked at it.
+- **Needs** `CONFIG_SPIRAM_ALLOW_NOINIT_SEG_EXTERNAL_MEMORY`, which
+  `sdkconfig.bitbang` sets; the build stops with an error without it.
+  `BITBANG_CONSOLE_CRASH_BYTES` is a copy of the ring's tail, so it cannot be
+  larger than `BITBANG_CONSOLE_RING_BYTES`.
+
+### Backtraces, when the project writes core dumps
+
+The panic handler prints the reason, registers and backtrace straight to the
+serial port, so they are not in the ring. If the project writes core dumps to
+flash (`CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH` with the ELF format, and a
+`coredump` partition), the boot after a crash reads the dump's summary and adds
+it to the end of the crashed boot's output, before the excerpt is saved:
+
+```
+--- core dump: abort() was called at PC 0x4200eac9 on core 1 | task repl | PC 0x403805d1 ---
+EXCCAUSE 0x00000000 (IllegalInstruction)  EXCVADDR 0x00000000
+A0  0x...  A1  0x...  A2  0x...  A3  0x...
+...
+EPC1 0x...
+Backtrace: 0x403805d1 0x4038059d 0x403877a2 0x4200eac9 0x4204146b 0x4200ea3d 0x40381035
+```
+
+The registers are the crashed task's, as the panic handler's own dump shows
+them. EXCCAUSE names an exception only when there was one: after an `abort()`
+or a failed assert it is whatever the register held, and the reason text on
+the first line is what happened.
+
+`idf.py monitor` turns the addresses into function names as it prints them;
+elsewhere, decode them with `xtensa-esp32s3-elf-addr2line -pfiaC -e
+build/<app>.elf` against the crashed image (the excerpt's banner names its ELF
+SHA). Without core dumps nothing changes.
+
+- Only a panic or a watchdog through the panic handler looks for a dump.
+- A dump already attached to an earlier crash, or from another image, is not
+  attached; the line says so instead. The dump stays in flash for
+  `idf.py coredump-info`.
+- `examples/bitbang_repl/partitions-coredump.csv` is the REPL's table with a
+  128 KB `coredump` partition added, to try it with.
+
+Over HTTP, `GET /__bitbang/console/crash` returns the saved crash as JSON, or
+404 when there is none:
+
+```json
+{"boot": 41, "this_boot": 44, "reason": "panic", "uptime_ms": 734120,
+ "in_a_row": 1, "seen": false, "app": "1.2.0", "elf": "a1b2c3d4",
+ "text": "..."}
+```
+
+`POST` `{"seen":true}` marks it seen: the panel stops offering it and the
+serial warning stops. The text stays until the next crash replaces it. The
+console's SYN reply carries `"boot"` and a `"crash"` summary (no text), so a
+viewer learns of a crash without asking.
+
+From C:
+
+```c
+bitbang_console_crash_t c;
+if (bitbang_console_crash(&c) && !c.seen) {
+    size_t len;
+    char *text = bitbang_console_crash_text(&len);  /* malloc'd; free it */
+    ...
+    free(text);
+    bitbang_console_crash_seen();
+}
+```
+
+`bitbang_console_boot()` is this boot's number and
+`bitbang_console_reason_name()` names an `esp_reset_reason_t`.
+
 ## Walkthrough: examples/bitbang_repl
 
 The REPL example is an `esp_console` command line you can reach from the
@@ -383,8 +474,13 @@ above.
 
 ### Commands
 
-`help`, `free`, `uptime`, `version`, `log`, `url`, `echo`, `restart`. Add your
-own with `esp_console_cmd_register`.
+`help`, `free`, `uptime`, `version`, `log`, `url`, `echo`, `restart`, `crash`.
+Add your own with `esp_console_cmd_register`.
+
+`crash` prints the saved crash, and `crash seen` dismisses it. To test crash
+saving, turn on `BITBANG_REPL_TEST_COMMANDS` (BitBang REPL menu), which adds
+`panic`: it calls `abort()`. Never ship a build with it on, because anyone
+with the device's URL could crash the device.
 
 `log` reads and writes the `console.log_level` setting rather than calling
 `esp_log_level_set`, so pinned tags stay pinned.
@@ -468,5 +564,15 @@ the data.
   go out as `0x00` frames of at most 1024 bytes. Enter is sent as CR,
   Backspace as Ctrl-H, and the arrows, Home, End, and Delete as their escape
   sequences.
+- Shows a strip under the toolbar when the SYN reply reports a crash nobody
+  has dismissed: "Crash in boot #41, 3 boots ago: panic after 12.2 min".
+  Show opens the excerpt, Download saves it as a text file, Dismiss marks it
+  seen on the device. Both render the REPL's line editing as a terminal
+  would, so a typed command reads as one line rather than one redraw per key;
+  the endpoint keeps the raw bytes. The excerpt is ordinary selectable text in every mode
+  (standalone, embedded, `keys="page"`, no toolbar), and Ctrl-C with text
+  selected copies rather than interrupting the device. Open, the excerpt and
+  the log share the panel's height. Folded, the strip hides with the rest of
+  the panel and returns on unfolding.
 - Shows settings declared for the console panel, such as the log level, in its
   toolbar. See [settings.md](settings.md).
