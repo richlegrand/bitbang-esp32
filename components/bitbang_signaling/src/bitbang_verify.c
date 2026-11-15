@@ -480,6 +480,30 @@ static QueueHandle_t s_send_q;
 static StaticTask_t  s_send_tcb;
 static StackType_t  *s_send_stack;
 
+/* After a failed send: is anything of ours reaching this peer at all?
+ *
+ * A send fails when the transport's buffer stayed full for its whole wait,
+ * which a slow link does too. What a dead one does and a slow one does not is
+ * leave the peer's acknowledgement where it was: on 2026-11-15 an S3-EYE
+ * session sat like that for hours, its replies queued behind 22
+ * unacknowledged chunks while the browser's requests kept arriving, so the
+ * page saw only timeouts and never a closed connection to reconnect from.
+ * Closing it here is what hands the page that event. The video stream applies
+ * the same rule to its subscribers (bitbang_stream.c, still_listening); this
+ * covers a session with no stream open. */
+static void close_if_dead(const char *peer, void *dc)
+{
+    app_webrtc_link_t l;
+    if (peer[0] == '\0' || app_webrtc_get_link(peer, dc, &l) != WEBRTC_STATUS_SUCCESS ||
+        l.ack_wait_ms < APP_WEBRTC_ACK_DEAD_MS) {
+        return;
+    }
+    ESP_LOGW(TAG, "%s: nothing acknowledged for %u ms (last heard from %u ms ago); closing it",
+             peer, (unsigned) l.ack_wait_ms, (unsigned) l.quiet_ms);
+    bitbang_peer_gone_notify(peer);
+    app_webrtc_close_peer(peer);
+}
+
 static void bb_sender_task(void *arg)
 {
     (void) arg;
@@ -521,6 +545,7 @@ static void bb_sender_task(void *arg)
                                (it.frame[2] << 16) | ((uint32_t) it.frame[3] << 24);
                 s_send_failed_fn(it.peer, it.dc, sid, (int) st);
             }
+            close_if_dead(it.peer, it.dc);
         } else if (s_send_fail_run != 0) {
             ESP_LOGI(TAG, "send recovered after %u failures",
                      (unsigned) s_send_fail_run);

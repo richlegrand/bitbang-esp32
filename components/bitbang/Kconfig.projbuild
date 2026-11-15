@@ -92,6 +92,22 @@ menu "Diagnostics"
             the live internal allocations of 4 KB or more with the call chain
             that made each one. Tracing slows every allocation; for one run.
 
+    config BITBANG_TEST_WEDGE_AFTER_S
+        int "Test: wedge each session's outbound data after this many seconds"
+        default 0
+        range 0 3600
+        help
+            0 is off; never ship a build with it set. Once a session is this
+            many seconds old, outbound SCTP packets over 600 bytes are
+            silently dropped while small ones still go: the browser's
+            requests, SACKs and heartbeats keep flowing, and nothing the
+            device sends in bulk (video, larger replies) gets through. That is
+            the shape of a stall seen on 2026-11-15 that held a session for
+            hours. With it set, the device should log "no ack progress", then
+            close the session after 30 s of nothing acknowledged, and the page
+            should reconnect by itself. Each new session gets the same time
+            before it wedges.
+
     config BITBANG_KVS_DEBUG_LOG
         bool "Turn on the KVS SDK's own debug logging"
         default n

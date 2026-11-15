@@ -395,7 +395,12 @@ static void took_frame(bb_stream_t *s, void *dc)
    receive window open is reading, and only the link is short of what is being
    offered. One that has stopped reading closes its window; one that has gone
    says nothing. Anything this can't read (no link to ask) counts as gone,
-   which is what every stall was before it. */
+   which is what every stall was before it.
+
+   A peer still sending is not enough on its own: it must also be
+   acknowledging what we send. On 2026-11-15 a browser kept polling for hours
+   while none of the device's data reached it, and "is answering" kept the
+   session the whole time (app_webrtc.h, ack_wait_ms). */
 static bool still_listening(bb_stream_t *s, const char *peer, void *dc)
 {
     app_webrtc_link_t l;
@@ -403,6 +408,12 @@ static bool still_listening(bb_stream_t *s, const char *peer, void *dc)
         return false;
     }
     if (l.quiet_ms >= s->desc.stall_ms || l.peer_rwnd < l.sndbuf) {
+        return false;
+    }
+    if (l.ack_wait_ms >= APP_WEBRTC_ACK_DEAD_MS) {
+        ESP_LOGW(TAG, "%s: %s is sending (%u ms ago) but has acknowledged nothing for %u ms; "
+                      "treating it as gone", s->name, peer, (unsigned) l.quiet_ms,
+                 (unsigned) l.ack_wait_ms);
         return false;
     }
     /* Once per stall_ms, not once per frame. */
