@@ -249,6 +249,11 @@ static void on_dc_message(uint64_t custom, void *dc, const char *peer_id,
                  (unsigned) sid, flags, plen, (unsigned) len);
         if (sid == 0) {
             bitbang_swsp_handle_control(peer_id, dc, msg, len);
+        } else if (!bitbang_swsp_peer_authed(peer_id)) {
+            /* No PIN yet: nothing on any stream does any work. See "the PIN"
+             * in bitbang_verify.c. */
+            ESP_LOGW(TAG, "stream %u from %s before the PIN; dropped",
+                     (unsigned) sid, peer_id);
         } else {
             /* The bridge wants every frame on a stream, not just the SYN --
              * a request body arrives as DAT frames after it. Without a

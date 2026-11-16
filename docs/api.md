@@ -392,6 +392,33 @@ installed inside `bitbang_start`, so they see nothing from before it.
 | `print_url` | true | At each registration, print the URL in a box with `printf`, so no log level hides it. |
 | `print_qr` | `CONFIG_BITBANG_URL_QR` (on) | Also print it as a QR code, the first registration after each boot. Drawn for a dark terminal. |
 
+### PIN
+
+| Field | Default | What it does |
+|---|---|---|
+| `pin` | NULL: `CONFIG_BITBANG_PIN` | A PIN each browser session must give before the device serves it anything. `""` is none. |
+
+The access code in the URL gets a browser to the device; the PIN is a second
+factor on top of it, the same exchange as `--pin` in the BitBang CLI and
+proxy, so the browser side needs nothing new:
+
+- On `connect` the device answers `auth_required` instead of `ready`, and the
+  page shows a PIN box. The right PIN gets `auth_result` and then `ready`.
+- A wrong one is answered after a 2 s pause, and the third closes the
+  session.
+- Until a session has given it, nothing but its `connect` and `auth` control
+  messages is heard: HTTP requests, stream subscriptions and console input
+  are all dropped, before any of them does any work.
+- The page remembers a PIN that worked in that tab's `sessionStorage`, and
+  sends it again by itself on a reload or a reconnect, so the device checks
+  it every time but the person types it once per tab. A new tab asks again.
+- Only its SHA-256 is kept, and it is compared in constant time. It is still
+  compiled into the firmware image, so anyone with the image can read it:
+  set it in `sdkconfig.defaults.local` (untracked) rather than a tracked
+  file, or give it to `pin` at run time.
+
+One PIN for the whole device. The CLI's per-path PINs are not supported.
+
 ## Serving pages
 
 Browser requests reach your firmware through the `bitbang_httpd` bridge. The
@@ -637,6 +664,7 @@ It is defined in `components/bitbang/Kconfig.projbuild`, which sources the
 ```
 BitBang
   Wi-Fi
+  PIN
   Signaling
   Console
   Updates
@@ -652,6 +680,12 @@ BitBang
 | `BITBANG_WIFI_PASSWORD` | `""` | Its password |
 | `BITBANG_WIFI_AP_TEST` | n | Forget the stored network at every boot; access point after 30 s |
 
+### PIN
+
+| Option | Default | Meaning |
+|---|---|---|
+| `BITBANG_PIN` | `""` | The PIN every browser session must give; empty for none. `bitbang_config_t.pin` wins when set. In the BitBang menu itself, not under Signaling, so it is seen. See [PIN](#pin). |
+
 ### Signaling
 
 | Option | Default | Meaning |
@@ -665,6 +699,7 @@ BitBang
 |---|---|---|
 | `BITBANG_CONSOLE` | y | Capture the log for the console page. Off, nothing is captured. |
 | `BITBANG_CONSOLE_RING_BYTES` | 65536 | Backlog size, from PSRAM (4096 to 1048576) |
+| `BITBANG_CONSOLE_CRASH_BYTES` | 8192 | How much of a crashed boot's output is saved to NVS (1024 to 16384, and no more than the ring) |
 
 See [console.md](console.md).
 
@@ -686,6 +721,8 @@ See [ota.md](ota.md).
 
 | Option | Default | Meaning |
 |---|---|---|
+| `BITBANG_MEMORY_REPORT` | n | Log where internal RAM went once a minute: the heaps, every task's stack and its peak, the largest internal blocks. With ESP-IDF's standalone heap tracing on too, the call chains behind them. See memory-allocation.md (bitbang-docs). |
+| `BITBANG_TEST_WEDGE_AFTER_S` | 0 | Test only: once a session is this old, drop outbound packets over 600 bytes, to check that a session whose data goes unacknowledged is closed and the page reconnects. Never in a shipped build. |
 | `BITBANG_KVS_DEBUG_LOG` | n | Raise the KVS SDK's logger to DEBUG and lift the WARN pin on `kvs_webrtc`. The only way to see ICE candidate pairs and checks. Noisy, and it logs from the ICE timer task, so it can change timing. |
 | `BITBANG_HTTPD_LOOPBACK` | n | Bridge over loopback even when `bitbang_start` gets a handle. For telling whether a problem is the injection path's. |
 

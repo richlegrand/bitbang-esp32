@@ -161,6 +161,11 @@ typedef struct {
      * bitbang_qr. No pairing code here or there yet: nothing verifies a
      * second code, so offering one would offer nothing. */
     bool print_qr;
+
+    /* A PIN each browser session must give before anything is served, beside
+     * the access code: the browser asks for it. NULL takes Kconfig
+     * BITBANG_PIN; "" is none. Only its SHA-256 is kept. */
+    const char *pin;
 } bitbang_config_t;
 
 #if CONFIG_BITBANG_URL_QR

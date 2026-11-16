@@ -47,6 +47,22 @@ menu "Wi-Fi"
 
 endmenu
 
+# In the BitBang menu itself rather than under Signaling, where it is used:
+# it decides who can reach the device, which is worth seeing first.
+config BITBANG_PIN
+    string "PIN"
+    default ""
+    help
+        A PIN every browser session must type before the device serves it
+        anything, beside the access code in the URL: the second factor that
+        bitbang-python's and bitbangproxy's --pin give. Empty for none.
+        bitbang_config_t.pin, when set, wins.
+
+        Built into the firmware image, so anyone with the image can read it;
+        keep it out of a tracked sdkconfig (sdkconfig.defaults.local, like
+        the Wi-Fi password). Three wrong PINs close the session, and each
+        wrong one is answered after a 2 s pause.
+
 rsource "../bitbang_signaling/Kconfig.in"
 rsource "../bitbang_console/Kconfig.in"
 rsource "../bitbang_ota/Kconfig.in"

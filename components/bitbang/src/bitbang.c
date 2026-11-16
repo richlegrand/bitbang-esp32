@@ -368,6 +368,7 @@ static esp_err_t declare_channels(void)
         return err;
     }
     bitbang_swsp_set_control_handler(on_stream_control, NULL);
+    bitbang_swsp_set_pin(s_cfg.pin != NULL ? s_cfg.pin : CONFIG_BITBANG_PIN);
     bitbang_set_channel_open_handler(bb_stream_on_channel_open);
     return bitbang_add_peer_gone_handler(bb_stream_on_peer_gone);
 }

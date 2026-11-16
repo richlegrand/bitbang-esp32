@@ -694,6 +694,200 @@ void bitbang_swsp_set_control_handler(bitbang_swsp_control_fn fn, void *user)
     s_control_user = user;
 }
 
+/* -- the PIN ---------------------------------------------------------------
+ *
+ * A second factor beside the access code, the way the CLI's --pin is: the
+ * access code gets a browser as far as a data channel, and the PIN decides
+ * whether anything is served on it. The exchange is bitbang-python's
+ * (adapter.py), which the browser already speaks:
+ *
+ *   connect -> auth_required          (instead of ready)
+ *   auth {pin} -> auth_result {success}, then ready, or after a pause a
+ *   failure; three failures close the session
+ *
+ * Until a peer has given it, only stream 0's connect and auth are heard:
+ * every other frame on any stream is dropped (bitbang_signaling_interface.c,
+ * on_dc_message) and every other control message ignored, so nothing --
+ * an HTTP request, a stream subscription, console input -- does any work for
+ * a peer without the PIN. That ordering is the one bitbangproxy's C1 gets
+ * wrong (security-todo.md).
+ *
+ * The pause on a wrong PIN bounds guessing at a few a minute. It is a timer,
+ * not a sleep: this runs on the task that receives every packet, and sleeping
+ * there would stall every session's inbound traffic for the pause. */
+
+#define BB_AUTH_PEERS     8
+#define BB_AUTH_MAX_FAILS 3
+#define BB_AUTH_FAIL_MS   2000
+
+typedef struct {
+    char    peer[64];
+    bool    authed;
+    bool    pending;    /* a failure's reply is waiting out its pause */
+    uint8_t fails;
+    int     version;    /* from connect, for the ready that follows auth */
+} bb_auth_t;
+
+static bool         s_pin_set;
+static uint8_t      s_pin_hash[32];
+static bb_auth_t    s_auth[BB_AUTH_PEERS];
+static portMUX_TYPE s_auth_lock = portMUX_INITIALIZER_UNLOCKED;
+
+static void pin_hash(const char *pin, uint8_t out[32])
+{
+    mbedtls_sha256((const unsigned char *) pin, strlen(pin), out, 0);
+}
+
+/* The peer's entry, made if asked and there is room. Under s_auth_lock. */
+static bb_auth_t *auth_find(const char *peer, bool make)
+{
+    bb_auth_t *empty = NULL;
+    for (int i = 0; i < BB_AUTH_PEERS; i++) {
+        if (s_auth[i].peer[0] == '\0') {
+            if (empty == NULL) {
+                empty = &s_auth[i];
+            }
+        } else if (strcmp(s_auth[i].peer, peer) == 0) {
+            return &s_auth[i];
+        }
+    }
+    if (make && empty != NULL) {
+        memset(empty, 0, sizeof(*empty));
+        strlcpy(empty->peer, peer, sizeof(empty->peer));
+        return empty;
+    }
+    return NULL;
+}
+
+static void auth_forget(const char *peer)
+{
+    portENTER_CRITICAL(&s_auth_lock);
+    bb_auth_t *a = auth_find(peer, false);
+    if (a != NULL) {
+        memset(a, 0, sizeof(*a));
+    }
+    portEXIT_CRITICAL(&s_auth_lock);
+}
+
+void bitbang_swsp_set_pin(const char *pin)
+{
+    s_pin_set = pin != NULL && pin[0] != '\0';
+    if (s_pin_set) {
+        pin_hash(pin, s_pin_hash);
+        bitbang_add_peer_gone_handler(auth_forget);
+        ESP_LOGI(TAG, "a PIN is required to use this device");
+    }
+}
+
+bool bitbang_swsp_peer_authed(const char *peer_id)
+{
+    if (!s_pin_set) {
+        return true;
+    }
+    if (peer_id == NULL) {
+        return false;
+    }
+    portENTER_CRITICAL(&s_auth_lock);
+    bb_auth_t *a = auth_find(peer_id, false);
+    bool ok = a != NULL && a->authed;
+    portEXIT_CRITICAL(&s_auth_lock);
+    return ok;
+}
+
+static int send_control(const char *peer_id, void *dc, const char *json)
+{
+    return bitbang_swsp_send_frame(peer_id, dc, 0, SWSP_FLAG_SYN | SWSP_FLAG_FIN,
+                                   json, strlen(json));
+}
+
+static int send_ready(const char *peer_id, void *dc, int peer_version);
+
+/* A wrong PIN's delayed reply, one per peer slot, its timer made once and
+ * reused, so sessions coming and going for weeks leak nothing. */
+typedef struct {
+    char  peer[64];
+    void *dc;
+    bool  close;
+} bb_auth_fail_t;
+
+static bb_auth_fail_t     s_fail[BB_AUTH_PEERS];
+static esp_timer_handle_t s_fail_timer[BB_AUTH_PEERS];
+
+static void auth_fail_reply(void *arg)
+{
+    bb_auth_fail_t *f = arg;
+    send_control(f->peer, f->dc, "{\"type\":\"auth_result\",\"success\":false}");
+    portENTER_CRITICAL(&s_auth_lock);
+    bb_auth_t *a = auth_find(f->peer, false);
+    if (a != NULL) {
+        a->pending = false;
+    }
+    portEXIT_CRITICAL(&s_auth_lock);
+    if (f->close) {
+        ESP_LOGW(TAG, "%s: %d wrong PINs; closing the session", f->peer, BB_AUTH_MAX_FAILS);
+        bitbang_peer_gone_notify(f->peer);
+        app_webrtc_close_peer(f->peer);
+    }
+}
+
+static void handle_auth(const char *peer_id, void *dc, const cJSON *root)
+{
+    const cJSON *p = cJSON_GetObjectItem(root, "pin");
+    uint8_t got[32];
+    pin_hash(cJSON_IsString(p) ? cJSON_GetStringValue(p) : "", got);
+    /* Constant time: every byte compared, however early they differ. */
+    uint8_t diff = 0;
+    for (int i = 0; i < 32; i++) {
+        diff |= got[i] ^ s_pin_hash[i];
+    }
+
+    portENTER_CRITICAL(&s_auth_lock);
+    bb_auth_t *a = auth_find(peer_id, true);
+    bool busy = a == NULL || a->pending;
+    bool ok = !busy && diff == 0;
+    int version = a ? a->version : 1;
+    bool close = false;
+    int slot = a ? (int) (a - s_auth) : 0;
+    if (ok) {
+        a->authed = true;
+        a->fails = 0;
+    } else if (!busy) {
+        a->fails++;
+        a->pending = true;
+        close = a->fails >= BB_AUTH_MAX_FAILS;
+    }
+    portEXIT_CRITICAL(&s_auth_lock);
+
+    if (busy) {
+        /* A guess sent while the last one waits out its pause, or no room to
+         * track the peer: not tried at all. */
+        return;
+    }
+    if (ok) {
+        ESP_LOGI(TAG, "%s: PIN accepted", peer_id);
+        send_control(peer_id, dc, "{\"type\":\"auth_result\",\"success\":true}");
+        send_ready(peer_id, dc, version);
+        return;
+    }
+    ESP_LOGW(TAG, "%s: wrong PIN", peer_id);
+    bb_auth_fail_t *f = &s_fail[slot];
+    strlcpy(f->peer, peer_id, sizeof(f->peer));
+    f->dc = dc;
+    f->close = close;
+    if (s_fail_timer[slot] == NULL) {
+        const esp_timer_create_args_t args = {
+            .callback = auth_fail_reply, .arg = f, .name = "bb_pin",
+        };
+        if (esp_timer_create(&args, &s_fail_timer[slot]) != ESP_OK) {
+            s_fail_timer[slot] = NULL;
+        }
+    }
+    if (s_fail_timer[slot] == NULL ||
+        esp_timer_start_once(s_fail_timer[slot], (uint64_t) BB_AUTH_FAIL_MS * 1000) != ESP_OK) {
+        auth_fail_reply(f);     /* no pause rather than no answer */
+    }
+}
+
 int bitbang_swsp_handle_control(const char *peer_id, void *dc,
                                 const uint8_t *frame, size_t len)
 {
@@ -720,7 +914,20 @@ int bitbang_swsp_handle_control(const char *peer_id, void *dc,
     }
     const char *t = cJSON_GetStringValue(type);
 
+    if (strcmp(t, "auth") == 0) {
+        if (s_pin_set) {
+            handle_auth(peer_id, dc, root);
+        }
+        cJSON_Delete(root);
+        return 0;
+    }
+
     if (strcmp(t, "connect") != 0) {
+        if (!bitbang_swsp_peer_authed(peer_id)) {
+            ESP_LOGI(TAG, "stream 0: %s before the PIN (ignored)", t);
+            cJSON_Delete(root);
+            return 0;
+        }
         if (s_control_fn != NULL &&
             s_control_fn(peer_id, dc, t, root, s_control_user) == 0) {
             cJSON_Delete(root);
@@ -735,6 +942,21 @@ int bitbang_swsp_handle_control(const char *peer_id, void *dc,
     int peer_version = cJSON_IsNumber(ver) ? ver->valueint : 1;
     cJSON_Delete(root);
 
+    if (s_pin_set && !bitbang_swsp_peer_authed(peer_id)) {
+        portENTER_CRITICAL(&s_auth_lock);
+        bb_auth_t *a = auth_find(peer_id, true);
+        if (a != NULL) {
+            a->version = peer_version;
+        }
+        portEXIT_CRITICAL(&s_auth_lock);
+        ESP_LOGI(TAG, "%s: asking for the PIN", peer_id);
+        return send_control(peer_id, dc, "{\"type\":\"auth_required\"}");
+    }
+    return send_ready(peer_id, dc, peer_version);
+}
+
+static int send_ready(const char *peer_id, void *dc, int peer_version)
+{
     /* Negotiate down to whichever side is older, the way the Go listener
      * does -- a browser newer than this device must not be answered with a
      * version it did not offer. */
