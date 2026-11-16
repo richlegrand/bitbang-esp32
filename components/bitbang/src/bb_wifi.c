@@ -963,10 +963,12 @@ static esp_err_t apply_run(char *err, size_t n)
         snprintf(err, n, "a change is already being applied");
         return ESP_ERR_INVALID_STATE;
     }
-    if (!s.st_ssid_set && !s.st_pass_set) {
-        snprintf(err, n, "nothing to apply: change the network or password first");
-        return ESP_ERR_INVALID_STATE;
-    }
+    /* Nothing staged is a reconnect: apply_task falls back on the current
+     * network, so the station drops and rejoins it. That is how a link that
+     * has gone bad is reset without a reboot -- an S3-EYE went from 400 KB/s
+     * to under 100 after 13 hours on one association, with the signal at
+     * -41 dBm and pings to it swinging from 2 to 538 ms, and a reboot fixed
+     * it. Refusing here left no way to try anything less. */
     s.applying = true;
     s.result[0] = '\0';
     if (xTaskCreate(apply_task, "bb_wifi_apply", 4096, NULL, 5, NULL) != pdPASS) {
@@ -983,11 +985,11 @@ static esp_err_t apply_run(char *err, size_t n)
 
 static void apply_refine(bitbang_setting_view_t *v)
 {
-    /* Not greyed while nothing is staged, though apply_run refuses then. The
-     * password is staged by the field losing focus -- to this button, on the
-     * press that clicks it -- so a greyed Apply ignored the very click that
-     * typing a password and pressing it produces, and took a second one.
-     * Pressed too early, it says why rather than doing nothing. */
+    /* Not greyed while nothing is staged: then it reconnects to the current
+     * network. The password is staged by the field losing focus -- to this
+     * button, on the press that clicks it -- so a greyed Apply ignored the
+     * very click that typing a password and pressing it produces, and took a
+     * second one. */
     if (s.applying) {
         v->busy = true;
         v->why = "applying";
@@ -1020,8 +1022,10 @@ static const bitbang_setting_t WIFI[] = {
     {
         .key = "wifi.apply", .type = BITBANG_SETTING_ACTION, .group = "Device",
         .section = "Wi-Fi", .name = "Apply and reconnect",
-        .confirm = "Click OK to try new network. If device is unable to connect, "
-                   "it will reestablish existing connection after 30s.",
+        .hint = "With nothing changed, reconnects to the current network.",
+        .confirm = "Click OK to reconnect, to the new network if you changed it. "
+                   "If the device is unable to connect, it will reestablish "
+                   "the existing connection after 30s.",
         .run = apply_run, .refine = apply_refine,
     },
     {

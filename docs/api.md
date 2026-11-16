@@ -579,7 +579,9 @@ With `cfg.settings` on, the Device tab has a Wi-Fi section: Network,
 Password, "Apply and reconnect", and a "Last change" row that appears when an
 Apply fails. Writing the network or password only stages it. Apply tries the
 staged network, reporting `BITBANG_NET_APPLYING`. It is stored only if it
-reaches the server; otherwise the device goes back to the stored one. See
+reaches the server; otherwise the device goes back to the stored one. With
+nothing staged, Apply reconnects to the current network: the station drops and
+rejoins it, which resets a link that has gone bad without a reboot. See
 [settings.md](settings.md) for the page itself.
 
 ### Testing provisioning: BITBANG_WIFI_AP_TEST
