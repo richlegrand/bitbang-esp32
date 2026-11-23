@@ -688,6 +688,13 @@ void bitbang_swsp_advertise(const char *cap)
     s_extra_caps[s_extra_cap_count++] = cap;
 }
 
+static const char *s_ui_build;
+
+void bitbang_swsp_set_ui(const char *build)
+{
+    s_ui_build = build;
+}
+
 void bitbang_swsp_set_control_handler(bitbang_swsp_control_fn fn, void *user)
 {
     s_control_fn = fn;
@@ -986,6 +993,10 @@ static int send_ready(const char *peer_id, void *dc, int peer_version)
      * in. Invisible at the device: the requests still look right and are
      * still answered 200. */
     cJSON_AddStringToObject(r, "routing", "direct");
+    /* The browser files this device serves itself (bitbang_swsp_set_ui). */
+    if (s_ui_build != NULL) {
+        cJSON_AddStringToObject(r, "ui", s_ui_build);
+    }
     char *out = cJSON_PrintUnformatted(r);
     cJSON_Delete(r);
     if (out == NULL) {

@@ -615,6 +615,142 @@ static void serve_ota(stream_t *s)
     esp_restart();
 }
 
+/* -- the device's browser files --
+ *
+ * bitbang.js, the panels, the renderers and the meta-pages: the browser code
+ * that speaks this device's API, built with this firmware so the two always
+ * match (local_access.md, "Where the device's UI comes from"). Each component
+ * brings its own, compiled in gzipped by web_embed.py, and bitbang_start adds
+ * them here. They leave gzipped and are never decompressed on the device. */
+
+#define MAX_WEB 8
+
+static struct {
+    bitbang_httpd_web_fn find[MAX_WEB];
+    int                  count;
+    char                 build[17];   /* 16 hex digits over every table's */
+} s_web;
+
+esp_err_t bitbang_httpd_add_web(bitbang_httpd_web_fn find, const char *build)
+{
+    if (find == NULL || build == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (s_web.count == MAX_WEB) {
+        ESP_LOGE(TAG, "cannot add web files: all %d slots are taken", MAX_WEB);
+        return ESP_ERR_NO_MEM;
+    }
+    s_web.find[s_web.count++] = find;
+
+    /* The device's UI build, folded from every table's in the order added:
+     * FNV-1a, 64 bits. Not a security property -- it only has to change when
+     * any file does, so that browsers holding the old files fetch the new. */
+    static uint64_t h = 0xcbf29ce484222325ULL;
+    for (const char *p = build; *p; p++) {
+        h = (h ^ (uint8_t) *p) * 0x100000001b3ULL;
+    }
+    h = (h ^ 0xff) * 0x100000001b3ULL;   /* a separator between tables */
+    snprintf(s_web.build, sizeof(s_web.build), "%016llx", (unsigned long long) h);
+    bitbang_swsp_set_ui(s_web.build);
+    return ESP_OK;
+}
+
+static bool web_find(const char *name, size_t name_len,
+                     const uint8_t **gz, size_t *gz_len, const char **type)
+{
+    for (int i = 0; i < s_web.count; i++) {
+        if (s_web.find[i](name, name_len, gz, gz_len, type)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void serve_web(stream_t *s, const char *name, size_t name_len,
+                      const uint8_t *gz, size_t gz_len, const char *type)
+{
+    if (strcasecmp(s->method, "GET") != 0 && strcasecmp(s->method, "HEAD") != 0) {
+        send_error(s, 405, "bitbang: GET only\n");
+        return;
+    }
+    /* An ETag of the UI build: a browser fetching directly (local access, one
+     * day) can ask whether what it holds is current. The label worker never
+     * asks; it keeps the files per build itself. */
+    char etag[sizeof(s_web.build) + 2];
+    snprintf(etag, sizeof(etag), "\"%s\"", s_web.build);
+    const cJSON *inm = cJSON_GetObjectItem(s->headers, "If-None-Match");
+    bool fresh = cJSON_IsString(inm) && strcmp(inm->valuestring, etag) == 0;
+
+    cJSON *h = cJSON_CreateObject();
+    if (h != NULL) {
+        cJSON_AddStringToObject(h, "Content-Type", type);
+        cJSON_AddStringToObject(h, "ETag", etag);
+        cJSON_AddStringToObject(h, "Cache-Control", "no-cache");
+        if (!fresh) {
+            cJSON_AddStringToObject(h, "Content-Encoding", "gzip");
+            char n[16];
+            snprintf(n, sizeof(n), "%u", (unsigned) gz_len);
+            cJSON_AddStringToObject(h, "Content-Length", n);
+        }
+    }
+    if (send_response_syn(s, fresh ? 304 : 200, h) != 0) {
+        return;
+    }
+    if (!fresh && strcasecmp(s->method, "GET") == 0) {
+        send_body(s, (const char *) gz, gz_len);
+    }
+    bitbang_swsp_send_frame(s->peer_id, s->dc, s->stream, SWSP_FLAG_FIN, "", 0);
+    ESP_LOGI(TAG, "stream %u: %s %.*s -> %d, %u bytes gzipped",
+             (unsigned) s->stream, s->method, (int) name_len, name,
+             fresh ? 304 : 200, fresh ? 0u : (unsigned) gz_len);
+}
+
+/* GET /__bitbang__/<name>: one of the files above, or a 404. Returns false
+ * for anything else. */
+static bool serve_web_file(stream_t *s, const char *path, size_t plen)
+{
+    static const char prefix[] = "/__bitbang__/";
+    const size_t n = sizeof(prefix) - 1;
+    if (plen <= n || strncmp(path, prefix, n) != 0) {
+        return false;
+    }
+    const uint8_t *gz;
+    size_t gz_len;
+    const char *type;
+    if (!web_find(path + n, plen - n, &gz, &gz_len, &type)) {
+        send_error(s, 404, "bitbang: no such file in this build\n");
+        return true;
+    }
+    serve_web(s, path + n, plen - n, gz, gz_len, type);
+    return true;
+}
+
+/* The meta-pages: a slash, a star and a name -- the settings page, the
+ * console, updates -- served as <name>.html. A name with no page falls
+ * through to the application, whose path it may be. */
+static bool serve_meta_page(stream_t *s, const char *path, size_t plen)
+{
+    if (plen < 3 || path[0] != '/' || path[1] != '*') {
+        return false;
+    }
+    char name[40];
+    size_t len = plen - 2;
+    if (len + 5 >= sizeof(name)) {
+        return false;
+    }
+    memcpy(name, path + 2, len);
+    memcpy(name + len, ".html", 5);
+    len += 5;
+    const uint8_t *gz;
+    size_t gz_len;
+    const char *type;
+    if (!web_find(name, len, &gz, &gz_len, &type)) {
+        return false;
+    }
+    serve_web(s, name, len, gz, gz_len, type);
+    return true;
+}
+
 /* Everything under /__bitbang/ is ours; every other path belongs to the
  * application and goes through untouched.
  *
@@ -628,14 +764,21 @@ static void serve_ota(stream_t *s)
 static bool serve_reserved(stream_t *s)
 {
     const char *path = s->path ? s->path : "/";
-    if (strncmp(path, "/__bitbang/", 11) != 0) {
-        return false;
-    }
 
     /* Split the query off before matching: /__bitbang/settings?g=Console is the
      * config path with a query, not an unknown path. */
     const char *q = strchr(path, '?');
     size_t plen = q ? (size_t)(q - path) : strlen(path);
+
+    /* The browser files, then the meta-pages. Before the app, for the reason
+     * above: a sketch's own handler must not shadow them. */
+    if (serve_web_file(s, path, plen) || serve_meta_page(s, path, plen)) {
+        return true;
+    }
+
+    if (strncmp(path, "/__bitbang/", 11) != 0) {
+        return false;
+    }
 
     if (plen == strlen(BITBANG_CONSOLE_CRASH_PATH) &&
         strncmp(path, BITBANG_CONSOLE_CRASH_PATH, plen) == 0) {

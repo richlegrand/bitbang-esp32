@@ -61,6 +61,24 @@ typedef struct {
     uint32_t    worker_stack;/* bytes, 0 for the default */
 } bitbang_httpd_config_t;
 
+/* Finds one of a component's browser files by name: its gzipped bytes and
+ * Content-Type. web_embed.py generates one per component that has a web/
+ * directory, as <component>_web_find. */
+typedef bool (*bitbang_httpd_web_fn)(const char *name, size_t name_len,
+                                     const uint8_t **gz, size_t *gz_len,
+                                     const char **type);
+
+/* Serve a component's browser files: GET /__bitbang__/<name>, and each
+ * meta-page -- a slash, a star and <page>, as in the settings page's path --
+ * as <page>.html, with Content-Encoding: gzip. `build` is the
+ * table's build id (<component>_web_build); the device's UI build, sent in
+ * ready, is made from all of them, so a change to any file changes it and
+ * browsers fetch the files again.
+ *
+ * Internal: called by bitbang_start for each component in the build, before
+ * the bridge starts. */
+esp_err_t bitbang_httpd_add_web(bitbang_httpd_web_fn find, const char *build);
+
 /* Start the worker pool. Call once, after the local server is listening. */
 esp_err_t bitbang_httpd_bridge_start(const bitbang_httpd_config_t *cfg);
 

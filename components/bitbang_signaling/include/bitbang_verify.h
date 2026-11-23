@@ -40,6 +40,14 @@ void bitbang_verify_reset(void);
  * outlive the program, and a repeat is ignored. */
 void bitbang_swsp_advertise(const char *cap);
 
+/* The build of the browser files this device serves at /__bitbang__/, sent in
+ * ready as "ui" (at most 64 of [A-Za-z0-9_-]). Its presence is what tells the
+ * label worker to ask this device for those files and for the meta-pages
+ * rather than use the server's copies, so it is set only by bitbang_httpd,
+ * once it has files to serve. The string must outlive the program; NULL
+ * clears it. */
+void bitbang_swsp_set_ui(const char *build);
+
 /* Called when a queued frame could not be sent.
  *
  * bitbang_swsp_send_frame returns as soon as the frame is queued, so its

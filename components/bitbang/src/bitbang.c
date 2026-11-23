@@ -39,6 +39,19 @@
 void bb_memory_report_start(void);   /* bb_memory.c */
 void bb_memory_trace_start(void);    /* bb_memory.c, with heap tracing on */
 
+/* Each component's browser files, generated from its web/ by web_embed.py.
+ * Declared here rather than in the components' headers: nothing but
+ * bitbang_start should call them. */
+#define BB_WEB_TABLE(prefix)                                                  \
+    extern const char prefix##_web_build[];                                   \
+    bool prefix##_web_find(const char *name, size_t name_len,                 \
+                           const uint8_t **gz, size_t *gz_len, const char **type);
+BB_WEB_TABLE(bitbang)
+BB_WEB_TABLE(bitbang_settings)
+BB_WEB_TABLE(bitbang_console)
+BB_WEB_TABLE(bitbang_ota)
+BB_WEB_TABLE(bitbang_stream)
+
 static const char *TAG = "bitbang";
 
 /* A Kconfig bool that is off is undefined, not 0, so it cannot appear in an
@@ -476,6 +489,27 @@ esp_err_t bitbang_start(void *local_server)
      *
      * So `bridge` decides where a non-reserved request goes, and the answer is
      * allowed to be nowhere. */
+    /* The browser code that speaks this device's API, served by the device
+     * so it always matches this firmware. Before the bridge starts, since
+     * adding the first table is what puts "ui" in ready. Settings and the
+     * console only when they are on; updates always, since that page is also
+     * how a build without them says so. */
+    struct { bitbang_httpd_web_fn find; const char *build; bool on; } web[] = {
+        { bitbang_web_find,          bitbang_web_build,          true },
+        { bitbang_stream_web_find,   bitbang_stream_web_build,   true },
+        { bitbang_settings_web_find, bitbang_settings_web_build, s_cfg.settings },
+        { bitbang_console_web_find,  bitbang_console_web_build,  s_cfg.console },
+        { bitbang_ota_web_find,      bitbang_ota_web_build,      true },
+    };
+    for (size_t i = 0; i < sizeof(web) / sizeof(web[0]); i++) {
+        if (web[i].on) {
+            err = bitbang_httpd_add_web(web[i].find, web[i].build);
+            if (err != ESP_OK) {
+                return err;
+            }
+        }
+    }
+
     bitbang_httpd_config_t hc = { 0 };
     if (!s_cfg.bridge) {
         hc.mode = BITBANG_HTTPD_RESERVED_ONLY;
