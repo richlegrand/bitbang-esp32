@@ -36,7 +36,6 @@
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
 #include "bitbang_stream.h"
-#include "bitbang_httpd.h"
 #include "bitbang_ota.h"
 #include "board_config.h"
 
@@ -202,14 +201,14 @@ static int16_t dc_block(int16_t in)
 #endif
 /* Subscribers, framing and fan-out live in bitbang_stream; what is left here
  * is the microphone. */
-static bb_stream_t *s_stream;
+static bitbang_stream_t *s_stream;
 
 /* The queue between capture and send is this file's own, so its overflow
  * count is too. Delivery counters come from the stream. Plain counters: they
  * are only ever reported, so a torn read costs a wrong number in a log. */
 static volatile uint32_t s_queue_dropped;
 
-/* How long bb_stream_send actually takes, which is the one number that says
+/* How long bitbang_stream_send actually takes, which is the one number that says
  * whether audio is losing frames in the transport or somewhere else.
  *
  * Worth measuring rather than deriving. The two-viewer drops were explained
@@ -477,8 +476,8 @@ static void audio_capture_task(void *arg)
         /* Delivery counted per frame now rather than per listener, since the
            stream fans out. "sent" is frames that reached somebody; "failed"
            is chunks abandoned after a send error. */
-        bb_stream_stats_t tx;
-        bb_stream_take_stats(s_stream, &tx);
+        bitbang_stream_stats_t tx;
+        bitbang_stream_take_stats(s_stream, &tx);
 
         /* Snapshot before printing: the send task keeps running, and an
            average taken across a count read at a different moment is worse
@@ -590,7 +589,7 @@ static void audio_send_task(void *arg)
            refreshed page leaked an audio slot while its video slot was
            reclaimed. */
         int64_t t0 = esp_timer_get_time();
-        bb_stream_send(s_stream, f.buf, f.len, f.pts_ms, BB_STREAM_FLAG_KEYFRAME);
+        bitbang_stream_send(s_stream, f.buf, f.len, f.pts_ms, BITBANG_STREAM_FLAG_KEYFRAME);
         {
             /* Whole call, so a fan-out to two subscribers counts both sends --
                the case where a frame's cost doubles but its deadline does
@@ -623,12 +622,12 @@ esp_err_t audio_stream_register_stream(void)
      * cross-component call to patch. */
     /* Same presentation as video, which is what puts the two in step: the
        browser keeps one playback clock per presentation. */
-    bb_stream_desc_t d = BB_STREAM_DESC_DEFAULT();
+    bitbang_stream_desc_t d = BITBANG_STREAM_DESC_DEFAULT();
     d.presentation = "cam";
     d.component    = "audio";
     d.codec        = "ulaw";
     d.rate         = SAMPLE_RATE;
-    return bb_stream_register(&d, &s_stream);
+    return bitbang_stream_register(&d, &s_stream);
 }
 
 esp_err_t audio_stream_start(void)

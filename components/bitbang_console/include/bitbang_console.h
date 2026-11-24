@@ -73,7 +73,8 @@ uint64_t bitbang_console_first(void);
 size_t bitbang_console_read(uint64_t *cursor, void *out, size_t max,
                             uint64_t *dropped);
 
-/* -- the live stream, type `console` on its own SWSP stream -- */
+/* -- the live stream, type `console` on its own SWSP stream. Internal: called
+ * by bitbang_httpd. A sketch does not call these. -- */
 
 /* Take a stream whose SYN said {"type":"console"}. `syn` is the parsed frame.
  * Returns 0 when the stream is now the console's, non-zero to decline it --
@@ -110,7 +111,9 @@ esp_err_t bitbang_console_input_enable(void);
 
 bool bitbang_console_input_enabled(void);
 
-/* Bytes a viewer typed, for the console stream to hand over. Never blocks: it
+/* Internal: called by the console stream.
+ *
+ * Bytes a viewer typed, for the console stream to hand over. Never blocks: it
  * is called on the thread that receives every packet, and a full queue loses
  * bytes rather than holding that thread up. */
 void bitbang_console_input_push(const void *data, size_t len);

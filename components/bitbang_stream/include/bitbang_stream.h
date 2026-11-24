@@ -18,15 +18,15 @@
  * So one implementation. A component registers what it carries, and then
  * hands over whole frames:
  *
- *     static bb_stream_t *s_video;
+ *     static bitbang_stream_t *s_video;
  *
- *     bb_stream_desc_t d = {
- *         .name = "cam/video", .protocol = "bitbang-stream/mjpeg",
- *         .chunk_payload = 3500, .stall_ms = 5000,
- *     };
- *     bb_stream_register(&d, &s_video);
+ *     bitbang_stream_desc_t d = BITBANG_STREAM_DESC_DEFAULT();
+ *     d.presentation = "cam";
+ *     d.component    = "video";
+ *     d.codec        = "mjpeg";
+ *     bitbang_stream_register(&d, &s_video);
  *     ...
- *     bb_stream_send(s_video, jpeg, len, pts_ms, BB_STREAM_FLAG_KEYFRAME);
+ *     bitbang_stream_send(s_video, jpeg, len, pts_ms, BITBANG_STREAM_FLAG_KEYFRAME);
  *
  * Nothing here knows about cameras or microphones, and no component knows
  * about any other. This mirrors what stream-shim.js does in the browser,
@@ -50,7 +50,7 @@ extern "C" {
 
 /* Every chunk of a frame that can be decoded without the ones before it. All
    of MJPEG; only an IDR of H.264. */
-#define BB_STREAM_FLAG_KEYFRAME 0x0001
+#define BITBANG_STREAM_FLAG_KEYFRAME 0x0001
 
 /* Decoder configuration rather than a picture: H.264 parameter sets, or
  * whatever a future codec needs before its first frame means anything.
@@ -61,9 +61,9 @@ extern "C" {
  * the S3 will never produce one.
  *
  * Uses a bit the header already reserved. See av-streaming-api.md. */
-#define BB_STREAM_FLAG_CONFIG   0x0002
+#define BITBANG_STREAM_FLAG_CONFIG   0x0002
 
-typedef struct bb_stream bb_stream_t;
+typedef struct bitbang_stream bitbang_stream_t;
 
 /* Largest payload in one chunk, before the 16-byte header.
  *
@@ -75,7 +75,7 @@ typedef struct bb_stream bb_stream_t;
  *
  * A number no application author should have to know, which is why it is the
  * default rather than a required field. */
-#define BB_STREAM_CHUNK_DEFAULT (3 * 1172 - 16)
+#define BITBANG_STREAM_CHUNK_DEFAULT (3 * 1172 - 16)
 
 typedef struct {
     /* What a page element binds to, and which stream within it:
@@ -108,13 +108,13 @@ typedef struct {
     uint32_t rate;
 
     /* Largest payload in one chunk, before the header is added. Zero takes
-       BB_STREAM_CHUNK_DEFAULT, which is what you want unless you have
+       BITBANG_STREAM_CHUNK_DEFAULT, which is what you want unless you have
        measured otherwise. A frame smaller than this goes as a single chunk. */
     uint16_t chunk_payload;
 
     /* How long a subscriber may take nothing before its slot is reclaimed and
-       its session closed. Zero takes BB_STREAM_STALL_DEFAULT; pass
-       BB_STREAM_STALL_NEVER to turn it off.
+       its session closed. Zero takes BITBANG_STREAM_STALL_DEFAULT; pass
+       BITBANG_STREAM_STALL_NEVER to turn it off.
      *
      * This is the field audio did not have. It is not optional for anything
      * that fans out to a fixed number of slots: without it one page that
@@ -160,7 +160,7 @@ typedef struct {
      * Optional. A codec whose frames are all keyframes leaves it NULL. */
     void (*want_keyframe)(void *user);
     void  *user;
-} bb_stream_desc_t;
+} bitbang_stream_desc_t;
 
 /* How long a subscriber may deliver nothing before its slot is freed.
  *
@@ -176,26 +176,26 @@ typedef struct {
  * for a slow start on a relay, short enough that one which has genuinely
  * stopped reading cannot pace the others for long -- and the slot count is
  * small, so a wedged subscriber is expensive. */
-#define BB_STREAM_STALL_DEFAULT 5000
-#define BB_STREAM_STALL_NEVER   UINT32_MAX
+#define BITBANG_STREAM_STALL_DEFAULT 5000
+#define BITBANG_STREAM_STALL_NEVER   UINT32_MAX
 
 /* A desc with the delivery policy filled in, so a registration says only
  * what is true of that stream:
  *
- *     bb_stream_desc_t v = BB_STREAM_DESC_DEFAULT();
+ *     bitbang_stream_desc_t v = BITBANG_STREAM_DESC_DEFAULT();
  *     v.presentation = "cam";
  *     v.component    = "video";
  *     v.codec        = "mjpeg";
- *     bb_stream_register(&v, &s_video);
+ *     bitbang_stream_register(&v, &s_video);
  *
  * Four fields of information where there were seven, five of which were
  * identical in both registrations in this tree. */
-#define BB_STREAM_DESC_DEFAULT() (bb_stream_desc_t){        \
-    .chunk_payload          = BB_STREAM_CHUNK_DEFAULT,      \
-    .stall_ms               = BB_STREAM_STALL_DEFAULT,      \
-    .ordered                = false,                        \
-    .max_packet_lifetime_ms = 0,                            \
-    .max_retransmits        = 0,                            \
+#define BITBANG_STREAM_DESC_DEFAULT() (bitbang_stream_desc_t){     \
+    .chunk_payload          = BITBANG_STREAM_CHUNK_DEFAULT,         \
+    .stall_ms               = BITBANG_STREAM_STALL_DEFAULT,         \
+    .ordered                = false,                                \
+    .max_packet_lifetime_ms = 0,                                    \
+    .max_retransmits        = 0,                                    \
 }
 
 typedef struct {
@@ -207,7 +207,7 @@ typedef struct {
                                   buffer having no room to finish them; per
                                   subscriber */
 
-    /* Where a slow bb_stream_send spent its time, split three ways so the
+    /* Where a slow bitbang_stream_send spent its time, split three ways so the
      * answer stops being a guess.
      *
      * A producer timing the whole call learns only that it was slow. These
@@ -220,13 +220,13 @@ typedef struct {
     uint32_t transport_us;     /* inside app_webrtc_send_data_channel_message */
     uint32_t transport_worst_us;
     uint32_t sends;            /* transport calls, so the averages divide */
-} bb_stream_stats_t;
+} bitbang_stream_stats_t;
 
 /*
  * Register a stream. Call before the first offer goes out, since the channel
  * has to reach the SDP.
  */
-esp_err_t bb_stream_register(const bb_stream_desc_t *desc, bb_stream_t **out);
+esp_err_t bitbang_stream_register(const bitbang_stream_desc_t *desc, bitbang_stream_t **out);
 
 /*
  * The timebase pts_ms is on.
@@ -245,9 +245,11 @@ esp_err_t bb_stream_register(const bb_stream_desc_t *desc, bb_stream_t **out);
  * A frame buffer that already carries a timestamp on this timebase can be
  * used directly; fb->timestamp is one.
  */
-uint32_t bb_stream_now_ms(void);
+uint32_t bitbang_stream_now_ms(void);
 
 /*
+ * Internal: called by bitbang_start.
+ *
  * Declare every registered stream as a data channel.
  *
  * bitbang_start calls this, and a sketch should not: registration goes
@@ -256,26 +258,29 @@ uint32_t bb_stream_now_ms(void);
  * declaration would fill the SDK's channel table and cost the last stream
  * its slot.
  */
-esp_err_t bb_stream_declare_all(void);
+esp_err_t bitbang_stream_declare_all(void);
 
 /*
+ * Internal: called by bitbang_start's WebRTC callbacks. A sketch does not call
+ * these.
+ *
  * The three events, fanned in once rather than chained between components.
  *
  * Whoever owns the WebRTC callbacks calls these; they find the stream the
  * event belongs to by label, or apply to all of them where that is the right
- * scope. bb_stream_on_control returns true if it handled the message, so a
+ * scope. bitbang_stream_on_control returns true if it handled the message, so a
  * caller can fall through to its own control messages.
  */
-void bb_stream_on_channel_open(void *dc, const char *label, const char *peer_id);
-void bb_stream_on_peer_gone(const char *peer_id);
-bool bb_stream_on_control(const char *peer_id, const char *name, bool on);
+void bitbang_stream_on_channel_open(void *dc, const char *label, const char *peer_id);
+void bitbang_stream_on_peer_gone(const char *peer_id);
+bool bitbang_stream_on_control(const char *peer_id, const char *name, bool on);
 
 /*
  * Whether anything is listening. A producer should check before doing the
  * work of making a frame -- a microphone nobody is listening to still costs a
  * capture and a u-law pass.
  */
-bool bb_stream_has_subscribers(bb_stream_t *s);
+bool bitbang_stream_has_subscribers(bitbang_stream_t *s);
 
 /*
  * Bytes every subscriber needs before any frame will decode, replayed to each
@@ -288,12 +293,12 @@ bool bb_stream_has_subscribers(bb_stream_t *s);
  * answer a late arrival at all.
  *
  * Copied, so the caller may reuse its buffer. Sent with
- * BB_STREAM_FLAG_CONFIG, as its own message, ahead of frames. Set it again
+ * BITBANG_STREAM_FLAG_CONFIG, as its own message, ahead of frames. Set it again
  * to replace it; pass NULL to clear.
  *
  * Nothing calls this for MJPEG, where every frame carries its own tables.
  */
-int bb_stream_set_preamble(bb_stream_t *s, const void *bytes, size_t len);
+int bitbang_stream_set_preamble(bitbang_stream_t *s, const void *bytes, size_t len);
 
 /*
  * Send one frame to every subscriber.
@@ -305,15 +310,15 @@ int bb_stream_set_preamble(bb_stream_t *s, const void *bytes, size_t len);
  * Returns the number of subscribers that took the whole frame, or a negative
  * esp_err_t. Zero is not an error -- it means nobody was listening.
  */
-int bb_stream_send(bb_stream_t *s, const void *bytes, size_t len,
-                   uint32_t pts_ms, uint16_t flags);
+int bitbang_stream_send(bitbang_stream_t *s, const void *bytes, size_t len,
+                        uint32_t pts_ms, uint16_t flags);
 
 /*
  * Read and clear the counters, for the caller's own periodic log line. The
  * producer owns its reporting cadence; this only supplies the numbers that
  * belong to the transport half.
  */
-void bb_stream_take_stats(bb_stream_t *s, bb_stream_stats_t *out);
+void bitbang_stream_take_stats(bitbang_stream_t *s, bitbang_stream_stats_t *out);
 
 #ifdef __cplusplus
 }

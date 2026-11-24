@@ -28,25 +28,15 @@
 #if SOC_TEMP_SENSOR_SUPPORTED
 #include "driver/temperature_sensor.h"
 #endif
-#include "esp_wifi.h"
-#include "esp_event.h"
-#include "esp_netif.h"
-#include "bitbang_signaling.h"
-#include "bitbang_protocol.h"
 #include "bitbang.h"
-#include "bitbang_identity.h"
-#include "bitbang_httpd.h"
 #include "bitbang_settings.h"
 #include "bitbang_console.h"
 
 #include "camera_server.h"
 #include "camera_settings.h"
 #include "audio_stream.h"
-#include "kvs_peer_connection.h"
 
 static const char *TAG = "bitbang_camera";
-
-#define BB_PUBKEY   bitbang_identity_public_b64()
 
 /* Wi-Fi, the event group and the AP-selection policy moved to
  * components/bitbang: bitbang_init brings the network up and returns once
@@ -168,22 +158,22 @@ static void watch_probation(void)
              running->label, (int) (PROBATION_LIMIT_US / 60000000LL));
 }
 
-static void on_state(bitbang_protocol_state_t state, void *user)
+static void on_state(bitbang_state_t state, void *user)
 {
     (void) user;
     switch (state) {
-    case BITBANG_PROTO_CONNECTING:
+    case BITBANG_STATE_CONNECTING:
         ESP_LOGI(TAG, "signaling: connecting");
         break;
 
-    case BITBANG_PROTO_CONNECTED: {
+    case BITBANG_STATE_CONNECTED: {
         /* The URL and pairing code are the library's to print, in a box. */
         ESP_LOGI(TAG, "signaling: registered");
         /* Here, and nowhere earlier. See mark_running_image_valid. */
         mark_running_image_valid();
         break;
     }
-    case BITBANG_PROTO_DISCONNECTED:
+    case BITBANG_STATE_DISCONNECTED:
         ESP_LOGW(TAG, "signaling: disconnected");
         break;
     }

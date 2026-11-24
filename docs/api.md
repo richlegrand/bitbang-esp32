@@ -5,7 +5,7 @@ configuring it. It targets ESP-IDF v5.5 and mainly the ESP32-S3.
 
 Related guides:
 
-- [streams.md](streams.md): data channels of your own (`bb_stream_register`).
+- [streams.md](streams.md): data channels of your own (`bitbang_stream_register`).
 - [settings.md](settings.md): the settings page and `bitbang_settings_register`.
 - [console.md](console.md): the device log in a browser.
 - [ota.md](ota.md): firmware updates over BitBang.
@@ -76,6 +76,22 @@ The submodule comes with a recursive clone:
 | `bitbang_settings` | The settings registry and page (see [settings.md](settings.md)) |
 | `bitbang_console` | The log backlog and console page (see [console.md](console.md)) |
 | `bitbang_ota` | Firmware updates (see [ota.md](ota.md)) |
+
+### The public headers
+
+Five headers are the API:
+
+- `bitbang.h`
+- `bitbang_settings.h`
+- `bitbang_stream.h`
+- `bitbang_console.h`
+- `bitbang_ota.h`
+
+The rest (`bitbang_signaling.h`, `bitbang_protocol.h`, `bitbang_verify.h`,
+`bitbang_identity.h`, `bitbang_httpd.h` and `bitbang_httpd_direct.h`) are
+internal to BitBang's components and may change in any release. Include only
+the five. A few functions in the five are internal too; their header comments
+say "Internal", and a sketch does not call them.
 
 The `bitbang` component requires all of the others, so your `main` component
 needs only `bitbang`, plus `bitbang_settings` if it includes
@@ -177,7 +193,7 @@ as long as provisioning takes.
 After `bitbang_init` the network stack is up, so this is where you:
 
 - Start your `esp_http_server` (it needs lwIP).
-- Register streams with `bb_stream_register` ([streams.md](streams.md)).
+- Register streams with `bitbang_stream_register` ([streams.md](streams.md)).
 - Register settings with `bitbang_settings_register` ([settings.md](settings.md)).
 
 `bitbang_url()`, `bitbang_qr()`, `bitbang_uid()` and `bitbang_access_code()`
@@ -189,7 +205,7 @@ Returns `ESP_ERR_INVALID_STATE` before `bitbang_init`. In order, it:
 
 1. Declares the `bitbang` control channel, which pages, settings, the console
    and stream subscribes travel on, then every registered stream
-   (`bb_stream_declare_all`), and wires the streams' three events: a channel
+   (`bitbang_stream_declare_all`), and wires the streams' three events: a channel
    opening, a peer leaving, a subscribe message (see
    [streams.md](streams.md)). After this, no more channels can be declared.
 2. Pins the `kvs_webrtc` log tag to WARN, unless `BITBANG_KVS_DEBUG_LOG` is
@@ -209,7 +225,7 @@ Returns `ESP_ERR_INVALID_STATE` before `bitbang_init`. In order, it:
 9. Starts the WebRTC run task, which connects to signaling.
 
 It returns once that task is created. The device is reachable when
-`on_state` reports `BITBANG_PROTO_CONNECTED`. At that point the library
+`on_state` reports `BITBANG_STATE_CONNECTED`. At that point the library
 prints the URL (see [The device URL](#the-device-url)).
 
 ### The hello example
@@ -257,10 +273,10 @@ Step by step:
 Its state callback only logs disconnects:
 
 ```c
-static void on_state(bitbang_protocol_state_t state, void *user)
+static void on_state(bitbang_state_t state, void *user)
 {
     (void) user;
-    if (state == BITBANG_PROTO_DISCONNECTED) {
+    if (state == BITBANG_STATE_DISCONNECTED) {
         ESP_LOGW(TAG, "signaling: disconnected");
     }
 }
@@ -375,7 +391,7 @@ The server host and protocol version are Kconfig settings, not config fields
 
 | Field | Default | What it does |
 |---|---|---|
-| `on_state` | NULL | `void (*)(bitbang_protocol_state_t state, void *user)`. Signaling state: `BITBANG_PROTO_DISCONNECTED`, `BITBANG_PROTO_CONNECTING`, `BITBANG_PROTO_CONNECTED`. |
+| `on_state` | NULL | `bitbang_on_state_t`: `void (*)(bitbang_state_t state, void *user)`. Signaling state: `BITBANG_STATE_DISCONNECTED`, `BITBANG_STATE_CONNECTING`, `BITBANG_STATE_CONNECTED`. |
 | `on_message` | NULL | `void (*)(const char *json, size_t len, void *user)`. Each inbound signaling control message, as JSON. |
 | `on_net` | NULL | Network state on the owned path (see [Network](#network)). |
 | `observer_user` | NULL | The `user` argument passed to all three. |

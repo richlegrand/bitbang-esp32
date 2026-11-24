@@ -23,15 +23,15 @@ static const char *TAG = "settings_tour";
 
 esp_err_t settings_table_register(void);   /* settings_table.c */
 
-static void on_state(bitbang_protocol_state_t state, void *user)
+static void on_state(bitbang_state_t state, void *user)
 {
     (void) user;
     switch (state) {
-    case BITBANG_PROTO_CONNECTING:
+    case BITBANG_STATE_CONNECTING:
         ESP_LOGI(TAG, "signaling: connecting");
         break;
 
-    case BITBANG_PROTO_CONNECTED: {
+    case BITBANG_STATE_CONNECTED: {
         /* The URL and pairing code are the library's to print, in a box. */
         ESP_LOGI(TAG, "signaling: registered");
         /* The same device, straight to its settings page. */
@@ -39,7 +39,7 @@ static void on_state(bitbang_protocol_state_t state, void *user)
                  CONFIG_BITBANG_SERVER, bitbang_uid(), bitbang_access_code());
         break;
     }
-    case BITBANG_PROTO_DISCONNECTED:
+    case BITBANG_STATE_DISCONNECTED:
         ESP_LOGW(TAG, "signaling: disconnected");
         break;
     }

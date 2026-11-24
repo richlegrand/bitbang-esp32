@@ -27,12 +27,12 @@
 
 static const char *TAG = "bitbang_file_server";
 
-static void on_state(bitbang_protocol_state_t state, void *user)
+static void on_state(bitbang_state_t state, void *user)
 {
     (void) user;
     /* The URL and pairing code are the library's to print, in a box, when
      * this reports CONNECTED. */
-    if (state == BITBANG_PROTO_DISCONNECTED) {
+    if (state == BITBANG_STATE_DISCONNECTED) {
         ESP_LOGW(TAG, "signaling: disconnected");
     }
 }

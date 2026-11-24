@@ -391,7 +391,9 @@ esp_err_t bitbang_settings_register_component(const bitbang_setting_t *settings,
  * Applied immediately, and re-applied after every later change. */
 esp_err_t bitbang_settings_log_pin(const char *tag, int ceiling);
 
-/* BitBang's own: log level, identity, signaling server. Call once at init. */
+/* Internal: called by bitbang_init.
+ *
+ * BitBang's own: log level, identity, signaling server. Called once at init. */
 esp_err_t bitbang_settings_register_builtins(void);
 
 /* -- reading and writing a setting from code -- */
@@ -580,7 +582,10 @@ esp_err_t bitbang_settings_import(const cJSON *doc, int *applied, int *skipped);
 
 /* -- the HTTP door onto the same dispatch -- */
 
-/* Answer a request. `query` is what followed '?', or NULL. `body` is the
+/* Internal: called by bitbang_httpd for the settings page. A sketch does not
+ * call this.
+ *
+ * Answer a request. `query` is what followed '?', or NULL. `body` is the
  * request body for POST. On return *status is the HTTP status and the value
  * is a malloc'd JSON document the caller frees; NULL means out of memory.
  *

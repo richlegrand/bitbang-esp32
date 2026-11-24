@@ -55,6 +55,9 @@ bool bitbang_ota_active(void);
  * update itself" rather than offering an upload that cannot succeed. */
 char *bitbang_ota_status_json(void);
 
+/* -- the update session. Internal: called by bitbang_httpd for an upload to
+ * BITBANG_OTA_PATH. A sketch does not call these. -- */
+
 /* Open the inactive slot. Nothing is erased yet -- see bitbang_ota_feed.
  * ESP_ERR_NOT_SUPPORTED when the table has no second app slot or
  * CONFIG_BITBANG_OTA is off. */

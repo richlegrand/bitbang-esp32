@@ -27,14 +27,14 @@
 #include "esp_heap_caps.h"
 #include "app_webrtc.h"
 
-static const char *TAG = "bb_stream";
+static const char *TAG = "bitbang_stream";
 
 /* Sized to the session cap: a subscriber cannot have a channel without a
    session, so more slots than sessions could never fill. */
-#define BB_STREAM_MAX_SUBS   CONFIG_KVS_MAX_CONCURRENT_STREAMS
+#define BITBANG_STREAM_MAX_SUBS   CONFIG_KVS_MAX_CONCURRENT_STREAMS
 
 /* How many streams one device may register. Two today, video and audio. */
-#define BB_STREAM_MAX        4
+#define BITBANG_STREAM_MAX        4
 
 /* The wire header, in one place.
  *
@@ -45,7 +45,7 @@ static const char *TAG = "bb_stream";
  * format the browser parses had two independent definitions on this side and
  * nothing that would notice them drifting. av-streaming-api.md is the
  * authority; this is its only implementation here. */
-#define BB_STREAM_HEADER 16
+#define BITBANG_STREAM_HEADER 16
 
 typedef struct {
     void   *dc;
@@ -58,35 +58,35 @@ typedef struct {
     bool    needs_preamble;
 } bb_sub_t;
 
-struct bb_stream {
-    bb_stream_desc_t  desc;
+struct bitbang_stream {
+    bitbang_stream_desc_t  desc;
     /* Composed from the desc and stored here, because the SDK keeps the
        pointers rather than the strings, and because a caller building a desc
        on its stack should not have to know that. "cam" + "video" ->
        "cam/video"; "ulaw" + 16000 -> "bitbang-stream/ulaw;rate=16000". */
-    char              name[64];
-    char              protocol[64];
-    bb_sub_t          subs[BB_STREAM_MAX_SUBS];
-    SemaphoreHandle_t lock;
-    uint32_t          frame_id;
-    bb_stream_stats_t stats;
-    int64_t           listening_said;   /* still_listening's last line */
+    char                   name[64];
+    char                   protocol[64];
+    bb_sub_t               subs[BITBANG_STREAM_MAX_SUBS];
+    SemaphoreHandle_t      lock;
+    uint32_t               frame_id;
+    bitbang_stream_stats_t stats;
+    int64_t                listening_said;   /* still_listening's last line */
     /* Staging for header plus payload, so a chunk reaches the send as one
        buffer. Allocated per stream at its own chunk size rather than sized
        for the largest, and in PSRAM because internal RAM is the scarce pool
        and this is kilobytes. */
-    uint8_t          *stage;
+    uint8_t               *stage;
     /* Logged once per run of failures rather than per frame: a send that
        fails on one frame fails on all of them, and the repeat drowns out
        whatever else the log was about to say. */
-    uint32_t          failures;
+    uint32_t               failures;
     /* What a late joiner needs before any frame decodes. See
-       bb_stream_set_preamble. NULL for a codec that needs nothing. */
-    uint8_t          *preamble;
-    size_t            preamble_len;
+       bitbang_stream_set_preamble. NULL for a codec that needs nothing. */
+    uint8_t               *preamble;
+    size_t                 preamble_len;
 };
 
-static struct bb_stream  s_streams[BB_STREAM_MAX];
+static struct bitbang_stream s_streams[BITBANG_STREAM_MAX];
 static int               s_count;
 
 static void put_le16(uint8_t *p, uint16_t v)
@@ -103,7 +103,7 @@ static void put_le32(uint8_t *p, uint32_t v)
     p[3] = (uint8_t) (v >> 24);
 }
 
-static bb_stream_t *by_label(const char *label)
+static bitbang_stream_t *by_label(const char *label)
 {
     if (label == NULL) {
         return NULL;
@@ -118,18 +118,18 @@ static bb_stream_t *by_label(const char *label)
 
 /* -- registration ------------------------------------------------------ */
 
-esp_err_t bb_stream_register(const bb_stream_desc_t *desc, bb_stream_t **out)
+esp_err_t bitbang_stream_register(const bitbang_stream_desc_t *desc, bitbang_stream_t **out)
 {
     if (desc == NULL || desc->presentation == NULL || desc->component == NULL ||
         desc->codec == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
-    if (s_count >= BB_STREAM_MAX) {
-        ESP_LOGE(TAG, "too many streams; raise BB_STREAM_MAX");
+    if (s_count >= BITBANG_STREAM_MAX) {
+        ESP_LOGE(TAG, "too many streams; raise BITBANG_STREAM_MAX");
         return ESP_ERR_NO_MEM;
     }
 
-    bb_stream_t *s = &s_streams[s_count];
+    bitbang_stream_t *s = &s_streams[s_count];
     memset(s, 0, sizeof(*s));
     s->desc = *desc;
 
@@ -138,12 +138,12 @@ esp_err_t bb_stream_register(const bb_stream_desc_t *desc, bb_stream_t **out)
        working chunk size and stall timeout rather than a stream that refuses
        to register. */
     if (s->desc.chunk_payload == 0) {
-        s->desc.chunk_payload = BB_STREAM_CHUNK_DEFAULT;
+        s->desc.chunk_payload = BITBANG_STREAM_CHUNK_DEFAULT;
     }
     if (s->desc.stall_ms == 0) {
-        s->desc.stall_ms = BB_STREAM_STALL_DEFAULT;
+        s->desc.stall_ms = BITBANG_STREAM_STALL_DEFAULT;
     }
-    if (s->desc.stall_ms == BB_STREAM_STALL_NEVER) {
+    if (s->desc.stall_ms == BITBANG_STREAM_STALL_NEVER) {
         s->desc.stall_ms = 0;           /* 0 is what the stall check reads */
     }
 
@@ -165,7 +165,7 @@ esp_err_t bb_stream_register(const bb_stream_desc_t *desc, bb_stream_t **out)
     }
 
     s->lock = xSemaphoreCreateMutex();
-    s->stage = heap_caps_malloc(BB_STREAM_HEADER + s->desc.chunk_payload,
+    s->stage = heap_caps_malloc(BITBANG_STREAM_HEADER + s->desc.chunk_payload,
                                 MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (s->lock == NULL || s->stage == NULL) {
         if (s->lock) vSemaphoreDelete(s->lock);
@@ -183,12 +183,12 @@ esp_err_t bb_stream_register(const bb_stream_desc_t *desc, bb_stream_t **out)
     return ESP_OK;
 }
 
-uint32_t bb_stream_now_ms(void)
+uint32_t bitbang_stream_now_ms(void)
 {
     return (uint32_t) (esp_timer_get_time() / 1000);
 }
 
-esp_err_t bb_stream_declare_all(void)
+esp_err_t bitbang_stream_declare_all(void)
 {
     /* Once. bitbang_start owns this call, and a sketch that also makes it --
      * as every sketch did before bitbang_start existed -- would otherwise
@@ -204,10 +204,10 @@ esp_err_t bb_stream_declare_all(void)
     declared = true;
 
     for (int i = 0; i < s_count; i++) {
-        bb_stream_t *s = &s_streams[i];
-        bb_stream_desc_t *d = &s->desc;
+        bitbang_stream_t *s = &s_streams[i];
+        bitbang_stream_desc_t *d = &s->desc;
         /* Static, because the SDK keeps the pointer rather than the value. */
-        static app_webrtc_data_channel_init_t init[BB_STREAM_MAX];
+        static app_webrtc_data_channel_init_t init[BITBANG_STREAM_MAX];
         init[i].ordered = d->ordered;
         init[i].max_packet_lifetime_ms = d->max_packet_lifetime_ms;
         init[i].max_retransmits = d->max_retransmits;
@@ -224,11 +224,11 @@ esp_err_t bb_stream_declare_all(void)
 
 /* Give a slot back, matched by handle. The handle is what a sender has when
    a send fails; the peer is what an event carries. Both are needed. */
-static void release_by_dc(bb_stream_t *s, void *dc)
+static void release_by_dc(bitbang_stream_t *s, void *dc)
 {
     int slot = -1;
     xSemaphoreTake(s->lock, portMAX_DELAY);
-    for (int i = 0; i < BB_STREAM_MAX_SUBS; i++) {
+    for (int i = 0; i < BITBANG_STREAM_MAX_SUBS; i++) {
         if (s->subs[i].dc == dc) {
             memset(&s->subs[i], 0, sizeof(s->subs[i]));
             slot = i;
@@ -241,16 +241,16 @@ static void release_by_dc(bb_stream_t *s, void *dc)
     }
 }
 
-void bb_stream_on_channel_open(void *dc, const char *label, const char *peer_id)
+void bitbang_stream_on_channel_open(void *dc, const char *label, const char *peer_id)
 {
-    bb_stream_t *s = by_label(label);
+    bitbang_stream_t *s = by_label(label);
     if (s == NULL) {
         return;
     }
 
     xSemaphoreTake(s->lock, portMAX_DELAY);
     int slot = -1, idle = -1;
-    for (int i = 0; i < BB_STREAM_MAX_SUBS; i++) {
+    for (int i = 0; i < BITBANG_STREAM_MAX_SUBS; i++) {
         if (s->subs[i].dc == dc) {
             slot = i;                  /* re-opened on the same handle */
             break;
@@ -290,7 +290,7 @@ void bb_stream_on_channel_open(void *dc, const char *label, const char *peer_id)
     }
 }
 
-void bb_stream_on_peer_gone(const char *peer_id)
+void bitbang_stream_on_peer_gone(const char *peer_id)
 {
     if (peer_id == NULL || peer_id[0] == '\0') {
         return;
@@ -298,10 +298,10 @@ void bb_stream_on_peer_gone(const char *peer_id)
     /* Every stream, not just the one that noticed. This is the whole reason
        the camera used to call into the audio component by hand. */
     for (int i = 0; i < s_count; i++) {
-        bb_stream_t *s = &s_streams[i];
+        bitbang_stream_t *s = &s_streams[i];
         int slot = -1;
         xSemaphoreTake(s->lock, portMAX_DELAY);
-        for (int j = 0; j < BB_STREAM_MAX_SUBS; j++) {
+        for (int j = 0; j < BITBANG_STREAM_MAX_SUBS; j++) {
             if (s->subs[j].dc != NULL && strcmp(s->subs[j].peer, peer_id) == 0) {
                 memset(&s->subs[j], 0, sizeof(s->subs[j]));
                 slot = j;
@@ -316,16 +316,16 @@ void bb_stream_on_peer_gone(const char *peer_id)
     }
 }
 
-bool bb_stream_on_control(const char *peer_id, const char *name, bool on)
+bool bitbang_stream_on_control(const char *peer_id, const char *name, bool on)
 {
-    bb_stream_t *s = by_label(name);
+    bitbang_stream_t *s = by_label(name);
     if (s == NULL) {
         return false;      /* not ours; the caller may still want it */
     }
 
     xSemaphoreTake(s->lock, portMAX_DELAY);
     int slot = -1;
-    for (int i = 0; i < BB_STREAM_MAX_SUBS; i++) {
+    for (int i = 0; i < BITBANG_STREAM_MAX_SUBS; i++) {
         if (s->subs[i].dc != NULL &&
             strcmp(s->subs[i].peer, peer_id ? peer_id : "") == 0) {
             s->subs[i].subscribed = on;
@@ -361,14 +361,14 @@ bool bb_stream_on_control(const char *peer_id, const char *name, bool on)
     return true;
 }
 
-bool bb_stream_has_subscribers(bb_stream_t *s)
+bool bitbang_stream_has_subscribers(bitbang_stream_t *s)
 {
     if (s == NULL) {
         return false;
     }
     bool any = false;
     xSemaphoreTake(s->lock, portMAX_DELAY);
-    for (int i = 0; i < BB_STREAM_MAX_SUBS; i++) {
+    for (int i = 0; i < BITBANG_STREAM_MAX_SUBS; i++) {
         if (s->subs[i].dc != NULL && s->subs[i].subscribed) {
             any = true;
             break;
@@ -379,10 +379,10 @@ bool bb_stream_has_subscribers(bb_stream_t *s)
 }
 
 /* A subscriber took a whole frame. */
-static void took_frame(bb_stream_t *s, void *dc)
+static void took_frame(bitbang_stream_t *s, void *dc)
 {
     xSemaphoreTake(s->lock, portMAX_DELAY);
-    for (int i = 0; i < BB_STREAM_MAX_SUBS; i++) {
+    for (int i = 0; i < BITBANG_STREAM_MAX_SUBS; i++) {
         if (s->subs[i].dc == dc) {
             s->subs[i].last_ok = esp_timer_get_time();
             break;
@@ -401,7 +401,7 @@ static void took_frame(bb_stream_t *s, void *dc)
    acknowledging what we send. On 2026-11-15 a browser kept polling for hours
    while none of the device's data reached it, and "is answering" kept the
    session the whole time (app_webrtc.h, ack_wait_ms). */
-static bool still_listening(bb_stream_t *s, const char *peer, void *dc)
+static bool still_listening(bitbang_stream_t *s, const char *peer, void *dc)
 {
     app_webrtc_link_t l;
     if (app_webrtc_get_link(peer, dc, &l) != WEBRTC_STATUS_SUCCESS) {
@@ -435,7 +435,7 @@ static bool still_listening(bb_stream_t *s, const char *peer, void *dc)
  * Freeing the session matters as much as the slot: left alone it holds one of
  * very few concurrent sessions until ICE consent fails, which measured 30 to
  * 60 seconds -- long enough that reconnecting was refused. */
-static void missed_frame(bb_stream_t *s, void *dc)
+static void missed_frame(bitbang_stream_t *s, void *dc)
 {
     char    gone[64] = "";
     int64_t stalled = 0;
@@ -445,7 +445,7 @@ static void missed_frame(bb_stream_t *s, void *dc)
     }
 
     xSemaphoreTake(s->lock, portMAX_DELAY);
-    for (int i = 0; i < BB_STREAM_MAX_SUBS; i++) {
+    for (int i = 0; i < BITBANG_STREAM_MAX_SUBS; i++) {
         if (s->subs[i].dc == dc) {
             stalled = esp_timer_get_time() - s->subs[i].last_ok;
             if (stalled > (int64_t) s->desc.stall_ms * 1000) {
@@ -462,7 +462,7 @@ static void missed_frame(bb_stream_t *s, void *dc)
     }
     if (gone[0] != '\0') {
         xSemaphoreTake(s->lock, portMAX_DELAY);
-        for (int i = 0; i < BB_STREAM_MAX_SUBS; i++) {
+        for (int i = 0; i < BITBANG_STREAM_MAX_SUBS; i++) {
             if (s->subs[i].dc == dc) {
                 memset(&s->subs[i], 0, sizeof(s->subs[i]));
                 break;
@@ -476,7 +476,7 @@ static void missed_frame(bb_stream_t *s, void *dc)
                  s->name, gone, (int) (stalled / 1000));
         /* Releases this peer's slot on every other stream too, and then the
            session. One call, where the camera used to make three. */
-        bb_stream_on_peer_gone(gone);
+        bitbang_stream_on_peer_gone(gone);
         app_webrtc_close_peer(gone);
     }
 }
@@ -498,8 +498,8 @@ static void missed_frame(bb_stream_t *s, void *dc)
 /* Once a frame has started, how long a chunk waits for room before the
  * transport's own, shorter, wait has the last word. Long enough for a chunk
  * to drain after a timeout has collapsed cwnd to one MTU at ~200 ms srtt. */
-#define BB_STREAM_ROOM_WAIT_MS 1000
-#define BB_STREAM_ROOM_POLL_MS 5
+#define BITBANG_STREAM_ROOM_WAIT_MS 1000
+#define BITBANG_STREAM_ROOM_POLL_MS 5
 
 typedef enum { ROOM_YES, ROOM_NO, ROOM_GONE } room_t;
 
@@ -527,17 +527,17 @@ static room_t room_for_frame(const bb_sub_t *sub, size_t need)
 }
 
 /* Partway through a frame: wait until the buffer has room for the next chunk,
- * or BB_STREAM_ROOM_WAIT_MS. */
+ * or BITBANG_STREAM_ROOM_WAIT_MS. */
 static void wait_for_room(const bb_sub_t *sub, size_t need)
 {
-    const int64_t until = esp_timer_get_time() + (int64_t) BB_STREAM_ROOM_WAIT_MS * 1000;
+    const int64_t until = esp_timer_get_time() + (int64_t) BITBANG_STREAM_ROOM_WAIT_MS * 1000;
     for (;;) {
         app_webrtc_link_t l;
         if (app_webrtc_get_link(sub->peer, sub->dc, &l) != WEBRTC_STATUS_SUCCESS ||
             l.buffered + need <= l.sndbuf || esp_timer_get_time() >= until) {
             return;
         }
-        vTaskDelay(pdMS_TO_TICKS(BB_STREAM_ROOM_POLL_MS));
+        vTaskDelay(pdMS_TO_TICKS(BITBANG_STREAM_ROOM_POLL_MS));
     }
 }
 
@@ -545,7 +545,7 @@ static void wait_for_room(const bb_sub_t *sub, size_t need)
 
 /* Chunk one message and fan it out to the subscribers handed in.
  *
- * Split from bb_stream_send so the preamble can go to a single subscriber by
+ * Split from bitbang_stream_send so the preamble can go to a single subscriber by
  * the same path -- same header, same chunking, same failure handling. The
  * caller owns the snapshot; this may blank entries in it as they fail.
  *
@@ -556,7 +556,7 @@ static void wait_for_room(const bb_sub_t *sub, size_t need)
  * `pace` holds a frame back from a subscriber with no room to finish it and
  * waits for room partway through one (see *pacing*). Off for the preamble,
  * which is tens of bytes and owed exactly once. */
-static int fan_out(bb_stream_t *s, bb_sub_t *sending, int n,
+static int fan_out(bitbang_stream_t *s, bb_sub_t *sending, int n,
                    const void *bytes, size_t len, uint32_t pts_ms, uint16_t flags,
                    bool pace)
 {
@@ -569,7 +569,7 @@ static int fan_out(bb_stream_t *s, bb_sub_t *sending, int n,
 
     if (pace) {
         for (int v = 0; v < n; v++) {
-            room_t r = room_for_frame(&sending[v], len + count * BB_STREAM_HEADER);
+            room_t r = room_for_frame(&sending[v], len + count * BITBANG_STREAM_HEADER);
             if (r == ROOM_YES) {
                 continue;
             }
@@ -596,7 +596,7 @@ static int fan_out(bb_stream_t *s, bb_sub_t *sending, int n,
         put_le16(s->stage + 8, flags);
         put_le16(s->stage + 10, 0);
         put_le32(s->stage + 12, pts_ms);
-        memcpy(s->stage + BB_STREAM_HEADER, src + off, part);
+        memcpy(s->stage + BITBANG_STREAM_HEADER, src + off, part);
 
         /* One staged chunk, sent to each subscriber. Building it once and
            sending it repeatedly is the only reason the copy is worth doing. */
@@ -607,7 +607,7 @@ static int fan_out(bb_stream_t *s, bb_sub_t *sending, int n,
             /* The first chunk had room, checked above; the rest wait for it
                rather than let the transport give up on the frame halfway. */
             if (pace && i > 0) {
-                wait_for_room(&sending[v], BB_STREAM_HEADER + part);
+                wait_for_room(&sending[v], BITBANG_STREAM_HEADER + part);
             }
             /* The transport call by itself, apart from the staging above it
                and the lock in the caller. When a send is slow, this is what
@@ -615,7 +615,7 @@ static int fan_out(bb_stream_t *s, bb_sub_t *sending, int n,
             int64_t send_t0 = esp_timer_get_time();
             WEBRTC_STATUS st = app_webrtc_send_data_channel_message(
                 sending[v].peer, sending[v].dc, true, s->stage,
-                BB_STREAM_HEADER + part);
+                BITBANG_STREAM_HEADER + part);
             {
                 uint32_t us = (uint32_t) (esp_timer_get_time() - send_t0);
                 s->stats.transport_us += us;
@@ -664,8 +664,8 @@ static int fan_out(bb_stream_t *s, bb_sub_t *sending, int n,
     return delivered;
 }
 
-int bb_stream_send(bb_stream_t *s, const void *bytes, size_t len,
-                   uint32_t pts_ms, uint16_t flags)
+int bitbang_stream_send(bitbang_stream_t *s, const void *bytes, size_t len,
+                        uint32_t pts_ms, uint16_t flags)
 {
     if (s == NULL || (bytes == NULL && len > 0)) {
         return -ESP_ERR_INVALID_ARG;
@@ -679,8 +679,8 @@ int bb_stream_send(bb_stream_t *s, const void *bytes, size_t len,
      * send that fails has still consumed the attempt, and replaying the
      * preamble forever to a subscriber that cannot take it would be worse
      * than a viewer that has to reconnect. */
-    bb_sub_t sending[BB_STREAM_MAX_SUBS];
-    bb_sub_t owed[BB_STREAM_MAX_SUBS];
+    bb_sub_t sending[BITBANG_STREAM_MAX_SUBS];
+    bb_sub_t owed[BITBANG_STREAM_MAX_SUBS];
     int n = 0, nowed = 0;
     uint8_t *preamble = NULL;
     size_t preamble_len = 0;
@@ -692,7 +692,7 @@ int bb_stream_send(bb_stream_t *s, const void *bytes, size_t len,
     int64_t lock_t0 = esp_timer_get_time();
     xSemaphoreTake(s->lock, portMAX_DELAY);
     s->stats.lock_us += (uint32_t) (esp_timer_get_time() - lock_t0);
-    for (int i = 0; i < BB_STREAM_MAX_SUBS; i++) {
+    for (int i = 0; i < BITBANG_STREAM_MAX_SUBS; i++) {
         if (s->subs[i].dc == NULL || !s->subs[i].subscribed) {
             continue;
         }
@@ -714,13 +714,13 @@ int bb_stream_send(bb_stream_t *s, const void *bytes, size_t len,
        feeds it to the decoder rather than trying to draw it. */
     for (int i = 0; i < nowed; i++) {
         fan_out(s, &owed[i], 1, preamble, preamble_len, pts_ms,
-                BB_STREAM_FLAG_CONFIG, false);
+                BITBANG_STREAM_FLAG_CONFIG, false);
     }
 
     return fan_out(s, sending, n, bytes, len, pts_ms, flags, true);
 }
 
-int bb_stream_set_preamble(bb_stream_t *s, const void *bytes, size_t len)
+int bitbang_stream_set_preamble(bitbang_stream_t *s, const void *bytes, size_t len)
 {
     if (s == NULL) {
         return -1;
@@ -747,7 +747,7 @@ int bb_stream_set_preamble(bb_stream_t *s, const void *bytes, size_t len)
     s->preamble_len = copy ? len : 0;
     /* Everyone currently subscribed has the old one, or none. Owe them the
        new one, so a parameter-set change reaches viewers already watching. */
-    for (int i = 0; i < BB_STREAM_MAX_SUBS; i++) {
+    for (int i = 0; i < BITBANG_STREAM_MAX_SUBS; i++) {
         if (s->subs[i].dc != NULL) {
             s->subs[i].needs_preamble = (copy != NULL);
         }
@@ -759,7 +759,7 @@ int bb_stream_set_preamble(bb_stream_t *s, const void *bytes, size_t len)
     return 0;
 }
 
-void bb_stream_take_stats(bb_stream_t *s, bb_stream_stats_t *out)
+void bitbang_stream_take_stats(bitbang_stream_t *s, bitbang_stream_stats_t *out)
 {
     if (s == NULL || out == NULL) {
         return;

@@ -9,7 +9,7 @@
  *
  *     bitbang_init(NULL);                     // nvs, identity, network
  *     camera_server_start();                  // the sketch's own server
- *     bb_stream_register(&video, &s_video);   // between init and start
+ *     bitbang_stream_register(&video, &s_video);   // between init and start
  *     bitbang_start(camera_server_handle);    // declare, connect, serve
  *
  * Why two calls rather than one: a data channel reaches the SDP only before
@@ -21,15 +21,27 @@
 #define BITBANG_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "esp_err.h"
 #include "esp_netif.h"
 #include "sdkconfig.h"
-#include "bitbang_protocol.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* Where the connection to the signaling server is. Reported to on_state. */
+typedef enum {
+    BITBANG_STATE_DISCONNECTED = 0,
+    BITBANG_STATE_CONNECTING,
+    BITBANG_STATE_CONNECTED,    /* registered: reachable at bitbang_url() */
+} bitbang_state_t;
+
+typedef void (*bitbang_on_state_t)(bitbang_state_t state, void *user);
+
+/* An inbound control message from the server, as JSON. Not NUL-terminated. */
+typedef void (*bitbang_on_message_t)(const char *json, size_t len, void *user);
 
 /* Where the network is, on the owned path. Reported to on_net as it moves. */
 typedef enum {
@@ -78,7 +90,7 @@ typedef struct {
 
     /* Ask the server for a pairing code during registration. One extra field
      * in the register message. Not the access code, which exists whether or
-     * not anyone asked -- see bitbang_identity_access_code(). */
+     * not anyone asked -- see bitbang_access_code(). */
     bool want_code;
 
     /* Whether to start each module. Not whether to link it: a runtime flag
@@ -119,9 +131,9 @@ typedef struct {
      * app_webrtc_init, which zeroes the protocol state and would drop one set
      * earlier, and before app_webrtc_run, after which a browser may already
      * be connecting. Both of those happen in there. */
-    bitbang_state_cb_t on_state;
-    bitbang_msg_cb_t   on_message;
-    void              *observer_user;
+    bitbang_on_state_t   on_state;
+    bitbang_on_message_t on_message;
+    void                *observer_user;
 
     /* -- provisioning, on the owned path only (netif NULL) -- */
 

@@ -320,15 +320,24 @@ static void on_registered(void)
 
 /* Ahead of the application's own state callback, which still gets every
  * change. The library needs to see registration whether or not the app asked
- * to, so this is always the observer and the app's is called from it. */
+ * to, so this is always the observer and the app's is called from it.
+ *
+ * The app sees bitbang_state_t, never the signaling layer's enum: that one is
+ * internal, and a sketch written against it would hold its names in place. */
 static void observe_state(bitbang_protocol_state_t state, void *user)
 {
     (void) user;
-    if (state == BITBANG_PROTO_CONNECTED) {
+    bitbang_state_t pub;
+    switch (state) {
+    case BITBANG_PROTO_CONNECTING: pub = BITBANG_STATE_CONNECTING;   break;
+    case BITBANG_PROTO_CONNECTED:  pub = BITBANG_STATE_CONNECTED;    break;
+    default:                       pub = BITBANG_STATE_DISCONNECTED; break;
+    }
+    if (pub == BITBANG_STATE_CONNECTED) {
         on_registered();
     }
     if (s_cfg.on_state != NULL) {
-        s_cfg.on_state(state, s_cfg.observer_user);
+        s_cfg.on_state(pub, s_cfg.observer_user);
     }
 }
 
@@ -353,8 +362,8 @@ static int on_stream_control(const char *peer_id, void *dc, const char *type,
         return 0;
     }
     const cJSON *on = cJSON_GetObjectItem((const cJSON *) msg, "on");
-    bb_stream_on_control(peer_id, cJSON_GetStringValue(name),
-                         !cJSON_IsFalse(on));   /* absent means subscribe */
+    bitbang_stream_on_control(peer_id, cJSON_GetStringValue(name),
+                              !cJSON_IsFalse(on));   /* absent means subscribe */
     return 0;
 }
 
@@ -376,14 +385,14 @@ static esp_err_t declare_channels(void)
         ESP_LOGE(TAG, "could not declare the %s channel", BITBANG_SWSP_CHANNEL);
         return ESP_FAIL;
     }
-    esp_err_t err = bb_stream_declare_all();
+    esp_err_t err = bitbang_stream_declare_all();
     if (err != ESP_OK) {
         return err;
     }
     bitbang_swsp_set_control_handler(on_stream_control, NULL);
     bitbang_swsp_set_pin(s_cfg.pin != NULL ? s_cfg.pin : CONFIG_BITBANG_PIN);
-    bitbang_set_channel_open_handler(bb_stream_on_channel_open);
-    return bitbang_add_peer_gone_handler(bb_stream_on_peer_gone);
+    bitbang_set_channel_open_handler(bitbang_stream_on_channel_open);
+    return bitbang_add_peer_gone_handler(bitbang_stream_on_peer_gone);
 }
 
 /* -- start -- */

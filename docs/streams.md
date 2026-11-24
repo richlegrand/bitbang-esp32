@@ -51,7 +51,7 @@ The browser files live in the BitBang server repository, not in this one.
 
 ### Naming: presentation and component
 
-A stream's name has two parts. `bb_stream_register` joins them with a
+A stream's name has two parts. `bitbang_stream_register` joins them with a
 slash to form the channel label.
 
 | Field          | Example   | Meaning |
@@ -100,25 +100,25 @@ typedef struct {
     uint16_t    max_retransmits;
     void      (*want_keyframe)(void *user);
     void       *user;
-} bb_stream_desc_t;
+} bitbang_stream_desc_t;
 ```
 
-Start from `BB_STREAM_DESC_DEFAULT()` and set only what is specific to
+Start from `BITBANG_STREAM_DESC_DEFAULT()` and set only what is specific to
 your stream. The macro fills in:
 
 | Field                    | Default | Notes |
 |--------------------------|---------|-------|
-| `chunk_payload`          | `BB_STREAM_CHUNK_DEFAULT` (3500) | Bytes of payload per chunk, before the header. |
-| `stall_ms`               | `BB_STREAM_STALL_DEFAULT` (5000) | See "Stall detection". |
+| `chunk_payload`          | `BITBANG_STREAM_CHUNK_DEFAULT` (3500) | Bytes of payload per chunk, before the header. |
+| `stall_ms`               | `BITBANG_STREAM_STALL_DEFAULT` (5000) | See "Stall detection". |
 | `ordered`                | `false` | Unordered delivery. |
 | `max_packet_lifetime_ms` | `0`     | No lifetime limit. |
 | `max_retransmits`        | `0`     | No retransmit limit. |
 
 If you fill the struct by hand, zero in `chunk_payload` or `stall_ms`
-still means the default. Use `BB_STREAM_STALL_NEVER` to turn stall
+still means the default. Use `BITBANG_STREAM_STALL_NEVER` to turn stall
 detection off.
 
-`BB_STREAM_CHUNK_DEFAULT` is `3 * 1172 - 16`. usrsctp fragments at 1172
+`BITBANG_STREAM_CHUNK_DEFAULT` is `3 * 1172 - 16`. usrsctp fragments at 1172
 bytes, so one chunk plus its header is three SCTP fragments. The header
 says to keep the default unless you have measured something better.
 
@@ -136,25 +136,25 @@ any path that was measured. They are still passed to the transport.
 ### Registering
 
 ```c
-static bb_stream_t *s_video;
+static bitbang_stream_t *s_video;
 
 esp_err_t camera_server_register_streams(void)
 {
-    bb_stream_desc_t video = BB_STREAM_DESC_DEFAULT();
+    bitbang_stream_desc_t video = BITBANG_STREAM_DESC_DEFAULT();
     video.presentation = "cam";
     video.component    = "video";
     video.codec        = "mjpeg";
-    return bb_stream_register(&video, &s_video);
+    return bitbang_stream_register(&video, &s_video);
 }
 ```
 
 When to call it:
 
 - After `bitbang_init` and before `bitbang_start`.
-- `bitbang_start` calls `bb_stream_declare_all`, which declares every
+- `bitbang_start` calls `bitbang_stream_declare_all`, which declares every
   registered stream as a data channel. A channel only reaches the SDP if
   it is declared before the first offer.
-- Do not call `bb_stream_declare_all` yourself. A second call logs a
+- Do not call `bitbang_stream_declare_all` yourself. A second call logs a
   warning and does nothing.
 
 The camera example's `app_main` shows the order:
@@ -170,7 +170,7 @@ audio_stream_start();                               /* microphone tasks */
 
 Limits:
 
-- At most 4 streams per device (`BB_STREAM_MAX` in `bitbang_stream.c`).
+- At most 4 streams per device (`BITBANG_STREAM_MAX` in `bitbang_stream.c`).
 - Each stream allocates a staging buffer of `16 + chunk_payload` bytes in
   PSRAM at registration.
 
@@ -183,9 +183,9 @@ nothing here:
 
 | Event | Wired with | Goes to |
 |---|---|---|
-| a channel opened | `bitbang_set_channel_open_handler` | `bb_stream_on_channel_open` |
-| a peer left | `bitbang_add_peer_gone_handler` | `bb_stream_on_peer_gone` |
-| `{"type":"stream",...}` on stream 0 | `bitbang_swsp_set_control_handler` | `bb_stream_on_control` |
+| a channel opened | `bitbang_set_channel_open_handler` | `bitbang_stream_on_channel_open` |
+| a peer left | `bitbang_add_peer_gone_handler` | `bitbang_stream_on_peer_gone` |
+| `{"type":"stream",...}` on stream 0 | `bitbang_swsp_set_control_handler` | `bitbang_stream_on_control` |
 
 Peer-gone is added as a listener, so the single handler slot set with
 `bitbang_set_peer_gone_handler` stays free for the app. The channel-open
@@ -227,19 +227,19 @@ What happens to a slot:
 4. The page unsubscribes, or the peer goes away. The slot is freed on
    every stream for that peer.
 
-`bb_stream_send` sends each frame to every subscribed slot. It stages
+`bitbang_stream_send` sends each frame to every subscribed slot. It stages
 each chunk once and sends it to each subscriber in turn. A failure belongs
 to one subscriber. The rest of that subscriber's frame is abandoned, and
 the others still get the whole frame.
 
-`bb_stream_has_subscribers(s)` returns true if any slot is subscribed.
+`bitbang_stream_has_subscribers(s)` returns true if any slot is subscribed.
 Check it before doing expensive work to make a frame. The camera example
 checks it before publishing a captured frame.
 
 ### Sending
 
 ```c
-int bb_stream_send(bb_stream_t *s, const void *bytes, size_t len,
+int bitbang_stream_send(bitbang_stream_t *s, const void *bytes, size_t len,
                    uint32_t pts_ms, uint16_t flags);
 ```
 
@@ -256,13 +256,13 @@ Return value:
 | `< 0`    | Negative `esp_err_t`, for example a NULL stream. |
 
 Call it from your own producer task, never from an event handler.
-`bb_stream_send` can block:
+`bitbang_stream_send` can block:
 
 - A frame starts for a subscriber only when that subscriber's send buffer
   has room for the whole frame. Otherwise the frame is skipped for it and
   counted in `frames_skipped`.
 - Once started, each later chunk waits up to 1000 ms for room
-  (`BB_STREAM_ROOM_WAIT_MS`).
+  (`BITBANG_STREAM_ROOM_WAIT_MS`).
 
 That blocking is the backpressure. In the camera example, it is what sets
 the frame rate.
@@ -271,15 +271,15 @@ the frame rate.
 
 | Flag                      | Value    | Use |
 |---------------------------|----------|-----|
-| `BB_STREAM_FLAG_KEYFRAME` | `0x0001` | The frame decodes on its own. Every MJPEG frame and every u-law frame. |
-| `BB_STREAM_FLAG_CONFIG`   | `0x0002` | Decoder configuration, not a picture. Set by the library on the preamble. |
+| `BITBANG_STREAM_FLAG_KEYFRAME` | `0x0001` | The frame decodes on its own. Every MJPEG frame and every u-law frame. |
+| `BITBANG_STREAM_FLAG_CONFIG`   | `0x0002` | Decoder configuration, not a picture. Set by the library on the preamble. |
 
-You normally pass `BB_STREAM_FLAG_KEYFRAME` and nothing else.
+You normally pass `BITBANG_STREAM_FLAG_KEYFRAME` and nothing else.
 
 ### The timebase
 
 ```c
-uint32_t bb_stream_now_ms(void);   /* esp_timer_get_time() / 1000 */
+uint32_t bitbang_stream_now_ms(void);   /* esp_timer_get_time() / 1000 */
 ```
 
 Every stream in a presentation must stamp `pts_ms` from the same
@@ -288,9 +288,9 @@ monotonic clock. The browser syncs streams by comparing timestamps.
 - The camera example uses the driver's `fb->timestamp`, which is on the
   same timer.
 - The audio example uses `esp_timer_get_time() / 1000`, which is what
-  `bb_stream_now_ms` returns.
+  `bitbang_stream_now_ms` returns.
 
-Use `bb_stream_now_ms()` unless your source already stamps on this
+Use `bitbang_stream_now_ms()` unless your source already stamps on this
 timebase.
 
 ### Preamble and keyframe requests
@@ -299,11 +299,11 @@ These exist for codecs such as H.264, where a new viewer cannot decode
 anything without setup data. Nothing in the tree uses them yet. MJPEG and
 u-law need neither.
 
-`bb_stream_set_preamble(s, bytes, len)`:
+`bitbang_stream_set_preamble(s, bytes, len)`:
 
 - Stores a copy of bytes every subscriber needs before any frame decodes.
-- Each new subscriber gets it once, on the next `bb_stream_send`, as its
-  own message with `BB_STREAM_FLAG_CONFIG`, ahead of the frame.
+- Each new subscriber gets it once, on the next `bitbang_stream_send`, as its
+  own message with `BITBANG_STREAM_FLAG_CONFIG`, ahead of the frame.
 - Setting it again owes the new copy to all current subscribers.
 - `NULL` clears it.
 - It is refused if larger than `4 * chunk_payload`.
@@ -336,7 +336,7 @@ the slot at once.
 
 ### Statistics
 
-`bb_stream_take_stats(s, &out)` copies the counters and clears them. You
+`bitbang_stream_take_stats(s, &out)` copies the counters and clears them. You
 choose how often to call it.
 
 | Field                | Meaning |
@@ -346,7 +346,7 @@ choose how often to call it.
 | `chunks_dropped`     | Chunks abandoned mid-frame after a send failed. |
 | `bytes_sent`         | Payload bytes of delivered frames, counted once, not per peer. |
 | `frames_skipped`     | Frames not started for a subscriber because its buffer had no room. Per subscriber. |
-| `lock_us`            | Time spent acquiring the stream's lock in `bb_stream_send`. |
+| `lock_us`            | Time spent acquiring the stream's lock in `bitbang_stream_send`. |
 | `transport_us`       | Time spent inside the transport send call. |
 | `transport_worst_us` | Slowest single transport call. |
 | `sends`              | Number of transport calls, for averaging `transport_us`. |
@@ -414,18 +414,18 @@ if (fb == NULL) {
     ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
     continue;
 }
-if (bb_stream_has_subscribers(s_video)) {
+if (bitbang_stream_has_subscribers(s_video)) {
     uint32_t pts_ms = (uint32_t) ((uint64_t) fb->timestamp.tv_sec * 1000u +
                                   (uint64_t) fb->timestamp.tv_usec / 1000u);
-    if (bb_stream_send(s_video, fb->buf, fb->len, pts_ms,
-                       BB_STREAM_FLAG_KEYFRAME) > 0) {
+    if (bitbang_stream_send(s_video, fb->buf, fb->len, pts_ms,
+                       BITBANG_STREAM_FLAG_KEYFRAME) > 0) {
         /* count a delivered frame */
     }
 }
 esp_camera_fb_return(fb);
 ```
 
-There is no frame rate cap. `bb_stream_send` blocks when the transport is
+There is no frame rate cap. `bitbang_stream_send` blocks when the transport is
 full, and that paces the loop.
 
 ### Why one viewer
@@ -441,7 +441,7 @@ The "one viewer" rule is about the LAN `/stream` endpoint
   `video_task`.
 
 Over WebRTC, one `video_task` feeds any number of subscribers, up to the
-slot limit. The fan-out happens inside `bb_stream_send`.
+slot limit. The fan-out happens inside `bitbang_stream_send`.
 
 ### The stats lines
 
@@ -451,7 +451,7 @@ slot limit. The fan-out happens inside `bb_stream_send`.
   <KB/frame>`. It counts frames and bytes itself. The window restarts
   when nobody is watching.
 - Every 200 frames (`STATS_WINDOW`): frame count, fps, KB/s, KB/frame,
-  chunks sent, abandoned and skipped (from `bb_stream_take_stats`), and
+  chunks sent, abandoned and skipped (from `bitbang_stream_take_stats`), and
   RSSI, PHY mode and channel. The comment explains the 200: at about
   10 fps that is about 20 s, long enough to smooth Wi-Fi jitter.
 
@@ -470,12 +470,12 @@ and the board declares microphone pins in `board_config.h`. Without both,
 Registration, in the same presentation as video:
 
 ```c
-bb_stream_desc_t d = BB_STREAM_DESC_DEFAULT();
+bitbang_stream_desc_t d = BITBANG_STREAM_DESC_DEFAULT();
 d.presentation = "cam";
 d.component    = "audio";
 d.codec        = "ulaw";
 d.rate         = SAMPLE_RATE;          /* 16000 */
-return bb_stream_register(&d, &s_stream);
+return bitbang_stream_register(&d, &s_stream);
 ```
 
 The format:
@@ -486,7 +486,7 @@ The format:
 | Rate       | 16 kHz mono |
 | Frame      | 60 ms = 960 samples = 960 bytes |
 | Message    | 976 bytes with the header, inside one 1172-byte SCTP fragment |
-| Flags      | `BB_STREAM_FLAG_KEYFRAME` on every frame |
+| Flags      | `BITBANG_STREAM_FLAG_KEYFRAME` on every frame |
 
 The 16 kHz rate was picked with echo cancellation and two-way audio in
 mind. The 60 ms frame was picked for the transport: the cost is per
@@ -500,7 +500,7 @@ Two tasks, both with PSRAM stacks:
   puts the frame on a queue without waiting. If the queue is full, the
   oldest frame is dropped. It never touches the transport.
 - `audio_send_task` (priority 5, 24 KB). It takes frames from the queue
-  and calls `bb_stream_send`. It skips frames while
+  and calls `bitbang_stream_send`. It skips frames while
   `bitbang_ota_active()` is true.
 
 The queue holds 240 ms (`AUDIO_QUEUE_MS`). The comment warns that a
@@ -730,18 +730,18 @@ Device:
 
 1. Pick a presentation and component. Reuse an existing presentation only
    if the streams should be in sync.
-2. Fill a descriptor from `BB_STREAM_DESC_DEFAULT()`. Set
+2. Fill a descriptor from `BITBANG_STREAM_DESC_DEFAULT()`. Set
    `presentation`, `component`, `codec`, and `rate` if the codec has one.
    The codec must be one the server has a renderer for (`mjpeg`, `ulaw`).
-3. Call `bb_stream_register` after `bitbang_init` and before
-   `bitbang_start`. Keep the `bb_stream_t *`.
-4. In your own task, check `bb_stream_has_subscribers`, build a whole
-   frame, and call `bb_stream_send` with a `pts_ms` from
-   `bb_stream_now_ms()` (or the same timebase) and
-   `BB_STREAM_FLAG_KEYFRAME`.
+3. Call `bitbang_stream_register` after `bitbang_init` and before
+   `bitbang_start`. Keep the `bitbang_stream_t *`.
+4. In your own task, check `bitbang_stream_has_subscribers`, build a whole
+   frame, and call `bitbang_stream_send` with a `pts_ms` from
+   `bitbang_stream_now_ms()` (or the same timebase) and
+   `BITBANG_STREAM_FLAG_KEYFRAME`.
 5. Keep capture and send in separate tasks if capture has a deadline.
-   `bb_stream_send` can block.
-6. Log `bb_stream_take_stats` on your own schedule.
+   `bitbang_stream_send` can block.
+6. Log `bitbang_stream_take_stats` on your own schedule.
 
 Page:
 
@@ -758,8 +758,8 @@ Only numbers stated in code comments are listed. Each row names its file.
 
 | Finding | Source |
 |---------|--------|
-| One-fragment chunks inflated srtt to 114-120 ms and raised the worst wait from 64 to 143 ms. Three fragments per chunk is the measured choice. | `bitbang_stream.h` (`BB_STREAM_CHUNK_DEFAULT`) |
-| A stall rule based on 3 failed frames dropped a phone 1.39 s after its channel opened. Hence a 5000 ms time-based stall. | `bitbang_stream.h` (`BB_STREAM_STALL_DEFAULT`) |
+| One-fragment chunks inflated srtt to 114-120 ms and raised the worst wait from 64 to 143 ms. Three fragments per chunk is the measured choice. | `bitbang_stream.h` (`BITBANG_STREAM_CHUNK_DEFAULT`) |
+| A stall rule based on 3 failed frames dropped a phone 1.39 s after its channel opened. Hence a 5000 ms time-based stall. | `bitbang_stream.h` (`BITBANG_STREAM_STALL_DEFAULT`) |
 | A frame is 15 to 20 KB. The congestion window settles at 33 to 41 KB on a LAN. On cellular, whole-frame messages stalled: 125 of 126 frames displaced. | `camera_server.c` |
 | With buffers down to 97 KB, the transport self-limits at about 284 KB/s on the test link. | `camera_server.c` |
 | An idle session held after a stall takes 30 to 60 s to time out on ICE consent. Hence closing the session on stall. | `bitbang_stream.c` (`missed_frame`) |

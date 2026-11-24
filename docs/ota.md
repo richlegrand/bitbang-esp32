@@ -161,7 +161,7 @@ on updates. Until then, copy the camera's approach.
 
 - **Accept on registration.** It marks the image valid the first time
   signaling registers, that is, the first time `on_state` reports
-  `BITBANG_PROTO_CONNECTED`. Registering exercises everything an update could
+  `BITBANG_STATE_CONNECTED`. Registering exercises everything an update could
   break: Wi-Fi, sockets, TLS, the identity in nvs, and the server agreeing
   the device is who it says. An image that gets that far is one a person can
   still reach and re-flash. Later registrations are ordinary reconnects and
@@ -245,10 +245,10 @@ the library's `on_state` hook (see [api.md](api.md) for `bitbang_config_t`).
         }
     }
 
-    static void on_state(bitbang_protocol_state_t state, void *user)
+    static void on_state(bitbang_state_t state, void *user)
     {
         (void) user;
-        if (state == BITBANG_PROTO_CONNECTED) {
+        if (state == BITBANG_STATE_CONNECTED) {
             mark_running_image_valid();
         }
     }

@@ -114,7 +114,7 @@ int bitbang_swsp_send_frame(const char *peer_id, void *dc,
  * Under the video's message size on purpose. usrsctp takes a message only when
  * the whole of it fits in the send buffer, which video keeps full, and space
  * comes back a packet at a time as the browser acknowledges. Video's 3500-byte
- * messages (BB_STREAM_CHUNK_DEFAULT) are waiting for it -- so a larger frame
+ * messages (BITBANG_STREAM_CHUNK_DEFAULT) are waiting for it -- so a larger frame
  * only ever finds room when the camera pauses. Measured: 5.9 KB settings
  * replies sat in the send call for 12-18 s while 1 KB frames on the same
  * channel went out in a millisecond, and every frame queued behind them

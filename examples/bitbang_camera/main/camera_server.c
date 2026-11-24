@@ -41,10 +41,8 @@
 #include "esp_wifi.h"
 #include "esp_heap_caps.h"
 #include "esp_camera.h"
-#include "bitbang_httpd.h"
 #include "bitbang_ota.h"
 #include "bitbang_settings.h"
-#include "app_webrtc.h"
 #include "lwip/sockets.h"
 #include "esp_http_server.h"
 #include "esp_timer.h"
@@ -97,12 +95,12 @@ static const char *TAG = "camera_server";
  * version negotiation across firmware, Python and the browser. See
  * av-streaming-api.md.
  *
- * Written by bitbang_stream, not here. Its BB_STREAM_CHUNK_DEFAULT also
+ * Written by bitbang_stream, not here. Its BITBANG_STREAM_CHUNK_DEFAULT also
  * carries the fragment-point reasoning that used to sit below this. */
 
 /* The slot table, the peer matching and the reclaim rules moved to
  * bitbang_stream, which is also where audio's second copy of them went. */
-static bb_stream_t *s_video;
+static bitbang_stream_t *s_video;
 
 /* Subscribe and unsubscribe, a peer leaving, a channel opening: bitbang_start
  * wires all three to bitbang_stream now, for every stream, so this file no
@@ -121,7 +119,7 @@ static bb_stream_t *s_video;
  * silently blank. */
 static bool viewers_present(void)
 {
-    return bb_stream_has_subscribers(s_video);
+    return bitbang_stream_has_subscribers(s_video);
 }
 
 httpd_handle_t camera_server_handle;
@@ -424,7 +422,7 @@ static void video_task(void *arg)
             continue;
         }
 
-        bool watching = bb_stream_has_subscribers(s_video);
+        bool watching = bitbang_stream_has_subscribers(s_video);
 
         /* Nobody was watching until now, so start the window here. The
            elapsed time is wall clock and the frame count is deliveries, so a
@@ -449,8 +447,8 @@ static void video_task(void *arg)
              * what to do when one viewer fails while the others have not are
              * all bitbang_stream's now. Ninety lines of it lived here, and
              * audio had its own smaller copy of the same thing. */
-            if (bb_stream_send(s_video, fb->buf, fb->len, pts_ms,
-                               BB_STREAM_FLAG_KEYFRAME) > 0) {
+            if (bitbang_stream_send(s_video, fb->buf, fb->len, pts_ms,
+                                    BITBANG_STREAM_FLAG_KEYFRAME) > 0) {
                 frames++;
                 win_frames++;
                 s5_frames++;
@@ -496,8 +494,8 @@ static void video_task(void *arg)
             }
             /* Bytes and chunks come from the stream now; the frame rate and
                the radio stay here, because they are the camera's. */
-            bb_stream_stats_t tx;
-            bb_stream_take_stats(s_video, &tx);
+            bitbang_stream_stats_t tx;
+            bitbang_stream_take_stats(s_video, &tx);
             ESP_LOGI(TAG, "%u frames | %.1f fps over %.0fs, %.0f KB/s, %.1f KB/frame, "
                           "%u chunks sent, %u abandoned, %u skipped for room | rssi %d, "
                           "phy %c, ch %u",
@@ -720,11 +718,11 @@ static esp_err_t camera_init(void)
  * is what bounds staleness here. */
 esp_err_t camera_server_register_streams(void)
 {
-    bb_stream_desc_t video = BB_STREAM_DESC_DEFAULT();
+    bitbang_stream_desc_t video = BITBANG_STREAM_DESC_DEFAULT();
     video.presentation = "cam";
     video.component    = "video";
     video.codec        = "mjpeg";   /* no rate: frames carry their own tables */
-    if (bb_stream_register(&video, &s_video) != ESP_OK) {
+    if (bitbang_stream_register(&video, &s_video) != ESP_OK) {
         return ESP_FAIL;
     }
 
