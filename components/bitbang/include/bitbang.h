@@ -90,7 +90,11 @@ typedef struct {
 
     /* Ask the server for a pairing code during registration. One extra field
      * in the register message. Not the access code, which exists whether or
-     * not anyone asked -- see bitbang_access_code(). */
+     * not anyone asked -- see bitbang_access_code().
+     *
+     * Off by default, and leave it off: this firmware does not answer the
+     * pair_request a code leads to, so a connector given the code waits and
+     * gets nothing. It is here for when pairing by code is implemented. */
     bool want_code;
 
     /* Whether to start each module. Not whether to link it: a runtime flag
@@ -188,7 +192,7 @@ typedef struct {
 
 #define BITBANG_CONFIG_DEFAULT() (bitbang_config_t){  \
     .netif = NULL,                                    \
-    .want_code = true,                                \
+    .want_code = false,                               \
     .console = true,                                  \
     .settings = true,                                 \
     .bridge = true,                                   \

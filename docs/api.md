@@ -315,7 +315,7 @@ ESP_ERROR_CHECK(bitbang_init(&cfg));
 
 ```c
 .netif = NULL,
-.want_code = true,
+.want_code = false,
 .console = true,
 .settings = true,
 .bridge = true,
@@ -382,7 +382,7 @@ way.
 | Field | Default | What it does |
 |---|---|---|
 | `connect_timeout_ms` | 10000 | Passed to the signaling WebSocket client as its network timeout. 0 means 10000. |
-| `want_code` | true | Adds `"want_code": true` to the register message, asking the server for a pairing code. The code is logged by the signaling component, not printed with the URL. |
+| `want_code` | false | Adds `"want_code": true` to the register message, asking the server for a pairing code. Leave it off: the firmware does not yet answer a connection made by pairing code, so the code would lead nowhere. |
 
 The server host and protocol version are Kconfig settings, not config fields
 (see [menuconfig](#menuconfig)).

@@ -32,7 +32,7 @@ static void on_state(bitbang_state_t state, void *user)
         break;
 
     case BITBANG_STATE_CONNECTED: {
-        /* The URL and pairing code are the library's to print, in a box. */
+        /* The URL is the library's to print, in a box. */
         ESP_LOGI(TAG, "signaling: registered");
         /* The same device, straight to its settings page. */
         ESP_LOGI(TAG, "  settings:  https://%s/%s#%s/*settings",

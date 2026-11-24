@@ -167,7 +167,7 @@ static void on_state(bitbang_state_t state, void *user)
         break;
 
     case BITBANG_STATE_CONNECTED: {
-        /* The URL and pairing code are the library's to print, in a box. */
+        /* The URL is the library's to print, in a box. */
         ESP_LOGI(TAG, "signaling: registered");
         /* Here, and nowhere earlier. See mark_running_image_valid. */
         mark_running_image_valid();

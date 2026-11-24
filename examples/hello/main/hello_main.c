@@ -108,7 +108,7 @@ static const bitbang_setting_t SETTINGS[] = {
 static void on_state(bitbang_state_t state, void *user)
 {
     (void) user;
-    /* The URL and pairing code are the library's to print, in a box, when
+    /* The URL is the library's to print, in a box, when
      * this reports CONNECTED. */
     if (state == BITBANG_STATE_DISCONNECTED) {
         ESP_LOGW(TAG, "signaling: disconnected");

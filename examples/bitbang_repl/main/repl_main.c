@@ -281,8 +281,8 @@ static httpd_handle_t page_server_start(void)
 static void on_state(bitbang_state_t state, void *user)
 {
     (void) user;
-    /* The URL and pairing code are the library's to print, in a box, when
-     * this reports CONNECTED; `url` prints them again. */
+    /* The URL is the library's to print, in a box, when
+     * this reports CONNECTED; `url` prints it again. */
     if (state == BITBANG_STATE_DISCONNECTED) {
         ESP_LOGW(TAG, "signaling: disconnected");
     }
