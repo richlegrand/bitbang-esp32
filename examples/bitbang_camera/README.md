@@ -62,7 +62,7 @@ boot log says `chip revision: v3.x`, add the `esp32_rev3` overlay for about
 The monitor prints the device's URL in a box once it registers,
 
     +---------------------------------------------------------+
-    |  BitBang: open https://test.bitba.ng/<uid>#<code>       |
+    |  BitBang: open https://bitba.ng/<uid>#<code>            |
     +---------------------------------------------------------+
 
 followed, the first time after each boot, by the same URL as a QR code to

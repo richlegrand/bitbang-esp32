@@ -32,9 +32,9 @@ the first time after each boot, then a second URL for the standalone settings
 page:
 
     +---------------------------------------------------------+
-    |  BitBang: open https://test.bitba.ng/<uid>#<code>       |
+    |  BitBang: open https://bitba.ng/<uid>#<code>            |
     +---------------------------------------------------------+
-    I (7865) settings_tour:   settings:  https://test.bitba.ng/<uid>#<code>/*settings
+    I (7865) settings_tour:   settings:  https://bitba.ng/<uid>#<code>/*settings
 
 The page (`main/web/index.html`) has the settings panel as a foldable left
 column, mounted by one attribute, as in `bitbang_camera`:

@@ -30,7 +30,7 @@ extern "C" {
 #endif
 
 typedef struct {
-    const char *server;          /* host only, e.g. "test.bitba.ng"        */
+    const char *server;          /* host only, e.g. "bitba.ng"             */
     const char *uid;             /* 22-char base64url, from the public key */
     const char *public_key_b64;  /* base64 of the DER public key           */
     int         protocol_version;

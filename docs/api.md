@@ -622,7 +622,7 @@ With `print_url` on, each registration prints a box with `printf`:
 
 ```
 +---------------------------------------------------------+
-|  BitBang: open https://test.bitba.ng/<uid>#<code>       |
+|  BitBang: open https://bitba.ng/<uid>#<code>            |
 +---------------------------------------------------------+
 ```
 
@@ -708,7 +708,7 @@ BitBang
 
 | Option | Default | Meaning |
 |---|---|---|
-| `BITBANG_SERVER` | `"test.bitba.ng"` | Signaling server host, no scheme. The device connects to `wss://<host>/ws/device/<uid>`, and the URL uses it too. |
+| `BITBANG_SERVER` | `"bitba.ng"` | Signaling server host, no scheme. The device connects to `wss://<host>/ws/device/<uid>`, and the URL uses it too. |
 | `BITBANG_PROTOCOL_VERSION` | 3 | Sent as `"protocol"` when registering. A server whose minimum is higher replies `protocol_too_old`. |
 
 ### Console

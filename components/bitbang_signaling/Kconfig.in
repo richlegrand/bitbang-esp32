@@ -2,10 +2,11 @@ menu "Signaling"
 
 config BITBANG_SERVER
     string "Signaling server host"
-    default "test.bitba.ng"
+    default "bitba.ng"
     help
         Host only, no scheme. The client connects to
-        wss://<host>/ws/device/<uid>.
+        wss://<host>/ws/device/<uid>. test.bitba.ng is the test server,
+        for work on BitBang itself.
 
 config BITBANG_PROTOCOL_VERSION
     int "Protocol version to advertise"
