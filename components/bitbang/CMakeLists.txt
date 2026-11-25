@@ -4,14 +4,14 @@
 # it would otherwise still list those files and fail.)
 idf_component_register(
     SRCS "src/bitbang.c" "src/bb_wifi.c" "src/bb_portal.c" "src/bb_serial.c"
-         "src/bb_memory.c"
+         "src/bb_led.c" "src/bb_memory.c"
     INCLUDE_DIRS "include"
     # The provisioning page, served by the device when it has no network to
     # fetch one from.
     EMBED_TXTFILES "src/portal.html"
     REQUIRES bitbang_signaling bitbang_stream bitbang_httpd bitbang_settings
              bitbang_console bitbang_ota app_webrtc kvs_webrtc
-             esp_wifi esp_netif esp_event nvs_flash
+             esp_wifi esp_netif esp_event nvs_flash esp_driver_gpio
              esp_http_server esp_timer json lwip bootloader_support
              espressif__qrcode
 )

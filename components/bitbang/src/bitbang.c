@@ -34,6 +34,7 @@
 #include "bootloader_random.h"
 #include "qrcode.h"
 
+#include "bb_led.h"
 #include "bb_serial.h"
 #include "bb_wifi.h"
 
@@ -479,6 +480,12 @@ esp_err_t bitbang_start(void *local_server)
      * tabs leftmost -- tab order is registration order. */
     if (s_cfg.settings) {
         err = bitbang_settings_register_builtins();
+        if (err != ESP_OK) {
+            return err;
+        }
+        /* The board's LED, on every device: nothing is driven until it has
+         * a pin, from the installer's board profile or menuconfig. */
+        err = bb_led_register_settings();
         if (err != ESP_OK) {
             return err;
         }

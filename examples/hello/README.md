@@ -35,16 +35,19 @@ code of the device's URL" under BitBang in menuconfig).
 Open the URL anywhere. The access code after `#` is what grants access, so
 share the URL only with people who should have the device.
 
-The page has a Settings link. The settings page has a Hello tab with the LED
-switch and the free memory, beside BitBang's own Device tab (address, Wi-Fi,
-memory, log level). The device's log is at `/*console`.
+The page has a Settings link. The settings page has a Hello tab with the free
+memory, beside BitBang's own Device tab (address, Wi-Fi, memory, log level, and
+the LED). The device's log is at `/*console`.
 
 ## The LED
 
-`HELLO_LED_GPIO` in menuconfig (BitBang hello) is the pin, driven high for
-on. It is -1 by default, so this runs on any board: the switch still works,
-and greys out with "no LED pin set" beside it. The setting is saved, so the
-LED comes back as it was after a restart.
+The LED switch is BitBang's, on the Device tab, on every BitBang device. Its
+pin is the `led.pin` setting, with `led.active_low` for an LED that lights
+when its pin is low. The web installer sets both for the board picked; for an
+`idf.py` build they default to `BITBANG_LED_GPIO` and `BITBANG_LED_ACTIVE_LOW`
+in menuconfig (BitBang > LED). With no pin, the default, the switch greys out
+with "no LED pin set" beside it. The switch is saved, so the LED comes back as
+it was after a restart.
 
 ## What is in it
 
@@ -54,7 +57,7 @@ follows:
 1. `bitbang_init` brings up NVS, the device's identity and Wi-Fi, and returns
    once there is an address.
 2. An ordinary `esp_http_server` serves the page.
-3. A two-row settings table registers the LED and the free memory.
+3. A one-row settings table registers the free memory.
 4. `bitbang_start(handle)` connects and serves. Passing the server's handle
    puts browser requests straight into it, with no socket in between.
 

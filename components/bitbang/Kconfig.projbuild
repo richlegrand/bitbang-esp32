@@ -63,6 +63,29 @@ menu "Wi-Fi"
 
 endmenu
 
+menu "LED"
+
+    config BITBANG_LED_GPIO
+        int "LED GPIO, or -1 for none"
+        range -1 48
+        default -1
+        help
+            The pin of the board's LED, which the settings page's Device tab
+            switches. The default for the led.pin setting: a device set up
+            by the web installer stores its board's own, and the Device tab
+            can change it. -1, the default, drives nothing: the switch is
+            there, greyed out, and says no pin is set.
+
+    config BITBANG_LED_ACTIVE_LOW
+        bool "The LED lights when its pin is low"
+        default n
+        help
+            For an LED wired from the supply to the pin, which lights when
+            the pin is driven low (the XIAO ESP32S3's, the ESP32-CAM's red
+            one). The default for the led.active_low setting.
+
+endmenu
+
 # In the BitBang menu itself rather than under Signaling, where it is used:
 # it decides who can reach the device, which is worth seeing first.
 config BITBANG_PIN

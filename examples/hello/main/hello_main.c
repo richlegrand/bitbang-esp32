@@ -3,20 +3,21 @@
  * switch from anywhere, and one value that changes by itself.
  *
  * bitbang_init brings up NVS, the device's identity and Wi-Fi. An ordinary
- * esp_http_server serves the page. A two-row settings table puts the LED and
- * the free memory on the device's settings page. bitbang_start connects and
- * serves. The settings page and the console come with BitBang; nothing here
- * builds them.
+ * esp_http_server serves the page. A one-row settings table puts the free
+ * memory on the device's settings page. bitbang_start connects and serves.
+ * The settings page, the console and the LED switch come with BitBang;
+ * nothing here builds them.
  *
- * The LED pin is HELLO_LED_GPIO in menuconfig, unset by default so this runs
- * on any board. Unset, the switch still works and says why nothing lights.
+ * The LED is BitBang's, on the settings page's Device tab: its pin is the
+ * led.pin setting, which the web installer stores from the board picked, and
+ * BITBANG_LED_GPIO in menuconfig for an idf.py build. With no pin, the default,
+ * the switch is there and says why nothing lights.
  */
 #include <stdio.h>
 #include "esp_log.h"
 #include "esp_app_desc.h"
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
-#include "driver/gpio.h"
 #include "nvs_flash.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -39,8 +40,8 @@ static const char PAGE[] =
     " BitBang from wherever you are."
     /* A plain relative href: the service worker serves any path whose first
        segment starts with '*' as one of BitBang's pages. */
-    "<p><a href=\"/*settings\">Settings</a> has the LED switch and the"
-    " device's free memory.";
+    "<p><a href=\"/*settings\">Settings</a> has the LED switch (Device) and"
+    " the device's free memory (Hello).";
 
 static esp_err_t root_get(httpd_req_t *req)
 {
@@ -61,41 +62,12 @@ static httpd_handle_t page_start(void)
 
 /* -- the settings -- */
 
-static bool s_led;
-
-static bool led_get(void) { return s_led; }
-
-static esp_err_t led_set(bool on, char *err, size_t errlen)
-{
-    (void) err;
-    (void) errlen;
-    s_led = on;
-#if CONFIG_HELLO_LED_GPIO >= 0
-    gpio_set_level(CONFIG_HELLO_LED_GPIO, on);
-#endif
-    return ESP_OK;
-}
-
-static void led_refine(bitbang_setting_view_t *v)
-{
-#if CONFIG_HELLO_LED_GPIO < 0
-    v->enabled = false;
-    v->why = "no LED pin set (HELLO_LED_GPIO in menuconfig)";
-#else
-    (void) v;
-#endif
-}
-
 static long free_get(void)
 {
     return (long) heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
 }
 
 static const bitbang_setting_t SETTINGS[] = {
-    /* Saved across reboots, like any setting that does not say no_save. */
-    { .key = "led", .type = BITBANG_SETTING_BOOL, .group = "Hello",
-      .name = "LED", .refine = led_refine,
-      .get_bool = led_get, .set_bool = led_set },
     /* No setter, so readonly. `live` because it moves with nobody writing
        it, which tells the page to refetch it. */
     { .key = "free_heap", .type = BITBANG_SETTING_INT, .group = "Hello",
@@ -131,8 +103,8 @@ static void heap_report(void)
 void app_main(void)
 {
     /* bitbang_init will not erase NVS, since a library should not throw away
-     * a sketch's data. This sketch keeps only its identity and the LED there,
-     * so it makes that call. */
+     * a sketch's data. This sketch keeps only BitBang's own there -- its
+     * identity and settings -- so it makes that call. */
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_ERROR_CHECK(nvs_flash_erase());
@@ -147,12 +119,6 @@ void app_main(void)
         snprintf(build_id + i * 2, 3, "%02x", desc->app_elf_sha256[i]);
     }
     ESP_LOGI(TAG, "BitBang hello, build %s", build_id);
-
-#if CONFIG_HELLO_LED_GPIO >= 0
-    /* Before the table registers, which applies the saved LED state. */
-    gpio_reset_pin(CONFIG_HELLO_LED_GPIO);
-    gpio_set_direction(CONFIG_HELLO_LED_GPIO, GPIO_MODE_OUTPUT);
-#endif
 
     bitbang_config_t cfg = BITBANG_CONFIG_DEFAULT();
     cfg.on_state = on_state;
