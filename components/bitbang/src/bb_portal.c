@@ -161,12 +161,12 @@ static esp_err_t not_found(httpd_req_t *req, httpd_err_code_t code)
 
 static esp_err_t scan(httpd_req_t *req)
 {
-    static char names[16][BB_WIFI_SSID_MAX + 1];
-    int n = bb_wifi_scan(names, 16);
+    static bb_wifi_net_t nets[16];
+    int n = bb_wifi_scan(nets, 16);
     cJSON *o = cJSON_CreateObject();
     cJSON *arr = cJSON_AddArrayToObject(o, "networks");
     for (int i = 0; i < n; i++) {
-        cJSON_AddItemToArray(arr, cJSON_CreateString(names[i]));
+        cJSON_AddItemToArray(arr, cJSON_CreateString(nets[i].ssid));
     }
     return send_json(req, o, NULL);
 }
@@ -211,13 +211,14 @@ static esp_err_t connect_post(httpd_req_t *req)
 
 static esp_err_t status_get(httpd_req_t *req)
 {
-    const char *reason = NULL, *ssid = NULL;
+    const bb_wifi_reason_t *reason = NULL;
+    const char *ssid = NULL;
     bb_try_t st = bb_wifi_try_status(&reason, &ssid);
     static const char *const NAMES[] = { "idle", "trying", "ok", "failed" };
     cJSON *o = cJSON_CreateObject();
     cJSON_AddStringToObject(o, "state", NAMES[st]);
     if (st != BB_TRY_IDLE && ssid) cJSON_AddStringToObject(o, "ssid", ssid);
-    if (st == BB_TRY_FAILED && reason) cJSON_AddStringToObject(o, "reason", reason);
+    if (st == BB_TRY_FAILED && reason) cJSON_AddStringToObject(o, "reason", reason->text);
     esp_err_t err = send_json(req, o, NULL);
     /* After the send, so the grace before closing starts with the reply on
      * its way rather than still to be written. */

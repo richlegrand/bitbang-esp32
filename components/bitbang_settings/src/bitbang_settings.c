@@ -10,6 +10,7 @@
 #include "freertos/semphr.h"
 #include "bitbang_settings.h"
 #include "settings_private.h"
+#include "settings_store.h"
 
 static const char *TAG = "bb_settings";
 
@@ -860,6 +861,58 @@ esp_err_t bitbang_settings_set(const char *key, const cJSON *value,
         ESP_LOGI(TAG, "set %s", key);
     }
     return rc;
+}
+
+esp_err_t bitbang_settings_preset(const char *key, const cJSON *value,
+                                  char *err, size_t errlen)
+{
+    if (err != NULL && errlen > 0) {
+        err[0] = '\0';
+    }
+    if (key == NULL || value == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (find(key) != NULL) {
+        return bitbang_settings_set(key, value, err, errlen);
+    }
+
+    /* Not declared yet: kept as the text registration reads back, which is
+     * the text a setting saves -- true/false, a whole number, or the string.
+     * Checked against the declaration then, through the front door, as any
+     * saved value is. */
+    char text[BB_STORE_VALUE_MAX];
+    int len;
+    if (cJSON_IsBool(value)) {
+        len = snprintf(text, sizeof(text), "%s", cJSON_IsTrue(value) ? "true" : "false");
+    } else if (cJSON_IsNumber(value)) {
+        double d = value->valuedouble;
+        if (d != (double) (long) d) {
+            snprintf(err, errlen, "expected a whole number");
+            return ESP_ERR_INVALID_ARG;
+        }
+        len = snprintf(text, sizeof(text), "%ld", (long) d);
+    } else if (cJSON_IsString(value)) {
+        len = snprintf(text, sizeof(text), "%s", value->valuestring);
+    } else {
+        snprintf(err, errlen, "expected a number, true or false, or text");
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (len < 0 || len >= (int) sizeof(text)) {
+        snprintf(err, errlen, "too long to keep");
+        return ESP_ERR_INVALID_ARG;
+    }
+    char ns[BB_STORE_KEY_MAX];
+    const char *name;
+    if (!bb_store_locate(key, ns, &name)) {
+        snprintf(err, errlen, "no place to keep it");
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!bb_store_put(key, text)) {
+        snprintf(err, errlen, "could not be kept");
+        return ESP_FAIL;
+    }
+    ESP_LOGI(TAG, "preset %s", key);
+    return ESP_OK;
 }
 
 /* Status for a failure from bb_setting_apply, so the two doors agree on which

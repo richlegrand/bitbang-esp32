@@ -34,6 +34,7 @@
 #include "bootloader_random.h"
 #include "qrcode.h"
 
+#include "bb_serial.h"
 #include "bb_wifi.h"
 
 void bb_memory_report_start(void);   /* bb_memory.c */
@@ -144,6 +145,10 @@ esp_err_t bitbang_init(const bitbang_config_t *cfg)
                 return ESP_ERR_INVALID_ARG;
             }
         }
+        /* Before Wi-Fi, which on a device with nothing stored waits in
+         * provisioning until something gives it a network -- and the serial
+         * port is one of the ways in. */
+        bb_serial_start();
         err = bb_wifi_up(&s_cfg);
         if (err != ESP_OK) {
             return err;
@@ -298,6 +303,10 @@ static void on_registered(void)
     static bool qr_printed;
     char url[160];
     bitbang_url(url, sizeof(url));
+
+    /* The installer, if it is the one that just gave this device its network,
+     * is waiting on the serial port for this URL. */
+    bb_serial_registered();
 
     if (s_cfg.print_url) {
         print_box(url);

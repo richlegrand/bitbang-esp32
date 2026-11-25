@@ -430,6 +430,24 @@ esp_err_t bitbang_settings_set(const char *key, const cJSON *value,
                                char *err, size_t errlen);
 
 /*
+ * Set a setting that may not be declared yet.
+ *
+ * Declared: exactly bitbang_settings_set. Not yet: the value is stored, and the
+ * setting starts from it when its table registers -- checked against the
+ * declaration then, as any saved value is, and refused then if it doesn't fit.
+ *
+ * For values that arrive before the code that owns them has run: the web
+ * installer sends a board profile (camera.board, led.pin) while the device is
+ * still provisioning, before the app has registered anything.
+ *
+ * `value` is a bool, a whole number or a string. Returns ESP_OK,
+ * ESP_ERR_INVALID_ARG for a value or key that can't be kept (with `err` saying
+ * why), ESP_FAIL when storing it failed, or what bitbang_settings_set returned.
+ */
+esp_err_t bitbang_settings_preset(const char *key, const cJSON *value,
+                                  char *err, size_t errlen);
+
+/*
  * The current value, in its own type. The caller owns it and frees it with
  * cJSON_Delete.
  *

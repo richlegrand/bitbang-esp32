@@ -111,6 +111,19 @@ esp_err_t bitbang_console_input_enable(void);
 
 bool bitbang_console_input_enabled(void);
 
+/* Internal: for the serial setup (bitbang's bb_serial.c).
+ *
+ * Lines typed at the local serial port that start with `prefix` go to `fn`,
+ * with the prefix taken off, and never reach stdin -- so a REPL on the same
+ * port doesn't see them. Everything else passes through as before. One tap;
+ * a second is ESP_ERR_INVALID_STATE.
+ *
+ * Starts the port's one reader, which input_enable shares, and needs nothing
+ * else: callable before bitbang_console_init. `fn` runs on that reader, so
+ * typing waits while it does. A line over 511 bytes is dropped. */
+esp_err_t bitbang_console_serial_tap(const char *prefix,
+                                     void (*fn)(char *line, void *user), void *user);
+
 /* Internal: called by the console stream.
  *
  * Bytes a viewer typed, for the console stream to hand over. Never blocks: it

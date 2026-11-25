@@ -118,7 +118,7 @@ static struct {
 
     /* The portal's try. */
     volatile bb_try_t try_state;
-    const char *try_reason;
+    const bb_wifi_reason_t *try_reason;
     char try_ssid[BB_WIFI_SSID_MAX + 1];
     char try_pass[BB_WIFI_PASS_MAX + 1];
 } s;
@@ -392,22 +392,37 @@ static bool refused_password(uint8_t r)
  * make them less of an answer. */
 #define REFUSALS_MAX 2
 
-/* The reason a station gave up, in words someone can act on. */
-static const char *reason_text(uint8_t r)
+/* Why a network didn't work: a code for a program to switch on (the serial
+ * setup's events) and words someone can act on (the portal, the Device tab,
+ * the log). One table, so the three never disagree. */
+static const bb_wifi_reason_t R_AUTH        = { "auth",        "wrong password" };
+static const bb_wifi_reason_t R_NO_AP       = { "no_ap",       "network not found" };
+static const bb_wifi_reason_t R_SECURITY    = { "security",    "network found, but its security doesn't match" };
+static const bb_wifi_reason_t R_FAILED      = { "failed",      "could not connect" };
+static const bb_wifi_reason_t R_NO_IP       = { "no_ip",       "connected, but got no address" };
+static const bb_wifi_reason_t R_UNREACHABLE = { "unreachable", "connected, but the server is unreachable" };
+
+/* The reason a station gave up. */
+static const bb_wifi_reason_t *reason_for(uint8_t r)
 {
     if (refused_password(r)) {
-        return "wrong password";
+        return &R_AUTH;
     }
     switch (r) {
     case WIFI_REASON_NO_AP_FOUND:
     case WIFI_REASON_NO_AP_FOUND_IN_RSSI_THRESHOLD:
-        return "network not found";
+        return &R_NO_AP;
     case WIFI_REASON_NO_AP_FOUND_W_COMPATIBLE_SECURITY:
     case WIFI_REASON_NO_AP_FOUND_IN_AUTHMODE_THRESHOLD:
-        return "network found, but its security doesn't match";
+        return &R_SECURITY;
     default:
-        return "could not connect";
+        return &R_FAILED;
     }
+}
+
+static const char *reason_text(uint8_t r)
+{
+    return reason_for(r)->text;
 }
 
 /*
@@ -418,7 +433,7 @@ static const char *reason_text(uint8_t r)
  * Leaves s.testing set and the station on the network it tried, either way:
  * the caller decides what to keep and what to go back to, and clears it.
  */
-static const char *try_network(const char *ssid, const char *pass)
+static const bb_wifi_reason_t *try_network(const char *ssid, const char *pass)
 {
     s.testing = true;
     esp_timer_stop(s.retry);
@@ -447,7 +462,7 @@ static const char *try_network(const char *ssid, const char *pass)
         if (b & B_GOT_IP) {
             left = deadline - now_ms();
             int reach = left < REACH_MS ? (left > 1000 ? (int) left : 1000) : REACH_MS;
-            return server_reachable(reach) ? NULL : "connected, but the server is unreachable";
+            return server_reachable(reach) ? NULL : &R_UNREACHABLE;
         }
         if (b & B_DISCONN) {
             /* An access point can refuse the first attempt and take the
@@ -471,13 +486,13 @@ static const char *try_network(const char *ssid, const char *pass)
         }
     }
     if (associated && (xEventGroupGetBits(s.ev) & B_ASSOC)) {
-        return "connected, but got no address";
+        return &R_NO_IP;
     }
     /* Refused once and then something else: the refusal is the news. */
     if (refusals > 0) {
-        return "wrong password";
+        return &R_AUTH;
     }
-    return reason_text(s.last_reason);
+    return reason_for(s.last_reason);
 }
 
 /* Back to the stored network after a try that failed -- or to the build's,
@@ -517,7 +532,7 @@ static void apply_task(void *arg)
 
     ESP_LOGI(TAG, "apply: trying \"%s\"", ssid);
     notify(BITBANG_NET_APPLYING);
-    const char *why = try_network(ssid, pass);
+    const bb_wifi_reason_t *why = try_network(ssid, pass);
 
     if (why == NULL) {
         esp_err_t err = store(ssid, pass);
@@ -536,11 +551,11 @@ static void apply_task(void *arg)
         notify(BITBANG_NET_CONNECTED);
     } else {
         lock();
-        snprintf(s.result, sizeof(s.result), "%s", why);
+        snprintf(s.result, sizeof(s.result), "%s", why->text);
         s.st_ssid_set = s.st_pass_set = false;
         s.applying = false;
         unlock();
-        ESP_LOGW(TAG, "apply: \"%s\": %s; back to \"%s\"", ssid, why, s.ssid);
+        ESP_LOGW(TAG, "apply: \"%s\": %s; back to \"%s\"", ssid, why->text, s.ssid);
         back_to_stored();
         notify(BITBANG_NET_CONNECTING);
     }
@@ -555,7 +570,7 @@ static void apply_task(void *arg)
 static void try_task(void *arg)
 {
     (void) arg;
-    const char *why = try_network(s.try_ssid, s.try_pass);
+    const bb_wifi_reason_t *why = try_network(s.try_ssid, s.try_pass);
     if (why == NULL) {
         esp_err_t err = store(s.try_ssid, s.try_pass);
         lock();
@@ -575,7 +590,7 @@ static void try_task(void *arg)
         xEventGroupSetBits(s.ev, B_DONE);
         s.testing = false;
     } else {
-        ESP_LOGW(TAG, "portal: \"%s\": %s", s.try_ssid, why);
+        ESP_LOGW(TAG, "portal: \"%s\": %s", s.try_ssid, why->text);
         s.try_reason = why;
         s.try_state = BB_TRY_FAILED;
         back_to_stored();
@@ -599,7 +614,7 @@ esp_err_t bb_wifi_try(const char *ssid, const char *pass)
     return ESP_OK;
 }
 
-bb_try_t bb_wifi_try_status(const char **reason, const char **ssid)
+bb_try_t bb_wifi_try_status(const bb_wifi_reason_t **reason, const char **ssid)
 {
     if (reason) *reason = s.try_reason;
     if (ssid)   *ssid = s.try_ssid;
@@ -611,9 +626,14 @@ void bb_wifi_ok_seen(void)
     xEventGroupSetBits(s.ev, B_SEEN);
 }
 
-int bb_wifi_scan(char out[][BB_WIFI_SSID_MAX + 1], int max)
+bool bb_wifi_provisioning(void)
 {
-    static char cached[16][BB_WIFI_SSID_MAX + 1];
+    return s.ap_up;
+}
+
+int bb_wifi_scan(bb_wifi_net_t *out, int max)
+{
+    static bb_wifi_net_t cached[16];
     static int  ncached;
     static wifi_ap_record_t recs[24];   /* static: 2 KB is too much for a handler's stack */
 
@@ -653,19 +673,20 @@ int bb_wifi_scan(char out[][BB_WIFI_SSID_MAX + 1], int max)
                     }
                     bool dup = false;
                     for (int k = 0; k < ncached && !dup; k++) {
-                        dup = strcmp(cached[k], name) == 0;
+                        dup = strcmp(cached[k].ssid, name) == 0;
                     }
                     if (!dup) {
-                        snprintf(cached[ncached++], BB_WIFI_SSID_MAX + 1, "%s", name);
+                        bb_wifi_net_t *c = &cached[ncached++];
+                        snprintf(c->ssid, sizeof(c->ssid), "%s", name);
+                        c->rssi = recs[i].rssi;
+                        c->auth = (uint8_t) recs[i].authmode;
                     }
                 }
             }
         }
     }
     int count = ncached < max ? ncached : max;
-    for (int i = 0; i < count; i++) {
-        memcpy(out[i], cached[i], BB_WIFI_SSID_MAX + 1);   /* rows of one size */
-    }
+    memcpy(out, cached, (size_t) count * sizeof(out[0]));
     return count;
 }
 

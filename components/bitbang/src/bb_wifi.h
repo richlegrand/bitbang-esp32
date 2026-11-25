@@ -6,6 +6,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stdint.h>
 #include "esp_err.h"
 #include "bitbang.h"
 
@@ -21,16 +22,35 @@ esp_err_t bb_wifi_register_settings(void);
  * point opened after boot answers phones' connectivity checks through it. */
 void bb_wifi_set_sketch_server(void *server);
 
-/* -- for the portal -- */
+/* -- for the portal and the serial setup -- */
 
 #define BB_WIFI_SSID_MAX 32   /* the 802.11 limit, NUL not included */
 #define BB_WIFI_PASS_MAX 64   /* WPA2: 8 to 63 characters, or 64 hex digits */
+
+/* A network in range: its name, signal in dBm, and wifi_auth_mode_t. */
+typedef struct {
+    char    ssid[BB_WIFI_SSID_MAX + 1];
+    int8_t  rssi;
+    uint8_t auth;
+} bb_wifi_net_t;
+
+/* Why a network didn't work: `code` for a program ("auth", "no_ap",
+ * "security", "no_ip", "unreachable", "failed"), `text` for a person ("wrong
+ * password"). Static: never freed. */
+typedef struct {
+    const char *code;
+    const char *text;
+} bb_wifi_reason_t;
+
+/* True while the device is provisioning: its access point is up, waiting for a
+ * network to be given through the portal or the serial setup. */
+bool bb_wifi_provisioning(void);
 
 /* The networks in range, strongest first, deduplicated by name. Scanning moves
  * the radio across channels, and the access point with it, so a phone on the
  * portal can drop for a moment; a scan that can't run right now (the station
  * busy connecting) returns the last list instead. */
-int bb_wifi_scan(char ssids[][BB_WIFI_SSID_MAX + 1], int max);
+int bb_wifi_scan(bb_wifi_net_t *nets, int max);
 
 /* Try a network given in the portal: connect, and confirm the server is
  * reachable from it. Runs in a task of its own; bb_wifi_try_status says how it
@@ -44,9 +64,9 @@ typedef enum {
     BB_TRY_FAILED,
 } bb_try_t;
 
-/* The last try's outcome: on FAILED, `reason` says why in words a person can
- * act on ("wrong password"); `ssid` is the network it was for. */
-bb_try_t bb_wifi_try_status(const char **reason, const char **ssid);
+/* The last try's outcome: on FAILED, `reason` says why; `ssid` is the network
+ * it was for. */
+bb_try_t bb_wifi_try_status(const bb_wifi_reason_t **reason, const char **ssid);
 
 /* The portal has answered the page "ok": the phone knows, so the access point
  * can close without waiting out the whole linger. */

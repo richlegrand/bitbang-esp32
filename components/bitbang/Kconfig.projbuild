@@ -45,6 +45,22 @@ menu "Wi-Fi"
             itself. A device built with this never keeps a network across a
             reboot.
 
+    config BITBANG_SERIAL_SETUP
+        bool "Setup over the serial port (the web installer's)"
+        default y
+        help
+            Lines typed at the serial port that start "bb> " are commands --
+            hello, scan, and set (Wi-Fi and board profile) -- and the device
+            answers on lines that start "bb< ". It is how the web installer
+            gives a freshly installed device its network, beside the captive
+            portal. The lines are taken out of the serial input before
+            anything else reads it, so a REPL on bitbang_console_input_enable
+            never sees them.
+
+            Turn it off in an app that reads the serial port itself without
+            bitbang_console_input_enable (its own esp_console REPL, say):
+            two readers of one port would split each other's bytes.
+
 endmenu
 
 # In the BitBang menu itself rather than under Signaling, where it is used:

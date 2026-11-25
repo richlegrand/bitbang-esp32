@@ -680,28 +680,145 @@ void bitbang_console_input_push(const void *data, size_t len)
     }
 }
 
-/* What is typed at the bench, into the same queue. Through the /dev/console
- * VFS, which has already turned CR into LF, and not the serial driver: a REPL
- * may install that driver, and two readers of it would split the bytes.
+/* -- the serial port's reader --
+ *
+ * One task reads what is typed at the bench, for two customers: lines that
+ * start with the tap's prefix go to the tap (the serial setup, bb_serial.c),
+ * and everything else goes to the input queue once input is enabled, or
+ * nowhere. One reader because there is one port: two would split the bytes
+ * between them. Through the /dev/console VFS, not the serial driver, which a
+ * REPL may install -- and must be able to, so this never does.
  *
  * Without a driver a read returns at once with nothing, so this polls; once a
- * REPL installs one, reads block and the poll stops by itself. */
-static void local_input_task(void *arg)
+ * REPL installs one, reads block and the poll stops by itself. The poll is
+ * fast while bytes are arriving: a UART with no driver holds only its 128-byte
+ * FIFO, under 12 ms at 115200 baud. */
+#define TAP_PREFIX_MAX 8
+#define TAP_LINE_MAX   512
+#define HELD_FLUSH_MS  1000
+
+static const char *s_tap_prefix;
+static size_t s_tap_len;
+static void (*s_tap_fn)(char *line, void *user);
+static void *s_tap_user;
+static bool s_reader_up;
+
+static void forward(uint8_t c)
+{
+    QueueHandle_t q = s_in;
+    if (q != NULL && xQueueSend(q, &c, pdMS_TO_TICKS(100)) != pdTRUE) {
+        s_in_dropped++;
+    }
+}
+
+static void serial_reader_task(void *arg)
 {
     int fd = (int) (intptr_t) arg;
+    static char line[TAP_LINE_MAX];
+    uint8_t held[TAP_PREFIX_MAX];
+    size_t hn = 0, ln = 0;
+    bool col0 = true;           /* at the start of a line */
+    bool capturing = false;     /* inside a tapped line */
+    bool overflow = false;      /* ...that is too long, and will be dropped */
+    bool ended_cr = false;      /* a tapped line just ended on CR */
+    TickType_t last = 0;
     uint8_t buf[32];
+
     for (;;) {
         ssize_t n = read(fd, buf, sizeof(buf));
         if (n <= 0) {
-            vTaskDelay(pdMS_TO_TICKS(20));
+            TickType_t idle = xTaskGetTickCount() - last;
+            /* A held "b" at the start of a line is typing, not a prefix, if
+             * nothing follows it: let it through rather than keep it back. */
+            if (hn > 0 && idle > pdMS_TO_TICKS(HELD_FLUSH_MS)) {
+                for (size_t i = 0; i < hn; i++) {
+                    forward(held[i]);
+                }
+                hn = 0;
+                col0 = false;
+            }
+            vTaskDelay(pdMS_TO_TICKS(idle < pdMS_TO_TICKS(50) ? 2 : 20));
             continue;
         }
+        last = xTaskGetTickCount();
         for (ssize_t i = 0; i < n; i++) {
-            if (xQueueSend(s_in, &buf[i], pdMS_TO_TICKS(100)) != pdTRUE) {
-                s_in_dropped++;
+            uint8_t c = buf[i];
+            if (capturing) {
+                if (c == '\n' || c == '\r') {
+                    line[ln] = '\0';
+                    capturing = false;
+                    col0 = true;
+                    ended_cr = (c == '\r');
+                    if (!overflow) {
+                        s_tap_fn(line, s_tap_user);
+                    }
+                } else if (ln < sizeof(line) - 1) {
+                    line[ln++] = (char) c;
+                } else {
+                    overflow = true;
+                }
+                continue;
             }
+            /* CRLF after a tapped line: the LF belongs to it, not to stdin. */
+            if (c == '\n' && ended_cr) {
+                ended_cr = false;
+                continue;
+            }
+            ended_cr = false;
+            if (s_tap_fn != NULL && col0 && hn < s_tap_len && c == (uint8_t) s_tap_prefix[hn]) {
+                held[hn++] = c;
+                if (hn == s_tap_len) {
+                    capturing = true;
+                    overflow = false;
+                    ln = 0;
+                    hn = 0;
+                }
+                continue;
+            }
+            for (size_t k = 0; k < hn; k++) {
+                forward(held[k]);
+            }
+            hn = 0;
+            forward(c);
+            col0 = (c == '\n' || c == '\r');
         }
     }
+}
+
+static esp_err_t reader_start(void)
+{
+    if (s_reader_up) {
+        return ESP_OK;
+    }
+    int fd = open("/dev/console", O_RDONLY);
+    if (fd < 0) {
+        return ESP_FAIL;
+    }
+    /* 4 KB: a tap runs on this task, and the serial setup parses JSON. */
+    if (xTaskCreate(serial_reader_task, "bb_con_in", 4096, (void *) (intptr_t) fd,
+                    tskIDLE_PRIORITY + 2, NULL) != pdPASS) {
+        close(fd);
+        return ESP_ERR_NO_MEM;
+    }
+    s_reader_up = true;
+    return ESP_OK;
+}
+
+esp_err_t bitbang_console_serial_tap(const char *prefix,
+                                     void (*fn)(char *line, void *user), void *user)
+{
+    size_t len = prefix ? strlen(prefix) : 0;
+    if (fn == NULL || len == 0 || len > TAP_PREFIX_MAX) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (s_tap_fn != NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    s_tap_prefix = prefix;
+    s_tap_len = len;
+    s_tap_user = user;
+    s_tap_fn = fn;
+    return reader_start();
 }
 
 esp_err_t bitbang_console_input_enable(void)
@@ -718,15 +835,10 @@ esp_err_t bitbang_console_input_enable(void)
         return ESP_ERR_NO_MEM;
     }
 
-    /* The bench keeps its keyboard. Without it only viewers can type, which
+    /* The bench keeps its keyboard, through the one reader -- already running
+     * if the serial setup started it. Without it only viewers can type, which
      * is worth saying but not worth refusing input over. */
-    int in_fd = open("/dev/console", O_RDONLY);
-    if (in_fd < 0 ||
-        xTaskCreate(local_input_task, "bb_con_in", 2560, (void *) (intptr_t) in_fd,
-                    tskIDLE_PRIORITY + 2, NULL) != pdPASS) {
-        if (in_fd >= 0) {
-            close(in_fd);
-        }
+    if (reader_start() != ESP_OK) {
         ESP_LOGW("bb_console", "local serial input unavailable; only viewers can type");
     }
 

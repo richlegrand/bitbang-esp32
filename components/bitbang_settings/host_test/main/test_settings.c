@@ -111,6 +111,27 @@ static const bitbang_setting_t COMPONENT[] = {
       .get_int = comp_get, .set_int = comp_set },
 };
 
+/* A board profile's shape: settings an installer presets while the device is
+ * still provisioning, before the table that declares them has registered. */
+static long s_pin = -1;
+static bool s_low = false;
+static long pin_get(void) { return s_pin; }
+static esp_err_t pin_set(long v, char *e, size_t n) { (void) e; (void) n; s_pin = v; return ESP_OK; }
+static bool low_get(void) { return s_low; }
+static esp_err_t low_set(bool v, char *e, size_t n) { (void) e; (void) n; s_low = v; return ESP_OK; }
+
+static const bitbang_setting_t LATER[] = {
+    { .key = "led.pin", .type = BITBANG_SETTING_INT, .group = "L",
+      .min = -1, .max = 48, .step = 1,
+      .get_int = pin_get, .set_int = pin_set },
+    { .key = "led.active_low", .type = BITBANG_SETTING_BOOL, .group = "L",
+      .get_bool = low_get, .set_bool = low_set },
+};
+
+/* What each preset returned, from app_main, where they have to run: before
+ * LATER registers. */
+static esp_err_t s_preset_pin, s_preset_low, s_preset_fraction, s_preset_object;
+
 /* A staged setting, the shape Wi-Fi's network name has: a write sets what is
  * waiting, and something else -- an ACTION, later -- puts it in force. */
 static char s_live_net[16] = "home";
@@ -516,6 +537,42 @@ static void test_touch_moves_the_revision(void)
     cJSON_Delete(d);
 }
 
+/* a value preset before its setting is declared is what the setting starts at */
+static void test_a_preset_value_is_taken_up_at_registration(void)
+{
+    TEST_ASSERT_EQUAL(ESP_OK, s_preset_pin);
+    TEST_ASSERT_EQUAL(ESP_OK, s_preset_low);
+    TEST_ASSERT_EQUAL_INT(21, s_pin);
+    TEST_ASSERT_TRUE(s_low);
+
+    /* Kept as the text a setting saves, under its owner's namespace. */
+    char text[16];
+    TEST_ASSERT_TRUE(bb_store_get("led.pin", text, sizeof(text)));
+    TEST_ASSERT_EQUAL_STRING("21", text);
+    TEST_ASSERT_TRUE(bb_store_get("led.active_low", text, sizeof(text)));
+    TEST_ASSERT_EQUAL_STRING("true", text);
+}
+
+/* a preset that can't be kept says so, and one on a declared setting is a set */
+static void test_a_preset_is_refused_or_becomes_a_set(void)
+{
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG, s_preset_fraction);
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG, s_preset_object);
+
+    /* Declared now, so the declaration's range applies at once. */
+    char err[BITBANG_SETTINGS_ERR_MAX] = "";
+    cJSON *v = cJSON_CreateNumber(99);
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG, bitbang_settings_preset("led.pin", v, err, sizeof(err)));
+    cJSON_Delete(v);
+    TEST_ASSERT_EQUAL_INT(21, s_pin);
+    TEST_ASSERT_TRUE_MESSAGE(err[0] != '\0', "no reason given");
+
+    v = cJSON_CreateNumber(4);
+    TEST_ASSERT_EQUAL(ESP_OK, bitbang_settings_preset("led.pin", v, err, sizeof(err)));
+    cJSON_Delete(v);
+    TEST_ASSERT_EQUAL_INT(4, s_pin);
+}
+
 void app_main(void)
 {
     /* AS_FOUND: these two declare defaults and the tests above assert on the
@@ -549,6 +606,24 @@ void app_main(void)
     bitbang_settings_register(STAGED, sizeof(STAGED) / sizeof(STAGED[0]),
                               BITBANG_SETTINGS_INIT_AS_FOUND);
 
+    /* Presets before LATER registers, as an installer's arrive during
+     * provisioning. */
+    char err[BITBANG_SETTINGS_ERR_MAX];
+    cJSON *v = cJSON_CreateNumber(21);
+    s_preset_pin = bitbang_settings_preset("led.pin", v, err, sizeof(err));
+    cJSON_Delete(v);
+    v = cJSON_CreateTrue();
+    s_preset_low = bitbang_settings_preset("led.active_low", v, err, sizeof(err));
+    cJSON_Delete(v);
+    v = cJSON_CreateNumber(1.5);
+    s_preset_fraction = bitbang_settings_preset("led.other", v, err, sizeof(err));
+    cJSON_Delete(v);
+    v = cJSON_CreateObject();
+    s_preset_object = bitbang_settings_preset("led.other", v, err, sizeof(err));
+    cJSON_Delete(v);
+    bitbang_settings_register_component(LATER, sizeof(LATER) / sizeof(LATER[0]),
+                                        BITBANG_SETTINGS_INIT_AS_FOUND);
+
     /* _exit rather than returning. On the linux target FreeRTOS supplies main
      * and runs this as a task, so returning leaves the scheduler spinning with
      * nothing to schedule and the process hangs with every test already passed.
@@ -573,5 +648,7 @@ void app_main(void)
     RUN_TEST(test_a_component_setting_round_trips);
     RUN_TEST(test_a_staged_value_is_sent_as_pending);
     RUN_TEST(test_touch_moves_the_revision);
+    RUN_TEST(test_a_preset_value_is_taken_up_at_registration);
+    RUN_TEST(test_a_preset_is_refused_or_becomes_a_set);
     _exit(UNITY_END());
 }
