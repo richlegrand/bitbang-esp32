@@ -551,6 +551,11 @@ static void test_a_preset_value_is_taken_up_at_registration(void)
     TEST_ASSERT_EQUAL_STRING("21", text);
     TEST_ASSERT_TRUE(bb_store_get("led.active_low", text, sizeof(text)));
     TEST_ASSERT_EQUAL_STRING("true", text);
+
+    /* And readable through the public door, declared or not. */
+    TEST_ASSERT_TRUE(bitbang_settings_stored("led.pin", text, sizeof(text)));
+    TEST_ASSERT_EQUAL_STRING("21", text);
+    TEST_ASSERT_FALSE(bitbang_settings_stored("led.never", text, sizeof(text)));
 }
 
 /* a preset that can't be kept says so, and one on a declared setting is a set */

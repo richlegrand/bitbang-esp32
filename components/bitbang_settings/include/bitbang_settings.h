@@ -448,6 +448,18 @@ esp_err_t bitbang_settings_preset(const char *key, const cJSON *value,
                                   char *err, size_t errlen);
 
 /*
+ * The value stored for a setting, as the text it is kept as (true/false, a
+ * whole number, the string), whether or not the setting is declared yet. False
+ * when nothing is stored -- a first boot, or a factory-erased one.
+ *
+ * For a value needed before its table can register: the camera's board, which
+ * picks the pins the camera starts on, while its settings register only after
+ * the camera has started -- and later than BitBang's own, which is what keeps
+ * the tabs in their order.
+ */
+bool bitbang_settings_stored(const char *key, char *buf, size_t n);
+
+/*
  * The current value, in its own type. The caller owns it and frees it with
  * cJSON_Delete.
  *

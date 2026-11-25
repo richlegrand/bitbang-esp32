@@ -915,6 +915,11 @@ esp_err_t bitbang_settings_preset(const char *key, const cJSON *value,
     return ESP_OK;
 }
 
+bool bitbang_settings_stored(const char *key, char *buf, size_t n)
+{
+    return key != NULL && buf != NULL && n > 0 && bb_store_get(key, buf, n);
+}
+
 /* Status for a failure from bb_setting_apply, so the two doors agree on which
  * refusals are the caller's fault. */
 static int status_for(esp_err_t rc, const char *err)

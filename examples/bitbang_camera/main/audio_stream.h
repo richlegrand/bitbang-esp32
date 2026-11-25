@@ -15,6 +15,7 @@
 #include <stdbool.h>
 
 #include "esp_err.h"
+#include "board.h"
 
 /* One channel per component. The codec goes in the protocol rather than the
  * label because a receiver has to choose a decoder before the first frame
@@ -37,5 +38,7 @@ esp_err_t audio_stream_start(void);
  * bitbang_stream owns the slots, so events fan in there once and no component
  * routes anything to any other. On a board with no microphone this registers
  * nothing, which is how it declines: no channel in the SDP, no events to
- * ignore, and no stubs to write. */
-esp_err_t audio_stream_register_stream(void);
+ * ignore, and no stubs to write.
+ *
+ * `board` says which microphone, if any, and on which pins; it is copied. */
+esp_err_t audio_stream_register_stream(const camera_board_t *board);

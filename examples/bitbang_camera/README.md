@@ -112,9 +112,8 @@ while its automatic counterpart is on, with the reason beside it.
 On in this example's `sdkconfig.defaults` ("Capture the microphone and send it
 as cam/audio" under BitBang camera in menuconfig). Audio is u-law over its own
 data channel, and once a second the log shows its level, which tells a dead
-microphone from a transport problem. Microphone pins are declared in
-`main/board_config.h` for two boards: the S3-EYE's I2S microphone, and the
-XIAO's PDM one. The XIAO's samples go through a DC-blocking filter first,
+microphone from a transport problem. Each board in `main/board.c` says which
+microphone it has: the S3-EYE's I2S one, the XIAO's PDM one, or none. The XIAO's samples go through a DC-blocking filter first,
 since this chip's PDM receiver has no high-pass of its own.
 
 ## Updating the firmware
@@ -149,4 +148,6 @@ requests over a loopback socket instead of straight into the server).
   page, `/capture`, `/stream`, `/stats` -- plus the `cam` stream.
 - `main/camera_settings.c`: the sensor's controls as a settings table.
 - `main/audio_stream.c`: the microphone.
-- `main/board_config.h`: pin maps.
+- `main/board.c`: the boards, chosen at boot by the `camera.board` setting
+  (Camera tab), so one image serves every board of its chip; with nothing
+  stored, the board chosen in menuconfig.

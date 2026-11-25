@@ -47,9 +47,8 @@
 #include "esp_http_server.h"
 #include "esp_timer.h"
 #include "camera_server.h"
-#include "audio_stream.h"
 #include "bitbang_stream.h"
-#include "board_config.h"
+#include "board.h"
 
 static const char *TAG = "camera_server";
 
@@ -642,14 +641,15 @@ static esp_err_t sock_nodelay(httpd_handle_t hd, int sockfd)
     return ESP_OK;
 }
 
-static esp_err_t camera_init(void)
+static esp_err_t camera_init(const camera_board_t *b)
 {
+    ESP_LOGI(TAG, "camera on %s's pins", b->name);
     camera_config_t cfg = {
-        .pin_pwdn = PWDN_GPIO_NUM, .pin_reset = RESET_GPIO_NUM, .pin_xclk = XCLK_GPIO_NUM,
-        .pin_sccb_sda = SIOD_GPIO_NUM, .pin_sccb_scl = SIOC_GPIO_NUM,
-        .pin_d7 = Y9_GPIO_NUM, .pin_d6 = Y8_GPIO_NUM, .pin_d5 = Y7_GPIO_NUM, .pin_d4 = Y6_GPIO_NUM,
-        .pin_d3 = Y5_GPIO_NUM, .pin_d2 = Y4_GPIO_NUM, .pin_d1 = Y3_GPIO_NUM, .pin_d0 = Y2_GPIO_NUM,
-        .pin_vsync = VSYNC_GPIO_NUM, .pin_href = HREF_GPIO_NUM, .pin_pclk = PCLK_GPIO_NUM,
+        .pin_pwdn = b->pwdn, .pin_reset = b->reset, .pin_xclk = b->xclk,
+        .pin_sccb_sda = b->sda, .pin_sccb_scl = b->scl,
+        .pin_d7 = b->d[7], .pin_d6 = b->d[6], .pin_d5 = b->d[5], .pin_d4 = b->d[4],
+        .pin_d3 = b->d[3], .pin_d2 = b->d[2], .pin_d1 = b->d[1], .pin_d0 = b->d[0],
+        .pin_vsync = b->vsync, .pin_href = b->href, .pin_pclk = b->pclk,
 
         .xclk_freq_hz = 20000000,
         .ledc_timer = LEDC_TIMER_0,
@@ -726,23 +726,20 @@ esp_err_t camera_server_register_streams(void)
         return ESP_FAIL;
     }
 
-    /* Every other component of this presentation says what it carries, and
-     * then they are all declared together. This file used to call the audio
-     * one's declare by name, which is how it ended up knowing about it. */
-    esp_err_t err = audio_stream_register_stream();
-    if (err != ESP_OK) {
-        return err;
-    }
-
-    /* Registration only. bitbang_start declares them, which is what closes
+    /* Video only. The presentation's other components register themselves
+     * (app_main calls the microphone's), and bitbang_start declares them all
+     * together. This file used to call the audio one's by name, which is how
+     * it ended up knowing about it.
+     *
+     * Registration only. bitbang_start declares them, which is what closes
      * the pre-offer window -- declaring here as well cost the audio channel
      * its slot in the SDK's table. */
     return ESP_OK;
 }
 
-esp_err_t camera_server_start(void)
+esp_err_t camera_server_start(const camera_board_t *board)
 {
-    esp_err_t err = camera_init();
+    esp_err_t err = camera_init(board);
     if (err != ESP_OK) {
         return err;
     }

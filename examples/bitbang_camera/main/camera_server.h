@@ -1,10 +1,12 @@
 #pragma once
 #include "esp_err.h"
 #include "esp_http_server.h"
+#include "board.h"
 
-/* Bring up the camera and start an ordinary esp_http_server on 127.0.0.1:80.
- * Nothing here knows about BitBang. */
-esp_err_t camera_server_start(void);
+/* Bring up the camera on `board`'s pins and start an ordinary esp_http_server
+ * on 127.0.0.1:80. Nothing here knows about BitBang, or where the board was
+ * chosen. */
+esp_err_t camera_server_start(const camera_board_t *board);
 
 /* The running instance, so the bridge can inject requests straight into it
  * rather than going through a loopback socket. Valid after start. */

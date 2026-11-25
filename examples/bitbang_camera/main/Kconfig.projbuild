@@ -4,15 +4,19 @@ choice BITBANG_CAMERA_MODEL
     prompt "Camera board"
     default BITBANG_CAMERA_MODEL_ESP32S3_EYE
     help
-      Which board's camera pin map to build with: boards with known pin
-      maps, of which the README says which have been run. Anything else
-      uses Custom.
+      The board the camera starts on when the device has no camera.board
+      setting stored -- a board set up with idf.py rather than the web
+      installer, which stores one. The setting, on the Camera tab, chooses
+      among the boards of this chip at boot, so one image serves them all
+      (main/board.c). Anything not listed uses Custom.
 
       For a board with a file in boards/, pass -D BITBANG_BOARD=<name>
       instead: it sets this, and the chip, flash, PSRAM and console too.
 
 config BITBANG_CAMERA_MODEL_ESP32S3_EYE
-    bool "ESP32-S3-EYE (also Freenove-style ESP32-S3-CAM)"
+    bool "ESP32-S3-EYE"
+config BITBANG_CAMERA_MODEL_ESP32S3_CAM
+    bool "Freenove-style ESP32-S3-CAM (the S3-EYE's pins, no microphone)"
 config BITBANG_CAMERA_MODEL_AI_THINKER
     bool "ESP32-CAM classic (aka AI-Thinker)"
 config BITBANG_CAMERA_MODEL_XIAO_ESP32S3

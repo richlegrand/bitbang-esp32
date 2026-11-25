@@ -37,25 +37,27 @@
 #include "esp_heap_caps.h"
 #include "bitbang_stream.h"
 #include "bitbang_ota.h"
-#include "board_config.h"
+#include "board.h"
 
-/* A board declares either standard I2S pins (the S3-EYE) or PDM pins (the
- * XIAO ESP32S3 Sense) in board_config.h. */
-#if defined(CONFIG_BITBANG_AUDIO_STREAM) && \
-    (defined(MIC_I2S_DIN_GPIO) || defined(MIC_PDM_DIN_GPIO))
+/* Built in for the S3, whose boards are the ones with a microphone: standard
+ * I2S on the S3-EYE, PDM on the XIAO Sense. Which one, if any, is the board's
+ * (board.c), known at boot. Not on the original ESP32, where the camera driver
+ * uses I2S0 itself. */
+#if defined(CONFIG_BITBANG_AUDIO_STREAM) && CONFIG_IDF_TARGET_ESP32S3
 #define AUDIO_STREAM_SUPPORTED 1
-#if defined(MIC_PDM_DIN_GPIO)
-#define MIC_PDM 1
 #include "driver/i2s_pdm.h"
-#else
-#define MIC_PDM 0
 #include "driver/i2s_std.h"
 #endif
-#endif
 
-static const char *TAG = "audio";
+/* Unused in a build with audio off, where there is nothing to say. */
+static const char *TAG __attribute__((unused)) = "audio";
 
 #if AUDIO_STREAM_SUPPORTED
+
+/* The board's microphone, as handed to audio_stream_register_stream: a copy,
+ * so the caller's board needn't outlive it. */
+static camera_board_t s_board;
+#define MIC_PDM (s_board.mic == MIC_PDM)
 
 /* 16 kHz out, because echo cancellation needs it and two-way audio is the
  * obvious next thing to want -- not because listening does. Picking 8 kHz now
@@ -75,13 +77,8 @@ static const char *TAG = "audio";
  * outside what it supports rather than merely unusual.
  *
  * 48 kHz divides by exactly 3, so no resampling arithmetic is needed. */
-#if MIC_PDM
-#define CAPTURE_RATE   SAMPLE_RATE
-#define SLOTS          1
-#else
-#define CAPTURE_RATE   48000
-#define SLOTS          2        /* see CAPTURE_SAMPLES */
-#endif
+#define CAPTURE_RATE   (MIC_PDM ? SAMPLE_RATE : 48000)
+#define SLOTS          (MIC_PDM ? 1 : 2)        /* see CAPTURE_SAMPLES */
 #define DECIMATE       (CAPTURE_RATE / SAMPLE_RATE)
 
 /* 20 ms a read, which is what every codec under consideration wants, and what
@@ -178,7 +175,6 @@ typedef struct {
 static i2s_chan_handle_t s_rx;
 static QueueHandle_t s_frames;
 
-#if MIC_PDM
 /* A one-pole DC blocker, y = x - x[-1] + R * y[-1], corner about 13 Hz.
  *
  * The S3's PDM receiver has no high-pass (SOC_I2S_SUPPORTS_PDM_RX_HP_FILTER is
@@ -198,7 +194,7 @@ static int16_t dc_block(int16_t in)
     if (y < -32768.0f) return -32768;
     return (int16_t) y;
 }
-#endif
+
 /* Subscribers, framing and fan-out live in bitbang_stream; what is left here
  * is the microphone. */
 static bitbang_stream_t *s_stream;
@@ -371,9 +367,9 @@ static void audio_capture_task(void *arg)
                 acc += a;
             }
             pcm[i] = (int16_t) (acc / DECIMATE);
-#if MIC_PDM
-            pcm[i] = dc_block(pcm[i]);
-#endif
+            if (MIC_PDM) {
+                pcm[i] = dc_block(pcm[i]);
+            }
         }
         slot_n += count * DECIMATE;
 
@@ -604,7 +600,7 @@ static void audio_send_task(void *arg)
     }
 }
 
-esp_err_t audio_stream_register_stream(void)
+esp_err_t audio_stream_register_stream(const camera_board_t *board)
 {
     /* Unordered with no lifetime and no retransmit limit, for the reason
      * video uses the same: a late frame is worth less than the one behind it,
@@ -619,7 +615,15 @@ esp_err_t audio_stream_register_stream(void)
      * stall_ms is the field this component did not have when it kept its own
      * list. Without it a page that stops reading holds its audio slot until
      * something else happens to notice, which is the leak that needed a
-     * cross-component call to patch. */
+     * cross-component call to patch.
+     *
+     * Nothing at all for a board without a microphone: no stream, so no
+     * channel in the SDP and no events to ignore. */
+    s_board = *board;
+    if (s_board.mic == MIC_NONE) {
+        ESP_LOGI(TAG, "no microphone on this board; no audio stream");
+        return ESP_OK;
+    }
     /* Same presentation as video, which is what puts the two in step: the
        browser keeps one playback clock per presentation. */
     bitbang_stream_desc_t d = BITBANG_STREAM_DESC_DEFAULT();
@@ -632,6 +636,9 @@ esp_err_t audio_stream_register_stream(void)
 
 esp_err_t audio_stream_start(void)
 {
+    if (s_stream == NULL) {
+        return ESP_ERR_NOT_SUPPORTED;   /* no microphone, said at registration */
+    }
     i2s_chan_config_t chan = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
 
     esp_err_t err = i2s_new_channel(&chan, NULL, &s_rx);
@@ -640,62 +647,61 @@ esp_err_t audio_stream_start(void)
         return err;
     }
 
-#if MIC_PDM
-    i2s_pdm_rx_config_t cfg = {
-        .clk_cfg  = I2S_PDM_RX_CLK_DEFAULT_CONFIG(CAPTURE_RATE),
-        .slot_cfg = I2S_PDM_RX_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT,
-                                                   I2S_SLOT_MODE_MONO),
-        .gpio_cfg = {
-            .clk = MIC_PDM_CLK_GPIO,
-            .din = MIC_PDM_DIN_GPIO,
-            .invert_flags = { .clk_inv = false },
-        },
-    };
-
-    err = i2s_channel_init_pdm_rx_mode(s_rx, &cfg);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "i2s_channel_init_pdm_rx_mode: %s", esp_err_to_name(err));
-        return err;
+    if (MIC_PDM) {
+        i2s_pdm_rx_config_t cfg = {
+            .clk_cfg  = I2S_PDM_RX_CLK_DEFAULT_CONFIG(CAPTURE_RATE),
+            .slot_cfg = I2S_PDM_RX_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT,
+                                                       I2S_SLOT_MODE_MONO),
+            .gpio_cfg = {
+                .clk = s_board.mic_clk,
+                .din = s_board.mic_din,
+                .invert_flags = { .clk_inv = false },
+            },
+        };
+        err = i2s_channel_init_pdm_rx_mode(s_rx, &cfg);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "i2s_channel_init_pdm_rx_mode: %s", esp_err_to_name(err));
+            return err;
+        }
+    } else {
+        i2s_std_config_t cfg = {
+            .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(CAPTURE_RATE),
+            /* Stereo on purpose; see CAPTURE_SAMPLES. Both slots are captured
+             * and the dead one is dropped in software, because asking the
+             * driver for mono turns on a duplicating register as well as the
+             * slot mask. */
+            .slot_cfg = I2S_STD_PHILIP_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT,
+                                                           I2S_SLOT_MODE_STEREO),
+            .gpio_cfg = {
+                .mclk = I2S_GPIO_UNUSED,
+                .bclk = s_board.mic_clk,
+                .ws   = s_board.mic_ws,
+                .dout = I2S_GPIO_UNUSED,
+                .din  = s_board.mic_din,
+                .invert_flags = { .mclk_inv = false, .bclk_inv = false, .ws_inv = false },
+            },
+        };
+        err = i2s_channel_init_std_mode(s_rx, &cfg);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "i2s_channel_init_std_mode: %s", esp_err_to_name(err));
+            return err;
+        }
     }
-#else
-    i2s_std_config_t cfg = {
-        .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(CAPTURE_RATE),
-        /* Stereo on purpose; see CAPTURE_SAMPLES. Both slots are captured and
-         * the dead one is dropped in software, because asking the driver for
-         * mono turns on a duplicating register as well as the slot mask. */
-        .slot_cfg = I2S_STD_PHILIP_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT,
-                                                       I2S_SLOT_MODE_STEREO),
-        .gpio_cfg = {
-            .mclk = I2S_GPIO_UNUSED,
-            .bclk = MIC_I2S_BCLK_GPIO,
-            .ws   = MIC_I2S_WS_GPIO,
-            .dout = I2S_GPIO_UNUSED,
-            .din  = MIC_I2S_DIN_GPIO,
-            .invert_flags = { .mclk_inv = false, .bclk_inv = false, .ws_inv = false },
-        },
-    };
-
-    err = i2s_channel_init_std_mode(s_rx, &cfg);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "i2s_channel_init_std_mode: %s", esp_err_to_name(err));
-        return err;
-    }
-#endif
     err = i2s_channel_enable(s_rx);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "i2s_channel_enable: %s", esp_err_to_name(err));
         return err;
     }
 
-#if MIC_PDM
-    ESP_LOGW(TAG, "PDM microphone on clk %d, din %d: %d Hz mono, u-law",
-             MIC_PDM_CLK_GPIO, MIC_PDM_DIN_GPIO, SAMPLE_RATE);
-#else
-    ESP_LOGW(TAG, "microphone on bclk %d, ws %d, din %d: %d Hz stereo in, "
-                  "%d Hz mono out, u-law",
-             MIC_I2S_BCLK_GPIO, MIC_I2S_WS_GPIO, MIC_I2S_DIN_GPIO,
-             CAPTURE_RATE, SAMPLE_RATE);
-#endif
+    if (MIC_PDM) {
+        ESP_LOGW(TAG, "PDM microphone on clk %d, din %d: %d Hz mono, u-law",
+                 s_board.mic_clk, s_board.mic_din, SAMPLE_RATE);
+    } else {
+        ESP_LOGW(TAG, "microphone on bclk %d, ws %d, din %d: %d Hz stereo in, "
+                      "%d Hz mono out, u-law",
+                 s_board.mic_clk, s_board.mic_ws, s_board.mic_din,
+                 CAPTURE_RATE, SAMPLE_RATE);
+    }
 
     s_frames = xQueueCreate(AUDIO_QUEUE_DEPTH, sizeof(audio_frame_t));
     if (s_frames == NULL) {
@@ -762,7 +768,7 @@ esp_err_t audio_stream_start(void)
 #ifndef CONFIG_BITBANG_AUDIO_STREAM
     return ESP_OK;              /* not asked for */
 #else
-    ESP_LOGW(TAG, "no microphone pins declared for this board; audio skipped");
+    ESP_LOGW(TAG, "no microphone support on this chip; audio skipped");
     return ESP_ERR_NOT_SUPPORTED;
 #endif
 }
@@ -770,8 +776,9 @@ esp_err_t audio_stream_start(void)
 /* Registering nothing is how a board without a microphone declines: no
    stream, so no channel in the SDP and no events to ignore. The four stubs
    that used to be here went with the per-component event handlers. */
-esp_err_t audio_stream_register_stream(void)
+esp_err_t audio_stream_register_stream(const camera_board_t *board)
 {
+    (void) board;
     return ESP_OK;
 }
 

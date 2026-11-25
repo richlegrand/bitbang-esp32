@@ -1,11 +1,7 @@
 # Generic "ESP32-S3-CAM" boards that copy Freenove's ESP32-S3 WROOM CAM:
 # ESP32-S3-WROOM-1 N8R8 or N16R8 (octal PSRAM), console on the port labeled
-# USB. Their camera pins are the S3-EYE's -- Espressif's arduino-esp32
-# camera_pins.h uses the S3-EYE entry for the Freenove board -- so the camera
-# model stays as sdkconfig.defaults has it.
+# USB. Their camera pins are the S3-EYE's, and they have no microphone; see
+# the s3-cam entry in main/board.c.
 #
-# No microphone. The S3-EYE build drives GPIO41 and 42 as microphone clocks,
-# which on this board are free pins that may be wired to something else.
 # 8 MB of flash is assumed; a 16 MB part runs it with half unused.
-CONFIG_BITBANG_CAMERA_MODEL_ESP32S3_EYE=y
-# CONFIG_BITBANG_AUDIO_STREAM is not set
+CONFIG_BITBANG_CAMERA_MODEL_ESP32S3_CAM=y
