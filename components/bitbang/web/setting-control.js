@@ -439,7 +439,9 @@ export function control(s, ctx) {
       if (s.min !== undefined) {
         const b = document.createElement('span');
         b.className = 'bound';
-        b.textContent = `${s.min}-${s.max}`;
+        /* "to", not a hyphen: with a negative minimum, -1-39 reads as
+           arithmetic. */
+        b.textContent = `${s.min} to ${s.max}`;
         ctl.appendChild(b);
       }
     }
