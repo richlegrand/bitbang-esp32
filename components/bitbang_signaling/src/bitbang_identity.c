@@ -152,7 +152,11 @@ static esp_err_t generate_key(void)
              RSA_BITS);
     int64_t t0 = esp_timer_get_time();
 
-    if (xTaskCreate(keygen_task, "bb_keygen", KEYGEN_STACK, &a, 5, NULL) != pdPASS) {
+    // At the idle task's priority, so the two share their core: the prime
+    // search is all computation and never blocks, and above idle it held
+    // CPU 0 for its whole 5 s on the ESP32, past the task watchdog (Nov 26).
+    // The caller waits for it either way.
+    if (xTaskCreate(keygen_task, "bb_keygen", KEYGEN_STACK, &a, tskIDLE_PRIORITY, NULL) != pdPASS) {
         ESP_LOGE(TAG, "could not start keygen task");
         return ESP_ERR_NO_MEM;
     }
