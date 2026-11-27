@@ -1,7 +1,8 @@
 /*
  * The board's LED, on the Device tab: which pin it is on, which way round it
- * lights, and a switch. Every BitBang device has the three settings; with no
- * pin, the default, nothing is driven and the switch says why.
+ * lights, whether the pin may only be pulled low, and a switch. Every BitBang
+ * device has the four settings; with no pin, the default, nothing is driven
+ * and the switch says why.
  *
  * The pin and its polarity are settings so that one image serves every board
  * of a chip: the web installer stores them from the board picked by its photo
@@ -31,6 +32,7 @@ static bool s_low = true;
 static bool s_low = false;
 #endif
 static bool s_on;
+static bool s_od;               /* open drain: high is let go, never driven */
 
 /* -- the LED -- */
 
@@ -38,6 +40,21 @@ static void drive(void)
 {
     if (s_pin >= 0) {
         gpio_set_level((gpio_num_t) s_pin, s_on != s_low);
+    }
+}
+
+/* Push-pull, or open drain for an LED that a pin driven high could burn. The
+ * ESP32-S3-EYE's, on GPIO 3, is one: it lights when the pin is let go and
+ * goes dark when the pin pulls it low, and Espressif's guide says GPIO 3
+ * "must be set up in open-drain mode. Pulling GPIO3 up may burn the LED"
+ * (v2.1 boards have no resistor in its way; v2.2 added R83). Espressif's own
+ * firmware drives it open drain, 1 for on. So this is a third fact about the
+ * wiring, beside the pin and which way round, not a consequence of either. */
+static void set_mode(void)
+{
+    if (s_pin >= 0) {
+        gpio_set_direction((gpio_num_t) s_pin,
+                           s_od ? GPIO_MODE_OUTPUT_OD : GPIO_MODE_OUTPUT);
     }
 }
 
@@ -51,8 +68,10 @@ static void attach(long pin)
     s_pin = pin;
     if (s_pin >= 0) {
         gpio_reset_pin((gpio_num_t) s_pin);
-        gpio_set_direction((gpio_num_t) s_pin, GPIO_MODE_OUTPUT);
+        /* The level before the mode, so the pin never drives the old level
+         * for a moment in the new mode. */
         drive();
+        set_mode();
     }
 }
 
@@ -61,6 +80,7 @@ static void attach(long pin)
 static long pin_get(void) { return s_pin; }
 static bool low_get(void) { return s_low; }
 static bool on_get(void)  { return s_on; }
+static bool od_get(void)  { return s_od; }
 
 static esp_err_t pin_set(long v, char *err, size_t n)
 {
@@ -88,6 +108,15 @@ static esp_err_t low_set(bool v, char *err, size_t n)
     return ESP_OK;
 }
 
+static esp_err_t od_set(bool v, char *err, size_t n)
+{
+    (void) err;
+    (void) n;
+    s_od = v;
+    set_mode();
+    return ESP_OK;
+}
+
 static esp_err_t on_set(bool v, char *err, size_t n)
 {
     (void) err;
@@ -106,7 +135,10 @@ static void needs_pin(bitbang_setting_view_t *v)
 }
 
 /* Declaration order is application order at registration: the pin, then
- * which way round, then on or off. */
+ * which way round, then how it's driven, then on or off. The switch is last
+ * and starts off, so until open drain is in place the pin can only be driven
+ * to off -- low for an LED that doesn't light when low, which is the safe
+ * level for the S3-EYE's. */
 static const bitbang_setting_t LED[] = {
     {
         .key = "led.pin", .type = BITBANG_SETTING_INT, .group = "Device",
@@ -123,6 +155,14 @@ static const bitbang_setting_t LED[] = {
                 "is driven low (the XIAO's, the ESP32-CAM's red one)",
         .config = true,
         .get_bool = low_get, .set_bool = low_set, .refine = needs_pin,
+    },
+    {
+        .key = "led.open_drain", .type = BITBANG_SETTING_BOOL, .group = "Device",
+        .section = "LED", .name = "Open drain",
+        .hint = "Never drive the pin high, only let it go: for an LED that a "
+                "pin driven high could burn (the ESP32-S3-EYE's)",
+        .config = true,
+        .get_bool = od_get, .set_bool = od_set, .refine = needs_pin,
     },
     {
         .key = "led.on", .type = BITBANG_SETTING_BOOL, .group = "Device",
