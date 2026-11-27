@@ -8,8 +8,16 @@ here, and copy it to start your own.
 
     idf.py build flash monitor
 
-The defaults are for an ESP32-S3-EYE (`sdkconfig.defaults`). For another
-board, change the target, flash size, PSRAM mode and console port there.
+That builds for the ESP32-S3. For the original ESP32:
+
+    idf.py -B build-esp32 -D SDKCONFIG=$PWD/sdkconfig.esp32 \
+           -D IDF_TARGET=esp32 build flash monitor
+
+One image per chip, for any board with that chip and PSRAM; hello uses no
+pin of its own. The chip's settings are in `sdkconfig.defaults.esp32s3`
+(octal PSRAM, console on the chip's USB port) and `sdkconfig.defaults.esp32`
+(console on UART0). A board without PSRAM can't run BitBang, and an S3 with
+quad PSRAM needs an image built for it.
 
 For Wi-Fi, either put your network in `sdkconfig.defaults.local`:
 

@@ -1,0 +1,26 @@
+# The original ESP32 image: any ESP32 board with PSRAM (a WROVER module, the
+# ESP32-CAM). Not WROOM boards, which have none. Any chip revision: requiring
+# v3 (the camera's boards/esp32_rev3.defaults) would free some internal RAM
+# but refuse to boot on older chips.
+CONFIG_IDF_TARGET="esp32"
+
+# 4 MB, the smallest flash these boards have. The web installer writes each
+# board's own size into the bootloader's header.
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+# Flash and PSRAM at 80 MHz, quad I/O flash: on the ESP32-CAM this took the
+# transport from 72-79 KB/s to 248 (the camera's boards/esp32cam.defaults has
+# the measurements). WROVER and ESP32-CAM modules wire all four data lines; a
+# flash chip without quad mode would fail at boot, and would need
+# CONFIG_ESPTOOLPY_FLASHMODE_DIO=y instead.
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
+CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
+CONFIG_SPIRAM_SPEED_80M=y
+
+# The console, and the web installer's setup lines, on UART0: the USB-serial
+# chip on most boards, an external adapter on the ESP32-CAM.
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+
+# hello's own table is for 8 MB; this one fits 4 MB. For an idf.py build; the
+# installer writes its own table.
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="../../partitions/ota_4mb.csv"
+CONFIG_PARTITION_TABLE_FILENAME="../../partitions/ota_4mb.csv"

@@ -1,31 +1,22 @@
 # What BitBang itself needs, and its measured tuning, come first from
-# sdkconfig.bitbang at the repo root (see CMakeLists.txt). This file is the
-# board, and anything this example changes.
+# sdkconfig.bitbang at the repo root (see CMakeLists.txt). This file is what
+# hello changes on any chip; the chip's own settings are in
+# sdkconfig.defaults.esp32s3 and sdkconfig.defaults.esp32, which ESP-IDF reads
+# after this one for the target being built.
+#
+# One image per chip, for any board with that chip and PSRAM: hello uses no
+# pin of its own, and the board's LED pin is a setting the web installer
+# stores. BitBang needs PSRAM (sdkconfig.bitbang, "Required"), so a board
+# without it can't run this.
 
-# The board is an ESP32-S3-EYE. Pinned here rather than left to
+# The S3 unless told otherwise. Pinned here rather than left to
 # `idf.py set-target`, whose only record is the generated sdkconfig --
-# delete that and the build silently falls back to plain esp32.
+# delete that and the build silently falls back to plain esp32. For the
+# ESP32: idf.py -B build-esp32 -D SDKCONFIG=$PWD/sdkconfig.esp32 \
+#                -D IDF_TARGET=esp32 build
 CONFIG_IDF_TARGET="esp32s3"
 
-CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
-# Quad I/O flash: code runs from flash on every instruction-cache miss, and
-# QIO reads it over four lines instead of DIO's two. On the camera it took the
-# S3-EYE from 288 KB/s to 415 and the XIAO from 288 to about 420. The header
-# still says dio; the bootloader switches and logs "SPI Mode: QIO".
-CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
-
-# The S3-EYE's PSRAM is octal.
-CONFIG_SPIRAM_MODE_OCT=y
-CONFIG_SPIRAM_SPEED_80M=y
-
-# S3-EYE console is on the USB-serial-JTAG port.
-CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
-CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
-
-# One app slot: this example does not update itself.
 CONFIG_PARTITION_TABLE_CUSTOM=y
-CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
-CONFIG_PARTITION_TABLE_FILENAME="partitions.csv"
 CONFIG_PARTITION_TABLE_OFFSET=0x8000
 
 # Wi-Fi credentials live in sdkconfig.defaults.local, which is not tracked.

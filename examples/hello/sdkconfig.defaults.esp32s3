@@ -1,0 +1,28 @@
+# The ESP32-S3 image: any S3 board with octal PSRAM (an R8: the S3-EYE, the
+# XIAO ESP32S3 Sense, a DevKitC-1 N8R8). A board with quad PSRAM (an R2)
+# needs an image built with CONFIG_SPIRAM_MODE_QUAD, which isn't made yet.
+
+# The web installer writes the flash size each board has into the
+# bootloader's header and picks the partition table to match, so 8 MB here is
+# only for an idf.py build.
+CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
+# Quad I/O flash: code runs from flash on every instruction-cache miss, and
+# QIO reads it over four lines instead of DIO's two. On the camera it took the
+# S3-EYE from 288 KB/s to 415 and the XIAO from 288 to about 420. The header
+# still says dio; the bootloader switches and logs "SPI Mode: QIO".
+CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
+
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_SPEED_80M=y
+
+# The console, and the web installer's setup lines (bb_serial.c), are on the
+# chip's own USB port, the only one the S3-EYE and the XIAO have. On a board
+# with two USB ports, such as a DevKitC-1, that is the one marked USB, not
+# UART.
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
+
+# One app slot: hello does not update itself. For an idf.py build; the
+# installer writes its own table.
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+CONFIG_PARTITION_TABLE_FILENAME="partitions.csv"
