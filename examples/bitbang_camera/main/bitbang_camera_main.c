@@ -4,8 +4,9 @@
  *
  * bitbang_init brings up NVS, identity and Wi-Fi. camera_server.c is an
  * ordinary esp_http_server camera server that registers the "cam" stream;
- * camera_settings.c puts the sensor's controls in a settings table;
- * audio_stream.c adds the microphone when it is turned on in menuconfig.
+ * camera_settings.c puts the sensor's controls in a settings table; flash.c
+ * adds the flash LED's brightness on a board that has one; audio_stream.c
+ * adds the microphone when it is turned on in menuconfig.
  * bitbang_start connects and serves.
  *
  * Updates arrive through the device's firmware update page. An image that came
@@ -35,6 +36,7 @@
 #include "board.h"
 #include "camera_server.h"
 #include "camera_settings.h"
+#include "flash.h"
 #include "audio_stream.h"
 
 static const char *TAG = "bitbang_camera";
@@ -377,6 +379,10 @@ void app_main(void)
     /* The sensor's controls, as a table the settings page renders. After
      * camera_server_start, because the getters read the driver's status. */
     ESP_ERROR_CHECK(camera_settings_register());
+
+    /* The flash LED, on the same tab, on a board that has one. After
+     * camera_server_start, which took its own LEDC timer for XCLK. */
+    ESP_ERROR_CHECK(flash_register(board));
 
     /* The board, on the same tab, below the sensor's controls. */
     ESP_ERROR_CHECK(board_setting_register());

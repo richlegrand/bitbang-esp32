@@ -25,6 +25,10 @@ typedef struct {
     int8_t mic_clk;         /* I2S bit clock, or PDM clock */
     int8_t mic_ws;          /* I2S word select; -1 for PDM */
     int8_t mic_din;
+    /* The flash LED, a light for the picture, driven high to light; -1 for
+     * none. Every entry sets it: one left out would be 0, which is a camera
+     * pin (the AI-Thinker's XCLK). */
+    int8_t flash;
 } camera_board_t;
 
 /* The board with this id, among this chip's; NULL if there is none. */

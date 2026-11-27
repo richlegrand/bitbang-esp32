@@ -42,6 +42,7 @@ static const camera_board_t BOARDS[] = {
         .d = { 11, 9, 8, 10, 12, 18, 17, 16 },
         .vsync = 6, .href = 7, .pclk = 13,
         .mic = MIC_I2S, .mic_clk = 41, .mic_ws = 42, .mic_din = 2,
+        .flash = -1,
     },
     {
         /* Generic "ESP32-S3-CAM" boards that copy Freenove's ESP32-S3 WROOM
@@ -54,6 +55,7 @@ static const camera_board_t BOARDS[] = {
         .d = { 11, 9, 8, 10, 12, 18, 17, 16 },
         .vsync = 6, .href = 7, .pclk = 13,
         .mic = MIC_NONE, .mic_clk = -1, .mic_ws = -1, .mic_din = -1,
+        .flash = -1,
     },
     {
         /* Seeed Studio XIAO ESP32S3 Sense. The Sense board's microphone is PDM:
@@ -64,6 +66,7 @@ static const camera_board_t BOARDS[] = {
         .d = { 15, 17, 18, 16, 14, 12, 11, 48 },
         .vsync = 38, .href = 47, .pclk = 13,
         .mic = MIC_PDM, .mic_clk = 42, .mic_ws = -1, .mic_din = 41,
+        .flash = -1,
     },
 #elif CONFIG_IDF_TARGET_ESP32
     {
@@ -76,6 +79,7 @@ static const camera_board_t BOARDS[] = {
         .d = { 5, 18, 19, 21, 36, 39, 34, 35 },
         .vsync = 25, .href = 23, .pclk = 22,
         .mic = MIC_NONE, .mic_clk = -1, .mic_ws = -1, .mic_din = -1,
+        .flash = 4,
     },
     {
         /* ESP-WROVER-KIT with the camera daughterboard. */
@@ -84,6 +88,7 @@ static const camera_board_t BOARDS[] = {
         .d = { 4, 5, 18, 19, 36, 39, 34, 35 },
         .vsync = 25, .href = 23, .pclk = 22,
         .mic = MIC_NONE, .mic_clk = -1, .mic_ws = -1, .mic_din = -1,
+        .flash = -1,
     },
 #endif
 #if CONFIG_BITBANG_CAMERA_MODEL_CUSTOM
@@ -101,6 +106,7 @@ static const camera_board_t BOARDS[] = {
         .vsync = CONFIG_BITBANG_CAMERA_PIN_VSYNC, .href = CONFIG_BITBANG_CAMERA_PIN_HREF,
         .pclk = CONFIG_BITBANG_CAMERA_PIN_PCLK,
         .mic = MIC_NONE, .mic_clk = -1, .mic_ws = -1, .mic_din = -1,
+        .flash = -1,
     },
 #endif
 };
