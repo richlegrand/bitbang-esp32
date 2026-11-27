@@ -236,6 +236,19 @@ typedef struct bitbang_setting {
      * unmarked live value looks stale, a marked static one costs a fetch. */
     bool live;
 
+    /* This value describes the hardware rather than a preference: which board
+     * this is, the pin its LED is on. It is set once, usually by the installer's
+     * board profile, and is only right or wrong, never better or worse.
+     *
+     * The difference is what restoring defaults means. A preference's default is
+     * a fine place to go back to; a config value's default is only what the
+     * build assumed, which for an image serving several boards is wrong for
+     * most of them. So a group or whole-device reset leaves these alone, and a
+     * reset of the one key, which can only be asked for on purpose, still
+     * resets it. Saved, exported and imported like anything else: a setup
+     * copied to a board of the same kind should carry them. */
+    bool config;
+
     /*
      * Adjust what this setting looks like right now. NULL, which is almost
      * always, means the declaration above stands as written.
@@ -487,9 +500,10 @@ cJSON *bitbang_settings_get(const char *key);
  * with next boot is what the reset put there, and no separate "forget the
  * saved values" step is needed or offered.
  *
- * The group form is what a page offers: a "restore defaults" button belongs
- * on the tab it applies to, because a button's scope should be visible from
- * where it sits, and one floating above the tab bar is not.
+ * The whole-device form is what a page offers, beside export and import, which
+ * have the same scope. A group or whole-device reset skips `config` settings,
+ * the ones describing the hardware: going back to the build's idea of the
+ * board is not restoring anything. A reset of one key resets it regardless.
  *
  * For one key: ESP_OK, ESP_ERR_NOT_FOUND if there is no such setting,
  * ESP_ERR_INVALID_STATE if it has no default at all -- readonly, or an ACTION

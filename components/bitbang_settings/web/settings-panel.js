@@ -79,8 +79,8 @@ const STYLE = `
              letter-spacing:.06em; text-transform:uppercase; color:var(--dim); }
   .section:first-child { margin-top:0; }
 
-  /* Export and import act on the whole device, so they sit with the title
-     rather than inside a tab. Restore defaults is per tab and sits with it. */
+  /* Export, import and restore defaults act on the whole device, so they sit
+     with the title rather than inside a tab. */
   /* Its own row now, since the actions outlive the title. Right-aligned so it
      reads as a toolbar rather than as the first setting, and it wraps rather
      than widening the column. */
@@ -94,8 +94,7 @@ const STYLE = `
   :host([data-bb-collapsed]) #top > .action:not(#fold) { display:none; }
   :host([data-bb-collapsed]) #top { margin-bottom:0; }
   /* The toggle's own look, and the rule that takes the rows out of flow when
-     folded, are in panel-fold.js's FOLD_CSS, shared with the console. */
-  .foot { margin-top:1rem; padding-top:.7rem; border-top:1px solid var(--line); }`;
+     folded, are in panel-fold.js's FOLD_CSS, shared with the console. */`;
 
 /* Two separable pieces, not one "chrome".
  *
@@ -106,13 +105,19 @@ const STYLE = `
  * that whole-device operations belong on a whole-device page -- which sounded
  * right and was wrong in practice, because the embedded panel is where the work
  * happens, so export and import ended up reachable only by constructing a URL.
- * Two small buttons cost less than that. */
+ * A few small buttons cost less than that. */
 const TITLE = `<h1>Settings</h1>`;
 
-/* Their own row rather than inside the title, since they now outlive it. */
+/* Their own row rather than inside the title, since they now outlive it.
+ *
+ * Restore defaults is here, with the other two, because it has the same scope
+ * they do: every setting on the device. It was a button at the foot of each
+ * tab, resetting only that tab, so the export file and the restore covered
+ * different sets and a device took one restore per tab. */
 const ACTIONS = `
   <button class="action" id="export">Export</button>
   <button class="action" id="import">Import</button>
+  <button class="action" id="restore">Restore defaults</button>
   <input type="file" id="importfile" accept="application/json,.json" hidden>`;
 
 /* The toggle sits in that same row, which is the one part that does not
@@ -135,7 +140,7 @@ const PANEL = `
  *
  *   opts.title    the "Settings" heading. Default true; the embedded mount
  *                 passes false, because the page supplies its own label.
- *   opts.actions  export and import. Default true everywhere, embedded
+ *   opts.actions  export, import and restore defaults. Default true everywhere, embedded
  *                 included -- see ACTIONS above for why that changed.
  *   opts.collapsible
  *                 a toggle that puts everything below it away, leaving the
@@ -318,11 +323,7 @@ export function mount(host, opts = {}) {
        section sits under no heading, which is how a tab declaring none at all
        renders exactly as it used to. A table alternating between two sections gets
        the heading twice -- the table saying something odd out loud rather than this
-       quietly tidying it.
-
-       The tab is still the unit for Restore defaults below. A button per section
-       would multiply a control whose whole point is that its scope is obvious from
-       where it sits. */
+       quietly tidying it. */
     let shownSection = null;
     for (const s of settings) {
       if ((s.g || 'Other') !== current) continue;
@@ -337,28 +338,6 @@ export function mount(host, opts = {}) {
         shownSection = sec;
       }
       panel.appendChild(control(s, ctx));
-    }
-
-    /* Restore defaults belongs on the tab it applies to. A button's scope
-       should be visible from where it sits, and one above the tab bar is not --
-       which is how a demo reset that only ever touched three keys read as
-       something that would reset the device.
-
-       Offered only when this tab has something to restore: a device tab that
-       is all readonly values has no defaults, and a button that would do
-       nothing should not be there to press. */
-    if (settings.some(s => (s.g || 'Other') === current && s.d !== undefined)) {
-      const foot = document.createElement('div');
-      foot.className = 'foot';
-      const b = document.createElement('button');
-      b.className = 'action';
-      b.textContent = 'Restore defaults';
-      b.onclick = async () => {
-        if (!confirm(`Restore the ${current} settings to their defaults?`)) return;
-        await resetGroup(current);
-      };
-      foot.appendChild(b);
-      panel.appendChild(foot);
     }
   }
 
@@ -388,14 +367,17 @@ export function mount(host, opts = {}) {
     if (el.classList.contains('err') && el.textContent) banner('');
   };
 
-  /* The device answers a reset with the re-read declaration, because every
-     value on the tab just changed -- so this needs no follow-up fetch. */
-  async function resetGroup(group) {
+  /* Every setting that has a default, on every tab: ?reset with no group.
+     What has none is left alone -- Wi-Fi, which its own module keeps, and
+     readonly values -- so the device keeps its network. So is what the device
+     marks `cfg`, which describes the board rather than a preference. */
+  async function resetAll() {
+    if (!confirm('Restore every setting on this device to its default? '
+                 + "The board's configuration and its Wi-Fi network are kept.")) return;
     try {
-      const r = await fetch(`${BASE}?reset&g=${encodeURIComponent(group)}`,
-                            { method: 'POST' });
+      const r = await fetch(`${BASE}?reset`, { method: 'POST' });
       if (!r.ok) throw new Error('HTTP ' + r.status);
-      /* ?reset replies with a declaration for the group, which is the same
+      /* ?reset replies with a declaration, which is the same
          {settings: [...]} envelope a GET returns -- not a bare array. This read
          the body as the array and died on part.map, because nothing exercised
          it: the mock never implemented ?reset, and until log_level declared a
@@ -406,19 +388,12 @@ export function mount(host, opts = {}) {
       const part = (await r.json()).settings;
       if (!Array.isArray(part)) throw new Error('reset: unexpected reply');
 
-      /* The reply covers this tab, and a reset can move settings on others: a
-         mode returning to its default narrows or widens a range somewhere else
-         through that setting's refine hook. The device says nothing about those --
-         ?reset answers with the group it was asked about and carries no reload
-         hint -- so a page that merged only this tab kept stale rows elsewhere and
-         had no way to know.
-
-         So refetch everything. A reset is a deliberate and rare click, one full
-         fetch is always correct, and this replaces a partial merge that also got
-         the ordering wrong. `part` goes unused beyond the shape check, which is
-         worth keeping: it is what catches the reply changing shape. */
+      /* Refetched rather than merged from the reply: one full fetch is always
+         correct, after a click this deliberate and rare. `part` goes unused
+         beyond the shape check, which is worth keeping: it is what catches the
+         reply changing shape. */
       await reload(null);
-      banner(`${group} restored to defaults`, 'ok');
+      banner('settings restored to defaults', 'ok');
     } catch (e) {
       banner(String(e), 'err');
     }
@@ -541,6 +516,7 @@ export function mount(host, opts = {}) {
   /* Present unless the caller said otherwise. */
   if (actions) {
     root.getElementById('export').onclick = exportSettings;
+    root.getElementById('restore').onclick = resetAll;
     root.getElementById('import').onclick = () =>
       root.getElementById('importfile').click();
     root.getElementById('importfile').onchange = (e) => {

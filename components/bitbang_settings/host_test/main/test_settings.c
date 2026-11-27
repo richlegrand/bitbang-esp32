@@ -121,8 +121,10 @@ static bool low_get(void) { return s_low; }
 static esp_err_t low_set(bool v, char *e, size_t n) { (void) e; (void) n; s_low = v; return ESP_OK; }
 
 static const bitbang_setting_t LATER[] = {
+    /* Describes the board, so a restore leaves it alone; its neighbor is
+     * left unmarked, so the same reset shows both outcomes. */
     { .key = "led.pin", .type = BITBANG_SETTING_INT, .group = "L",
-      .min = -1, .max = 48, .step = 1,
+      .min = -1, .max = 48, .step = 1, .config = true,
       .get_int = pin_get, .set_int = pin_set },
     { .key = "led.active_low", .type = BITBANG_SETTING_BOOL, .group = "L",
       .get_bool = low_get, .set_bool = low_set },
@@ -578,6 +580,28 @@ static void test_a_preset_is_refused_or_becomes_a_set(void)
     TEST_ASSERT_EQUAL_INT(4, s_pin);
 }
 
+/* a restore skips a config setting, and a reset of that one key does not */
+static void test_a_restore_keeps_a_config_setting(void)
+{
+    /* Where the preset tests left them: pin 4, active low. */
+    TEST_ASSERT_EQUAL_INT(4, s_pin);
+    TEST_ASSERT_TRUE(s_low);
+
+    cJSON *doc = req("GET", NULL, NULL, NULL);
+    TEST_ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(row_for(doc, "led.pin"), "cfg")));
+    TEST_ASSERT_NULL(cJSON_GetObjectItem(row_for(doc, "led.active_low"), "cfg"));
+    cJSON_Delete(doc);
+
+    /* The tab's reset, which is the whole-device one's loop narrowed. */
+    TEST_ASSERT_EQUAL(ESP_OK, bitbang_settings_reset(NULL, "L"));
+    TEST_ASSERT_EQUAL_INT(4, s_pin);
+    TEST_ASSERT_FALSE(s_low);
+
+    /* Asked for by name, it goes back to what it was at registration. */
+    TEST_ASSERT_EQUAL(ESP_OK, bitbang_settings_reset("led.pin", NULL));
+    TEST_ASSERT_EQUAL_INT(-1, s_pin);
+}
+
 void app_main(void)
 {
     /* AS_FOUND: these two declare defaults and the tests above assert on the
@@ -655,5 +679,6 @@ void app_main(void)
     RUN_TEST(test_touch_moves_the_revision);
     RUN_TEST(test_a_preset_value_is_taken_up_at_registration);
     RUN_TEST(test_a_preset_is_refused_or_becomes_a_set);
+    RUN_TEST(test_a_restore_keeps_a_config_setting);
     _exit(UNITY_END());
 }

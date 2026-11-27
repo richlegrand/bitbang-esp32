@@ -198,8 +198,13 @@ export function control(s, ctx) {
      there, and a tap reveals nothing. That is the known gap, and the fix if
      this proves worth keeping is :focus-within with the hint positioned
      absolutely so it does not shove the rows below it down the column. */
-  if (s.hint) {
-    div.title = s.hint;
+  /* A config setting describes the board, so Restore defaults leaves it
+     alone. Said in the hint, where the question "what is this?" is asked,
+     rather than as another note in a 300px column. */
+  const hint = [s.hint, s.cfg && 'Describes the board: Restore defaults keeps it']
+    .filter(Boolean).join('. ');
+  if (hint) {
+    div.title = hint;
     l.classList.add('hinted');
   }
   div.appendChild(l);

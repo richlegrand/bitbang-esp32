@@ -113,7 +113,7 @@ static const bitbang_setting_t LED[] = {
         .section = "LED", .name = "LED pin",
         .hint = "The GPIO the board's LED is on, or -1 for none. A wrong one "
                 "drives a pin that may be wired to something else",
-        .min = -1, .max = SOC_GPIO_PIN_COUNT - 1, .step = 1,
+        .min = -1, .max = SOC_GPIO_PIN_COUNT - 1, .step = 1, .config = true,
         .get_int = pin_get, .set_int = pin_set,
     },
     {
@@ -121,6 +121,7 @@ static const bitbang_setting_t LED[] = {
         .section = "LED", .name = "Lights when low",
         .hint = "On for an LED wired to the supply, which lights when its pin "
                 "is driven low (the XIAO's, the ESP32-CAM's red one)",
+        .config = true,
         .get_bool = low_get, .set_bool = low_set, .refine = needs_pin,
     },
     {

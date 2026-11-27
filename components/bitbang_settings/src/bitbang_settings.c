@@ -357,6 +357,9 @@ static cJSON *describe(const bitbang_setting_t *s)
     /* This value moves with nobody writing it, so the version counter says
      * nothing about it. A page that wants it current has to ask. */
     if (s->live) cJSON_AddBoolToObject(o, "live", true);
+    /* Describes the hardware, so a page can say so and keep it out of a
+     * restore's reach as the device does. */
+    if (s->config) cJSON_AddBoolToObject(o, "cfg", true);
     if (!bb_setting_writable(s)) {
         if (s->ro_reason) cJSON_AddStringToObject(o, "ro", s->ro_reason);
         else              cJSON_AddBoolToObject(o, "ro", true);
@@ -819,7 +822,8 @@ esp_err_t bitbang_settings_reset(const char *key, const char *group)
     for (size_t t = 0; t < s_table_count; t++) {
         for (size_t i = 0; i < s_tables[t].count; i++) {
             const bitbang_setting_t *s = &s_tables[t].settings[i];
-            if (default_of(s) == NULL) {
+            /* A fact about the board, not a preference: see `config`. */
+            if (default_of(s) == NULL || s->config) {
                 continue;
             }
             if (group != NULL &&

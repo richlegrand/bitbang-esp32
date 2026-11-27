@@ -265,7 +265,7 @@ static bitbang_setting_t BOARD_SETTING[] = {
         .section = "Board", .name = "Board",
         .hint = "Which board this is: where its camera and microphone are "
                 "wired. Takes effect at the next restart",
-        .defval = BUILD_BOARD,
+        .defval = BUILD_BOARD, .config = true,
         .get_str = board_get, .set_str = board_set,
     },
 };
