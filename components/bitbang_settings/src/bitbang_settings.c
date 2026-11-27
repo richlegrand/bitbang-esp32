@@ -668,11 +668,10 @@ cJSON *bitbang_settings_export(void)
             const bitbang_setting_t *s = &s_tables[t].settings[i];
 
             /* Readonly values are in, even though import cannot use them.
-               An export is a record as much as a restore point: the URL, the
-               address, the firmware it was running and what memory looked
-               like are the context that makes the writable half worth
-               reading. Import knows to expect them and does not count them
-               as skipped.
+               An export is a record as much as a restore point: the URL and
+               the firmware it was running are the context that makes the
+               writable half worth reading. Import knows to expect them and
+               does not count them as skipped.
 
                A verb stays out. It has no value, so there is nothing to
                record and nothing to restore. */
@@ -682,6 +681,17 @@ cJSON *bitbang_settings_export(void)
             /* Never a secret: "an export cannot carry a credential" is a
                property worth stating where it is relied on. */
             if (s->secret) {
+                continue;
+            }
+            /* Nor a value this module doesn't keep, or one that moves by
+               itself. The first is its owner's, kept its owner's way: the
+               Wi-Fi network, which bb_wifi.c stores once it has worked. The
+               second is a reading of the moment -- signal, uptime, the
+               network joined -- not part of how a device is set up. Together
+               they keep Wi-Fi out entirely, so a file copied between boards
+               is the same file whatever network made it; getting a board on
+               a network is the installer's step. */
+            if (s->no_save || s->live) {
                 continue;
             }
             cJSON *v = value_of(s);

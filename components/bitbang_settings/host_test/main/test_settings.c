@@ -331,6 +331,9 @@ static void test_export_round_trips_through_import(void)
     s_auto = false;
     cJSON *doc = bitbang_settings_export();
     TEST_ASSERT_NOT_NULL(doc);
+    /* "net" is no_save, the shape Wi-Fi's network has: its owner keeps it,
+       so a file meant for other boards leaves it out. */
+    TEST_ASSERT_NULL(cJSON_GetObjectItem(doc, "net"));
 
     s_gain = 3;
     s_auto = true;

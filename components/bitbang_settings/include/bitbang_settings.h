@@ -588,11 +588,14 @@ void bitbang_settings_touch(void);
  * back. Serializing belongs to whoever is writing a file.
  *
  * Readonly values are in, even though import cannot use them, because an
- * export is a record as much as a restore point: the URL, the address and
- * what memory looked like are the context that makes the writable half worth
- * reading later. Import expects them and does not count them as skipped.
+ * export is a record as much as a restore point: the URL and the firmware
+ * are the context that makes the writable half worth reading later. Import
+ * expects them and does not count them as skipped.
  *
- * Out: actions, which have no value to record, and **secrets, always**. An
+ * Out: actions, which have no value to record; `live` values, which are a
+ * reading of the moment rather than setup; `no_save` ones, which their owner
+ * keeps -- and between those two, nothing about Wi-Fi, so one file serves
+ * boards on any network; and **secrets, always**. An
  * export cannot fully restore one, so those have to be re-entered. That is a
  * stated limitation rather
  * than something to paper over with a flag -- an include_secrets option is how
