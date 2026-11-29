@@ -484,8 +484,7 @@ function showValue(r) {
 // in BitBang's own dialog (bitbang.js), not the browser's confirm().
 $('resetPins').onclick = async () => {
   if (window.BitBang?.ask &&
-      !await BitBang.ask('Set every pin back to off? Outputs and PWM stop, and a restart won\'t bring them back.',
-                         { yes: 'Reset pins', danger: true })) return;
+      !await BitBang.ask('Set every pin back to off?', { yes: 'Reset pins', danger: true })) return;
   busy = true;
   try {
     const r = await fetch('/io/reset', { method: 'POST' });
