@@ -58,6 +58,9 @@ export const CONTROL_CSS = `
   .label.hinted { text-decoration:underline dotted; text-underline-offset:.2em;
                   cursor:help; }
   .ctl { flex:1 1 auto; display:flex; align-items:center; gap:.45rem; flex-wrap:wrap; }
+  /* An action's row: the button, at the left, where the labels start. A hint
+     still shows on hovering it. */
+  .row.act > .label { display:none; }
 
   /* What each kind of control asks for before it would rather have its own line.
      Set here and chosen in control(), where the type is already known, rather
@@ -89,6 +92,9 @@ export const CONTROL_CSS = `
 
   button.action { cursor:pointer; padding:.35rem .9rem; }
   button.action:hover { border-color:var(--accent); }
+  /* A question in place of its button (ask()): the words, then Yes and No. */
+  .ask { display:inline-flex; flex-wrap:wrap; align-items:center; gap:.45rem; }
+  button.action[hidden] { display:none; }
   button.danger { border-color:var(--bad); color:var(--bad); }
   /* Waiting, not unavailable: the work this started is still running. */
   .ctl.busy, .ctl.busy * { cursor:wait; }
@@ -121,8 +127,10 @@ export const CONTROL_CSS = `
 /* Rows waiting on the device, across every panel on the page.
 
    The wait cursor was on the busy control alone, which nobody saw: an action
-   with a confirm is pressed through a dialog, and when the dialog closes the
-   pointer is where its OK button was -- nowhere near the row. While an action
+   with a confirm was pressed through the browser's dialog, and when the
+   dialog closed the pointer was where its OK button had been -- nowhere near
+   the row. (The question is asked in the row now, by ask(), but the pointer
+   is on its Yes, which then goes away, so the reasoning holds.) While an action
    like Wi-Fi's Apply runs the whole page is waiting on it, so the cursor says
    so everywhere: on the panel's host, which reaches inside its shadow root,
    and on the document for the rest of the page.
@@ -181,6 +189,45 @@ export const note = (text) => {
  * the control without rebuilding it. That is what a refresh calls -- see
  * absorb() below.
  */
+/*
+ * A question asked in place of the button that asks it, with Yes and No;
+ * resolves true for Yes. Not the browser's confirm(), which titles itself
+ * with the page's origin -- in a device page that is the device's label at
+ * bitba.ng ("2ofot6uywg6xgoeo.bitba.ng says"), which reads as a stranger
+ * asking, and a page cannot change it. Esc is No.
+ */
+export function ask(button, question) {
+  return new Promise((resolve) => {
+    const box = document.createElement('span');
+    box.className = 'ask';
+    box.setAttribute('role', 'group');
+    const q = document.createElement('span');
+    q.textContent = question;
+    const yes = document.createElement('button');
+    yes.className = 'action danger';
+    yes.textContent = 'Yes';
+    const no = document.createElement('button');
+    no.className = 'action';
+    no.textContent = 'No';
+    box.append(q, yes, no);
+    button.hidden = true;
+    button.after(box);
+    const done = (v) => {
+      box.remove();
+      button.hidden = false;
+      button.focus();
+      resolve(v);
+    };
+    yes.onclick = () => done(true);
+    no.onclick = () => done(false);
+    /* Kept from the drawer, whose own Esc would otherwise close it too. */
+    box.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { e.stopPropagation(); done(false); }
+    });
+    no.focus();
+  });
+}
+
 export function control(s, ctx) {
   const div = document.createElement('div');
   div.className = 'row';
@@ -201,7 +248,7 @@ export function control(s, ctx) {
   /* A config setting describes the board, so Restore defaults leaves it
      alone. Said in the hint, where the question "what is this?" is asked,
      rather than as another note in a 300px column. */
-  const hint = [s.hint, s.cfg && 'Describes the board: Restore defaults keeps it']
+  const hint = [s.hint, s.cfg && 'A board setting: Restore defaults leaves it as it is']
     .filter(Boolean).join('. ');
   if (hint) {
     div.title = hint;
@@ -320,6 +367,9 @@ export function control(s, ctx) {
     b.className = 'action' + (s.confirm ? ' danger' : '');
     b.textContent = label(s);
     l.textContent = '';
+    /* The button is its own label: no empty label column before it, so it
+       lines up at the left with the labels above. */
+    div.classList.add('act');
     /* Busy from the click, so a slow answer cannot be pressed twice. The reply
        says whether the work outlived it (`busy`, from the device's refine after
        run); if so the button stays busy until a fetch says otherwise, which the
@@ -329,7 +379,7 @@ export function control(s, ctx) {
        It used to ask for a reload instead. For Wi-Fi's Apply that fetch went
        out just before the device left the network, so it always failed. */
     b.onclick = async () => {
-      if (s.confirm && !confirm(s.confirm)) return;
+      if (s.confirm && !await ask(b, s.confirm)) return;
       s.busy = true;
       gate();
       /* Writes first. A text field sends on change, which fires as it loses
@@ -470,7 +520,7 @@ export function control(s, ctx) {
     ctl.appendChild(u);
   }
   /* At the row, not in a banner. */
-  if (s.rb) ctl.appendChild(note('after restart'));
+  if (s.rb) ctl.appendChild(note('requires restart'));
   /* A string's field shows the pending value itself, so its note says what is
      in force; anything else still shows the value in force, so its note says
      what is waiting. A secret's note names neither, or it would show the

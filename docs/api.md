@@ -318,6 +318,7 @@ ESP_ERROR_CHECK(bitbang_init(&cfg));
 .want_code = false,
 .console = true,
 .settings = true,
+.led = true,            /* the board's LED on the Device tab */
 .bridge = true,
 .bridge_host = "127.0.0.1",
 .bridge_port = 80,
@@ -509,6 +510,34 @@ paths before any bridging, in every mode, so your server cannot shadow them:
 
 Do not register handlers under `/__bitbang/`. In the browser, the pages for
 these are at `/*settings` and `/*console`.
+
+### Asking the person at the page
+
+Do not use the browser's `alert()`, `confirm()` or `prompt()` in a page
+served through BitBang. The browser titles them with the page's origin, which
+is the device's own label at bitba.ng ("2ofot6uywg6xgoeo.bitba.ng says"). They
+also stop the page's scripts while open, and a browser can offer to suppress
+them, after which `confirm()` returns false without asking.
+
+For an error, say it on the page, next to what went wrong. For "are you
+sure?", load the BitBang script and ask:
+
+```html
+<script src=/__bitbang__/bitbang.js></script>
+```
+
+```js
+if (await BitBang.ask('Erase every recording?', { yes: 'Erase', danger: true })) {
+  /* ... */
+}
+```
+
+`BitBang.ask(question, opts)` shows a modal `<dialog>` over the page and
+resolves `true` for yes, `false` for no or Esc. `opts.yes` and `opts.no` are
+the buttons' words ("Yes" and "Cancel" by default; a verb is better than
+"Yes"). `opts.danger` makes the yes button red and puts the focus on no. The
+colors follow the page's `color-scheme`; set `--bb-accent` for the yes
+button's.
 
 ## Wi-Fi
 

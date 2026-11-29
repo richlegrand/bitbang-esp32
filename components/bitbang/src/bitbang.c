@@ -483,11 +483,14 @@ esp_err_t bitbang_start(void *local_server)
         if (err != ESP_OK) {
             return err;
         }
-        /* The board's LED, on every device: nothing is driven until it has
-         * a pin, from the installer's board profile or menuconfig. */
-        err = bb_led_register_settings();
-        if (err != ESP_OK) {
-            return err;
+        /* The board's LED, on every device that wants it: nothing is driven
+         * until it has a pin, from the installer's board profile or
+         * menuconfig. */
+        if (s_cfg.led) {
+            err = bb_led_register_settings();
+            if (err != ESP_OK) {
+                return err;
+            }
         }
         /* The network and its password, on the owned path only: with an app's
          * own netif, the network is the app's business and only the status

@@ -99,6 +99,92 @@
         }
     }
 
+    /*
+     * BitBang.ask(question, opts): a yes-or-no question over the page, for a
+     * page's own "are you sure?". Resolves true for yes, false for no or Esc.
+     *
+     *     if (await BitBang.ask('Erase every recording?',
+     *                           { yes: 'Erase', danger: true })) { ... }
+     *
+     * Not the browser's confirm(), which a page served through BitBang must
+     * not use (nor alert() or prompt()): the browser titles those with the
+     * page's origin, and a device page's origin is the device's own label at
+     * bitba.ng -- "2ofot6uywg6xgoeo.bitba.ng says". They also stop the page's
+     * scripts while open, so a stream or a scope freezes behind them, and a
+     * browser can offer to suppress them, after which confirm() is false
+     * without asking. This is an HTML <dialog>: modal, focus kept inside it,
+     * Esc to cancel, and the page goes on running underneath.
+     *
+     *   opts.yes     the yes button's words (default "Yes"): better a verb
+     *   opts.no      the no button's (default "Cancel")
+     *   opts.danger  the yes button in red, and the focus on no, so Enter
+     *                pressed without reading does nothing it can't take back
+     *
+     * Colors follow the page's color-scheme (Canvas, CanvasText); a page sets
+     * --bb-accent for the yes button's.
+     */
+    const ASK_CSS = `
+      dialog.bb-ask { box-sizing: border-box; max-width: min(26rem, calc(100vw - 2rem));
+        padding: 1.1rem 1.2rem; border: 1px solid #8886; border-radius: 10px;
+        background: Canvas; color: CanvasText; box-shadow: 0 10px 40px #0008;
+        font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+              "Helvetica Neue", Arial, sans-serif; }
+      dialog.bb-ask::backdrop { background: #0007; }
+      dialog.bb-ask p { margin: 0 0 1rem; white-space: pre-line; }
+      dialog.bb-ask .bb-ask-btns { display: flex; justify-content: flex-end; gap: .5rem;
+        flex-wrap: wrap; }
+      dialog.bb-ask button { font: inherit; padding: .4rem 1rem; border-radius: 6px;
+        cursor: pointer; border: 1px solid #8888; background: none; color: inherit; }
+      dialog.bb-ask button:focus-visible { outline: 2px solid var(--bb-accent, #3b82f6);
+        outline-offset: 2px; }
+      dialog.bb-ask .bb-ask-yes { color: #fff; background: var(--bb-accent, #3b82f6);
+        border-color: var(--bb-accent, #3b82f6); }
+      dialog.bb-ask .bb-ask-yes.bb-danger { background: #c4302b; border-color: #c4302b; }
+    `;
+
+    function ask(question, opts) {
+        opts = opts || {};
+        /* A browser without <dialog> -- none current -- gets the old way. */
+        if (typeof HTMLDialogElement !== 'function') {
+            return Promise.resolve(window.confirm(question));
+        }
+        if (!document.getElementById('bb-ask-css')) {
+            const st = document.createElement('style');
+            st.id = 'bb-ask-css';
+            st.textContent = ASK_CSS;
+            document.head.appendChild(st);
+        }
+        return new Promise((resolve) => {
+            const d = document.createElement('dialog');
+            d.className = 'bb-ask';
+            const p = document.createElement('p');
+            p.textContent = String(question);
+            const btns = document.createElement('div');
+            btns.className = 'bb-ask-btns';
+            const no = document.createElement('button');
+            no.type = 'button';
+            no.textContent = opts.no || 'Cancel';
+            const yes = document.createElement('button');
+            yes.type = 'button';
+            yes.className = 'bb-ask-yes' + (opts.danger ? ' bb-danger' : '');
+            yes.textContent = opts.yes || 'Yes';
+            btns.append(no, yes);
+            d.append(p, btns);
+            d.setAttribute('aria-label', String(question));
+            let answer = false;
+            yes.onclick = () => { answer = true; d.close(); };
+            no.onclick = () => d.close();
+            /* Esc closes it too, as no. */
+            d.addEventListener('close', () => { d.remove(); resolve(answer); });
+            document.body.appendChild(d);
+            d.showModal();
+            (opts.danger ? no : yes).focus();
+        });
+    }
+
+    window.BitBang = window.BitBang || {};
+    window.BitBang.ask = ask;
+
     /* A classic script in the head runs while the document is still parsing, so
        the elements it is looking for may not exist yet. */
     if (document.readyState === 'loading') {

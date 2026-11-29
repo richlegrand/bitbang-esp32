@@ -104,6 +104,10 @@ typedef struct {
     bool console;        /* default true */
     bool settings;       /* default true: the page. The registry is always
                           * live, so bitbang_settings_set works either way. */
+    bool led;            /* default true: the board's LED, as settings on the
+                          * Device tab (led.pin and its switch). False for a
+                          * program that drives the pins itself, where an LED
+                          * switch would be a second owner of one of them. */
 
     /* Where a browser request for one of the sketch's own paths goes. See
      * bitbang_start.
@@ -195,6 +199,7 @@ typedef struct {
     .want_code = false,                               \
     .console = true,                                  \
     .settings = true,                                 \
+    .led = true,                                      \
     .bridge = true,                                   \
     .bridge_host = "127.0.0.1",                       \
     .bridge_port = 80,                                \

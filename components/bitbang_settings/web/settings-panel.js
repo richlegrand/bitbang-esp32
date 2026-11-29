@@ -28,7 +28,8 @@
  */
 
 import { foldable, FOLD_CSS } from './panel-fold.js';
-import { control, absorb, THEME_CSS, CONTROL_CSS } from './setting-control.js';
+import { drawer, DRAWER_CSS, DRAWER_BUTTONS } from './panel-drawer.js';
+import { control, absorb, ask, THEME_CSS, CONTROL_CSS } from './setting-control.js';
 
 const STYLE = `
   /* :host, not :root. Inside a shadow root these declarations have to land on
@@ -147,6 +148,10 @@ const PANEL = `
  *                 toggle. Default false. The host gets data-bb-collapsed while
  *                 folded; the page says what that is worth in width, and this
  *                 animates the host between the two.
+ *   opts.drawer   closed until a button with data-bitbang-open="settings"
+ *                 opens it over the page's left edge (panel-drawer.js), with
+ *                 a pin and Close in the top row. Default false; instead of
+ *                 collapsible.
  *
  * Everything below lives in this function rather than at module scope, so two
  * panels on one page would not share `all`, `rev` or the in-flight map. Nothing
@@ -155,20 +160,24 @@ const PANEL = `
 export function mount(host, opts = {}) {
   const title = opts.title !== false;
   const actions = opts.actions !== false;
-  const collapsible = opts.collapsible === true;
+  const asDrawer = opts.drawer === true;
+  const collapsible = opts.collapsible === true && !asDrawer;
   /* Marks the host so the stylesheet can drop the page padding and the reading
      width cap: embedded, the sketch chose the column. */
   if (!title) host.setAttribute('data-bb-embedded', '');
 
   const root = host.attachShadow({ mode: 'open' });
   const style = document.createElement('style');
-  /* The shared pieces first, so this panel's own rules can refine them. */
-  style.textContent = THEME_CSS + CONTROL_CSS + STYLE + FOLD_CSS;
+  /* The shared pieces first, so this panel's own rules can refine them. The
+     drawer's last, as it places the host over the embedded rules. */
+  style.textContent = THEME_CSS + CONTROL_CSS + STYLE + FOLD_CSS + (asDrawer ? DRAWER_CSS : '');
   root.appendChild(style);
 
   const frag = document.createElement('div');
-  /* One row holds the toggle and the actions, and exists if either does. */
-  const top = (collapsible ? TOGGLE : '') + (actions ? ACTIONS : '');
+  /* One row holds the toggle or the drawer's buttons, and the actions, and
+     exists if any of them does. */
+  const top = (collapsible ? TOGGLE : '') + (asDrawer ? DRAWER_BUTTONS : '')
+            + (actions ? ACTIONS : '');
   frag.innerHTML = (title ? TITLE : '')
                  + (top ? `<div id="top">${top}</div>` : '')
                  + PANEL;
@@ -372,8 +381,9 @@ export function mount(host, opts = {}) {
      readonly values -- so the device keeps its network. So is what the device
      marks `cfg`, which describes the board rather than a preference. */
   async function resetAll() {
-    if (!confirm('Restore every setting on this device to its default? '
-                 + "The board's configuration and its Wi-Fi network are kept.")) return;
+    if (!await ask(root.getElementById('restore'),
+                   'Restore every setting to its default? '
+                   + "The board's settings and the Wi-Fi network are kept.")) return;
     try {
       const r = await fetch(`${BASE}?reset`, { method: 'POST' });
       if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -541,6 +551,15 @@ export function mount(host, opts = {}) {
     });
   }
 
+  /* Or a drawer over the page, closed until opened. */
+  let drawn = null;
+  if (asDrawer) {
+    drawn = drawer({
+      host, root, name: 'settings', label: 'Settings',
+      onChange: (open) => { if (open) tick(); },
+    });
+  }
+
   /* Values move without us: another admin edits, an action lands late. Refetch
      when the window comes back rather than polling.
 
@@ -589,6 +608,7 @@ export function mount(host, opts = {}) {
        competing for. visibilityState cannot see this -- that is the tab's, and
        the tab is perfectly visible. */
     if (fold?.isFolded()) return;
+    if (drawn && !drawn.isOpen()) return;
     if (polling) return;
     polling = true;
     try {
@@ -679,6 +699,8 @@ function mountDeclared() {
             title:       false,
             actions:     omit.indexOf('actions') < 0,
             collapsible: el.hasAttribute('data-bitbang-collapsible'),
+            /* A drawer over the page instead: see panel-drawer.js. */
+            drawer:      el.hasAttribute('data-bitbang-drawer'),
         });
     }
 }

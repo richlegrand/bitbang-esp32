@@ -101,13 +101,13 @@ almost all of them.
 | `unit` | `const char *` | Shown beside the value, such as `"ms"` or `"bytes"`. |
 | `render` | `const char *` | A rendering hint: `"slider"` for an INT, `"radio"` for an ENUM. NULL for the type's default control. |
 | `hint` | `const char *` | One sentence saying what the setting does. The panel shows it as a tooltip and marks the label with a dotted underline. Use it only where the label does not explain itself. |
-| `confirm` | `const char *` | ACTION only: a question asked before the action runs. |
+| `confirm` | `const char *` | ACTION only: a question asked before the action runs, in the panel in place of the button, with Yes and No. |
 | `min`, `max`, `step` | `long` | INT only. The range is enforced when `min != max`. All zero means unbounded. `step` is sent to the page but not enforced. |
 | `choices` | `const char *const *` | ENUM only. A NULL-terminated list of strings. |
 | `maxlen` | `int` | STR only. The longest accepted value, in bytes. 0 means no limit. |
 | `defval` | `const char *` | The default, written as text the way a caller would send it: `"12"`, `"true"`, `"VGA"`. NULL means "whatever this reads as at startup". See [Defaults](#defaults). |
 | `secret` | `bool` | STR only. The panel shows a password field, and export leaves the value out. |
-| `reboot` | `bool` | The change takes effect after a restart. The panel says "after restart". Nothing is restarted for you. |
+| `reboot` | `bool` | The change takes effect after a restart. The panel says "requires restart". Nothing is restarted for you. |
 | `readonly` | `bool` | Not editable. A setting with no setter is readonly whatever this says. |
 | `ro_reason` | `const char *` | Why it is readonly. Shown beside the value, and returned as the error when someone tries to write it. |
 | `no_save` | `bool` | Do not keep this value across a reboot. See [Persistence](#persistence). |
@@ -648,7 +648,9 @@ bitbang_settings_log_pin("kvs_webrtc", -1);
 
 `bitbang_start` registers BitBang's own table, and on the owned Wi-Fi path the
 Wi-Fi table, all in a group called Device. With `cfg.settings = false`,
-neither is registered.
+neither is registered. The board's LED (`led.pin`, `led.active_low`,
+`led.open_drain`, `led.on`) is there too unless `cfg.led = false`, for a
+program that drives the pins itself.
 
 | Key | Shows | Notes |
 |---|---|---|
@@ -807,12 +809,22 @@ Add one element and the BitBang loader script:
 root inside the element. Do not load `settings-panel.js` by name; the loader
 is the stable interface.
 
+Or as a drawer, closed until a button of the page's opens it, which needs no
+layout from the page at all:
+
+```html
+<button data-bitbang-open=settings>Settings</button>
+<div data-bitbang-page=settings data-bitbang-drawer></div>
+```
+
 Attributes on the element:
 
 | Attribute | Effect |
 |---|---|
 | `data-bitbang-page=settings` | Mount the settings panel here. |
 | `data-bitbang-collapsible` | Add a Hide button that folds the panel to a narrow strip. Use it when the panel is a column beside something worth seeing. The folded state is remembered per page in the browser. |
+| `data-bitbang-drawer` | Instead of a column: a drawer over the page's left edge, closed until opened, so the page keeps its whole width and nothing in it moves. A pin and Close in its top row; the pin docks it beside the page (remembered per page in the browser), and on a phone it is a full-width sheet. Esc closes it. |
+| `data-bitbang-open="settings"` | On any button of the page's own: opens and closes the drawer. A page with a drawer and no such button gets one in the top left corner. |
 | `data-bitbang-omit="actions"` | Leave out the Export and Import buttons. |
 
 Embedded, the panel has no "Settings" heading of its own, and no padding or
