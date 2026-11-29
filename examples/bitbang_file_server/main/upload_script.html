@@ -23,6 +23,11 @@
                     <button id="upload" type="button" onclick="upload()">Upload</button>
                 </td>
             </tr>
+            <tr>
+                <td colspan="3">
+                    <span id="uploadmsg" role="status" style="color:#c00;"></span>
+                </td>
+            </tr>
         </table>
     </td></tr>
 </table>
@@ -30,8 +35,21 @@
 function setpath() {
     var default_path = document.getElementById("newfile").files[0].name;
     document.getElementById("filepath").value = default_path;
+    say("");
+}
+/* What went wrong, on the page under the button. Not alert(): through
+ * BitBang the page's origin is the device's own label at bitba.ng, and the
+ * browser titles an alert with it ("2ofot6uywg6xgoeo.bitba.ng says"). */
+function say(msg) {
+    document.getElementById("uploadmsg").textContent = msg;
+}
+function enable() {
+    document.getElementById("newfile").disabled = false;
+    document.getElementById("filepath").disabled = false;
+    document.getElementById("upload").disabled = false;
 }
 function upload() {
+    say("");
     var filePath = document.getElementById("filepath").value;
     var upload_path = "/upload/" + filePath;
     var fileInput = document.getElementById("newfile").files;
@@ -42,15 +60,15 @@ function upload() {
     var MAX_FILE_SIZE_STR = "200KB";
 
     if (fileInput.length == 0) {
-        alert("No file selected!");
+        say("No file selected.");
     } else if (filePath.length == 0) {
-        alert("File path on server is not set!");
+        say("The path on the server is not set.");
     } else if (filePath.indexOf(' ') >= 0) {
-        alert("File path on server cannot have spaces!");
+        say("The path on the server can't have spaces.");
     } else if (filePath[filePath.length-1] == '/') {
-        alert("File name not specified after path!");
+        say("The path needs a file name after the last /.");
     } else if (fileInput[0].size > MAX_FILE_SIZE) {
-        alert("File size must be less than "+MAX_FILE_SIZE_STR+"!");
+        say("The file must be smaller than " + MAX_FILE_SIZE_STR + ".");
     } else {
         document.getElementById("newfile").disabled = true;
         document.getElementById("filepath").disabled = true;
@@ -65,11 +83,11 @@ function upload() {
                     document.write(xhttp.responseText);
                     document.close();
                 } else if (xhttp.status == 0) {
-                    alert("Server closed the connection abruptly!");
-                    location.reload()
+                    say("The device closed the connection before the upload finished.");
+                    enable();
                 } else {
-                    alert(xhttp.status + " Error!\n" + xhttp.responseText);
-                    location.reload()
+                    say("Upload failed (" + xhttp.status + "): " + xhttp.responseText);
+                    enable();
                 }
             }
         };
