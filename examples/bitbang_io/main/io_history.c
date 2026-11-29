@@ -88,6 +88,11 @@ static uint32_t s_hw_cap, s_hw_base;
 static int64_t s_hw_at;             /* when its newest sample was */
 static int64_t s_stats_at;          /* when io_history_stats was last called */
 
+/* The trigger, in the device (at the end of the file). */
+static TaskHandle_t s_tr_task;
+static volatile bool s_tr_on;       /* armed: wake it for each buffer */
+static esp_err_t tr_init(void);
+
 static inline uint64_t IRAM_ATTR read_in(void)
 {
     return GPIO.in | ((uint64_t) GPIO.in1.val << 32);
@@ -229,6 +234,7 @@ static void timer_alarm(uint32_t tick)
  * and goes on at ring position `next`. Only the counters move; the samples
  * are where the DMA put them. Lapped: what is there doesn't continue what
  * was counted, so the columns start again. */
+
 static void IRAM_ATTR on_filled(uint32_t samples, uint32_t next, int64_t at, bool lapped)
 {
     portENTER_CRITICAL_ISR(&s_mux);
@@ -242,6 +248,13 @@ static void IRAM_ATTR on_filled(uint32_t samples, uint32_t next, int64_t at, boo
     s_hw_at = at;
     s_cyc_n += samples;
     portEXIT_CRITICAL_ISR(&s_mux);
+    if (s_tr_on && s_tr_task) {
+        BaseType_t woke = pdFALSE;
+        vTaskNotifyGiveFromISR(s_tr_task, &woke);
+        if (woke) {
+            portYIELD_FROM_ISR();
+        }
+    }
 }
 
 /* The timer or the hardware sampling, at the period asked for: the
@@ -388,6 +401,9 @@ esp_err_t io_history_init(uint64_t pins, int clock_gpio)
         return ESP_ERR_NO_MEM;
     }
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    if (tr_init() != ESP_OK) {
+        return ESP_ERR_NO_MEM;
+    }
     for (int g = 0; g < NPINS; g++) {
         io_history_arm(g);
     }
@@ -676,6 +692,347 @@ static char *read_once(const int64_t have[64], int max_cols, size_t *out_len, bo
 #undef LATCH
 #undef REAL
     free(cp);
+    out[len] = '\0';
+    *out_len = len;
+    return out;
+}
+
+/* -- the trigger, in the device --
+ *
+ * The page's own trigger sees only what it is sent, and at a fast period
+ * that is a snapshot of the newest two screens per round trip: at 1 us a
+ * sample the ring is 16 ms and a round trip 50-100 ms, so it saw about 1%
+ * of the signal, and a single trigger on a log line's serial burst took 20
+ * seconds or so to land. Here every sample is looked at, as a scope does:
+ * a task on core 1, woken for each buffer the DMA fills (every 5 ms on the
+ * timer), checks the trigger channel's samples since it last looked. On the
+ * first edge it waits for the window after it, copies the window, and is
+ * done -- armed again by the page for the next.
+ *
+ * Only edges at least `pre` samples after it was armed, and after the
+ * columns last started, count, so the window before the trigger is whole.
+ * The edge is the page's own rule (edgeIn): a moved sample, or a change of
+ * level, rising or falling or either. */
+
+typedef struct {
+    bool armed, caught;
+    int gpio;
+    io_edge_t edge;
+    uint32_t pre, cols;
+    uint32_t first;             /* s_first when armed: columns restarted since? */
+    uint32_t next;              /* the next sample to look at */
+    uint32_t at;                /* caught: the trigger's sample */
+} trig_t;
+static trig_t s_tr;
+static SemaphoreHandle_t s_tr_lock;
+
+/* The newest capture: its window as snapshots, in PSRAM. */
+static snap_t *s_cap;
+static uint32_t s_cap_id, s_cap_cols, s_cap_pre, s_cap_tick;
+static double s_cap_t, s_cap_end;   /* the trigger's instant, the window's end */
+static uint64_t s_cap_pins;         /* the pins it has columns for */
+static uint32_t s_cap_after;        /* the sample after its window */
+static uint32_t s_cap_first;        /* s_first when it was taken */
+
+/* The ring's counters at one instant, for reading it outside the lock. */
+typedef struct {
+    bool hw;
+    uint32_t count, first, cap, base, tick, wcount;
+    int64_t t_last;                 /* when sample count - 1 was taken */
+} ringview_t;
+
+static void ring_view(ringview_t *v)
+{
+    uint64_t since = 0;
+    portENTER_CRITICAL(&s_mux);
+    v->hw = s_hw;
+    v->count = s_count;
+    v->first = s_first;
+    v->wcount = s_wcount;
+    v->cap = s_hw ? s_hw_cap : IO_HISTORY_COLS;
+    v->base = s_hw_base;
+    v->tick = s_tick;
+    if (s_hw) {
+        v->t_last = s_hw_at;
+    } else {
+        gptimer_get_raw_count(s_timer, &since);
+        v->t_last = esp_timer_get_time() - (int64_t) since;
+    }
+    portEXIT_CRITICAL(&s_mux);
+}
+
+/* Sample n as a snapshot: the timer's as stored, with a change of level
+ * counted as a move too (the pins without a latch); the hardware's made
+ * from its byte, moved where it differs from `prev`, sample n - 1's. */
+static snap_t ring_snap(const ringview_t *v, uint32_t n, uint64_t prev)
+{
+    snap_t s;
+    if (v->hw) {
+        uint8_t b = io_capture_sample((const uint8_t *) s_ring, (n - v->base) & (v->cap - 1));
+        s.in = s_lut[b];
+        s.moved = (s.in ^ prev) & s_hw_mask;
+    } else {
+        const volatile snap_t *r = &s_ring[n % IO_HISTORY_COLS];
+        s.in = r->in;
+        s.moved = (r->moved & ~SLOT_FILLED) | (s.in ^ prev);
+    }
+    return s;
+}
+
+static bool edge_in(unsigned prev, unsigned lv, unsigned mv, io_edge_t edge)
+{
+    if (!mv && lv == prev) {
+        return false;
+    }
+    if (edge == IO_EDGE_RISING) {
+        return !(prev == 1 && lv == 0);
+    }
+    if (edge == IO_EDGE_FALLING) {
+        return !(prev == 0 && lv == 1);
+    }
+    return true;
+}
+
+/* The oldest sample still safe to read: what the ring holds, less what is
+ * being written over (the DMA's next buffer, or the timer's next slots). */
+static uint32_t ring_oldest(const ringview_t *v)
+{
+    uint32_t keep = v->cap - v->cap / 4;
+    return v->count - v->first > keep ? v->count - keep : v->first;
+}
+
+/* Copy the caught window; false if it was written over meanwhile. */
+static bool tr_capture(const ringview_t *v)
+{
+    uint32_t n0 = s_tr.at - s_tr.pre;
+    if ((int32_t) (n0 - 1 - ring_oldest(v)) < 0) {
+        return false;
+    }
+    uint64_t prev = ring_snap(v, n0 - 1, 0).in;
+    for (uint32_t i = 0; i < s_tr.cols; i++) {
+        s_cap[i] = ring_snap(v, n0 + i, prev);
+        prev = s_cap[i].in;
+    }
+    ringview_t after;
+    ring_view(&after);
+    if (after.first != v->first || after.hw != v->hw ||
+        after.wcount - (n0 - 1) > v->cap) {
+        return false;
+    }
+    /* Each sample's time, from the newest's: sample n was taken at
+     * t_last - (count - 1 - n) ticks. A column ends at its sample, so the
+     * trigger's column is centered half a tick before. */
+    double t_at = (double) v->t_last - (double) (v->count - 1 - s_tr.at) * v->tick;
+    s_cap_t = t_at - v->tick / 2.0;
+    s_cap_end = t_at + (double) (s_tr.cols - 1 - s_tr.pre) * v->tick;
+    s_cap_cols = s_tr.cols;
+    s_cap_pre = s_tr.pre;
+    s_cap_tick = v->tick;
+    s_cap_pins = v->hw ? s_hw_mask : s_pins;
+    s_cap_after = n0 + s_tr.cols;
+    s_cap_first = v->first;
+    s_cap_id++;
+    return true;
+}
+
+/* Look at what came since the last look. With s_tr_lock held. */
+static void tr_step(void)
+{
+    ringview_t v;
+    ring_view(&v);
+    if (v.first != s_tr.first) {
+        /* The columns started again (a new period, the other source, a
+         * lap): look from here, the window before it whole. */
+        s_tr.first = v.first;
+        s_tr.next = v.count;
+        s_tr.caught = false;
+    }
+    if (v.hw && !((s_hw_mask >> s_tr.gpio) & 1)) {
+        return;                         /* sampled by hardware without it */
+    }
+    if (!s_tr.caught) {
+        uint32_t from = s_tr.next;
+        uint32_t least = ring_oldest(&v) + s_tr.pre + 1;
+        if ((int32_t) (from - least) < 0) {
+            from = least;               /* fell behind, or just armed */
+        }
+        if ((int32_t) (v.count - from) <= 0) {
+            return;
+        }
+        const int g = s_tr.gpio;
+        if (v.hw) {
+            /* Sampled by hardware: the channel's bit of each sample, and a
+             * move is a change of it -- the cheap loop, since at 1 us it is
+             * a million samples a second. */
+            int k = 0;
+            while (k < s_nch && s_ch[k] != g) {
+                k++;
+            }
+            const uint8_t *r8 = (const uint8_t *) s_ring;
+            const uint32_t mask = v.cap - 1;
+            unsigned prev = (io_capture_sample(r8, (from - 1 - v.base) & mask) >> k) & 1;
+            for (uint32_t n = from; n != v.count; n++) {
+                unsigned lv = (io_capture_sample(r8, (n - v.base) & mask) >> k) & 1;
+                if (lv != prev && edge_in(prev, lv, 1, s_tr.edge)) {
+                    s_tr.caught = true;
+                    s_tr.at = n;
+                    break;
+                }
+                prev = lv;
+            }
+        } else {
+            /* Only its level is wanted, as the level before the first. */
+            uint64_t prev = ring_snap(&v, from - 1, 0).in;
+            for (uint32_t n = from; n != v.count; n++) {
+                snap_t s = ring_snap(&v, n, prev);
+                if (edge_in((unsigned) ((prev >> g) & 1), (unsigned) ((s.in >> g) & 1),
+                            (unsigned) ((s.moved >> g) & 1), s_tr.edge)) {
+                    s_tr.caught = true;
+                    s_tr.at = n;
+                    break;
+                }
+                prev = s.in;
+            }
+        }
+        s_tr.next = s_tr.caught ? s_tr.at + 1 : v.count;
+    }
+    /* The window after it has come: keep it, and that is this arming's. */
+    if (s_tr.caught && (int32_t) (v.count - (s_tr.at + s_tr.cols - s_tr.pre)) >= 0) {
+        if (tr_capture(&v)) {
+            s_tr.armed = false;
+            s_tr_on = false;
+        } else {
+            s_tr.caught = false;        /* written over: look again from now */
+            s_tr.next = v.count;
+        }
+    }
+}
+
+static void tr_run(void *arg)
+{
+    for (;;) {
+        /* Woken for each buffer while armed; on the timer, every 5 ms. */
+        ulTaskNotifyTake(pdTRUE, s_tr_on ? pdMS_TO_TICKS(5) : portMAX_DELAY);
+        xSemaphoreTake(s_tr_lock, portMAX_DELAY);
+        if (s_tr.armed) {
+            tr_step();
+        }
+        xSemaphoreGive(s_tr_lock);
+    }
+}
+
+static esp_err_t tr_init(void)
+{
+    s_tr_lock = xSemaphoreCreateMutex();
+    s_cap = heap_caps_calloc(IO_TRIGGER_COLS_MAX, sizeof(snap_t), MALLOC_CAP_SPIRAM);
+    if (s_cap == NULL) {
+        s_cap = heap_caps_calloc(IO_TRIGGER_COLS_MAX, sizeof(snap_t), MALLOC_CAP_8BIT);
+    }
+    if (s_tr_lock == NULL || s_cap == NULL ||
+        xTaskCreatePinnedToCore(tr_run, "io_trigger", 3072, NULL, 4, &s_tr_task, 1) != pdPASS) {
+        return ESP_ERR_NO_MEM;
+    }
+    return ESP_OK;
+}
+
+esp_err_t io_history_trigger(int gpio, io_edge_t edge, uint32_t pre, uint32_t cols,
+                             int64_t from)
+{
+    if (gpio < 0 || gpio >= NPINS || !((s_pins >> gpio) & 1) ||
+        cols < 2 || cols > IO_TRIGGER_COLS_MAX || pre >= cols || s_tr_lock == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    ringview_t v;
+    ring_view(&v);
+    xSemaphoreTake(s_tr_lock, portMAX_DELAY);
+    /* From the page's newest sample when it is in this run of columns and
+     * not ahead of now (tr_step clamps it to what the ring still holds);
+     * never inside the last capture's window. */
+    uint32_t next = v.count;
+    if (from >= 0 && from <= (int64_t) UINT32_MAX) {
+        uint32_t f = (uint32_t) from;
+        if ((int32_t) (f - v.first) >= 0 && (int32_t) (v.count - f) >= 0) {
+            next = f;
+        }
+    }
+    if (s_cap_id && s_cap_first == v.first && (int32_t) (next - s_cap_after) < 0 &&
+        (int32_t) (v.count - s_cap_after) >= 0) {
+        next = s_cap_after;
+    }
+    s_tr = (trig_t) {
+        .armed = true, .gpio = gpio, .edge = edge, .pre = pre, .cols = cols,
+        .first = v.first, .next = next,
+    };
+    s_tr_on = true;
+    xSemaphoreGive(s_tr_lock);
+    xTaskNotifyGive(s_tr_task);
+    return ESP_OK;
+}
+
+uint32_t io_history_capture_id(void)
+{
+    if (s_tr_lock == NULL) {
+        return 0;
+    }
+    xSemaphoreTake(s_tr_lock, portMAX_DELAY);
+    uint32_t id = s_cap_id;
+    xSemaphoreGive(s_tr_lock);
+    return id;
+}
+
+void io_history_trigger_off(void)
+{
+    if (s_tr_lock == NULL) {
+        return;
+    }
+    xSemaphoreTake(s_tr_lock, portMAX_DELAY);
+    s_tr.armed = false;
+    s_tr_on = false;
+    xSemaphoreGive(s_tr_lock);
+}
+
+char *io_history_capture(uint32_t after, uint64_t pins, size_t *out_len)
+{
+    if (s_tr_lock == NULL) {
+        return NULL;
+    }
+    xSemaphoreTake(s_tr_lock, portMAX_DELAY);
+    if (s_cap_id == 0 || s_cap_id == after) {
+        xSemaphoreGive(s_tr_lock);
+        return NULL;
+    }
+    pins &= s_cap_pins;
+    size_t size = 96 + (size_t) __builtin_popcountll(pins) * ((size_t) s_cap_cols + 16);
+    char *out = malloc(size);
+    if (out == NULL) {
+        xSemaphoreGive(s_tr_lock);
+        return NULL;
+    }
+    size_t len = (size_t) sprintf(out, "c %u %.1f %.1f %u %u %u\n", (unsigned) s_cap_id,
+                                  s_cap_t, s_cap_end, (unsigned) s_cap_tick,
+                                  (unsigned) s_cap_pre, (unsigned) s_cap_cols);
+    for (int g = 0; g < NPINS; g++) {
+        if (!((pins >> g) & 1)) {
+            continue;
+        }
+        len += (size_t) sprintf(out + len, "k %d ", g);
+        unsigned run_code = 0;
+        uint32_t run = 0;
+        for (uint32_t i = 0; i < s_cap_cols; i++) {
+            unsigned code = (unsigned) ((((s_cap[i].moved >> g) & 1) << 1) | ((s_cap[i].in >> g) & 1));
+            if (run > 0 && code != run_code) {
+                len += put_run(out + len, run_code, run);
+                run = 0;
+            }
+            run_code = code;
+            run++;
+        }
+        if (run > 0) {
+            len += put_run(out + len, run_code, run);
+        }
+        out[len++] = '\n';
+    }
+    xSemaphoreGive(s_tr_lock);
     out[len] = '\0';
     *out_len = len;
     return out;

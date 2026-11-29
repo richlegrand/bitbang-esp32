@@ -92,8 +92,7 @@ typedef struct {
     uint32_t buffers;       /* buffers the hardware sampling filled */
     uint32_t laps;          /* times its interrupt was held off so long the
                              * DMA may have come round: the columns started
-                             * again */
-} io_history_stats_t;
+                             * again */} io_history_stats_t;
 void io_history_stats(io_history_stats_t *st);
 
 /* The period a pin is sampled at, us; 0 for a pin not followed. */
@@ -127,3 +126,38 @@ uint32_t io_history_period(int gpio);
  * being made, it is made again. The caller frees it; NULL if no pin has
  * anything new. */
 char *io_history_read(const int64_t have[64], int max_cols, size_t *len);
+
+/* The trigger, in the device: every sample of gpio looked at as it comes,
+ * for the first edge after it is armed, and the window around it kept --
+ * pre columns before the trigger's and the rest of cols after -- as the
+ * newest capture. Once per arming; the page arms it again for the next.
+ * For the page's normal and single modes: its own trigger sees only what
+ * it is sent, at a fast period a sliver of the signal (io_history.c). */
+#define IO_TRIGGER_COLS_MAX 1024
+typedef enum { IO_EDGE_RISING, IO_EDGE_FALLING, IO_EDGE_EITHER } io_edge_t;
+/* from: the sample to look from, the newest the page had when it armed --
+ * so an edge between then and the arming's arriving, the network's 50-100
+ * ms, still counts -- or -1 for from now. Clamped to what the ring still
+ * holds, and to after the last capture's window, so normal's arming again
+ * at once doesn't catch the same edge twice. */
+esp_err_t io_history_trigger(int gpio, io_edge_t edge, uint32_t pre, uint32_t cols,
+                             int64_t from);
+void io_history_trigger_off(void);
+
+/* The newest capture's number, 0 for none yet: a capture newer than this
+ * answers an arming made now. */
+uint32_t io_history_capture_id(void);
+
+/* The newest capture, if it isn't number `after` (0: none yet), with lines
+ * for those of `pins` it has:
+ *
+ *   c 7 351266104.5 351267000.0 1 90 896
+ *                             its number; the trigger's instant and when
+ *                             the last column ended (us since boot, on the
+ *                             device's clock); the period (us); columns
+ *                             before the trigger's; columns in all
+ *   k 13 a90db12...           a pin: its GPIO, then its columns, coded as
+ *                             in io_history_read
+ *
+ * The caller frees it; NULL if there is no newer one. */
+char *io_history_capture(uint32_t after, uint64_t pins, size_t *len);

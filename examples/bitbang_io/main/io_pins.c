@@ -101,11 +101,11 @@ static const use_t CHIP_USES[] = {
  * they have none. */
 #if CONFIG_ESP_CONSOLE_UART_DEFAULT || CONFIG_ESP_CONSOLE_UART_CUSTOM
 #if CONFIG_IDF_TARGET_ESP32S3
-    { 43, "Serial console (TX)", true },
-    { 44, "Serial console (RX)", true },
+    { 43, "serial TX", true },
+    { 44, "serial RX", true },
 #elif CONFIG_IDF_TARGET_ESP32
-    { 1,  "Serial console (TX)", true },
-    { 3,  "Serial console (RX)", true },
+    { 1,  "serial TX", true },
+    { 3,  "serial RX", true },
 #endif
 #endif
 };

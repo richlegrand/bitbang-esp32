@@ -321,31 +321,108 @@ static esp_err_t history_post(httpd_req_t *req)
     parse_have(body, have);
     free(body);
 
-    char q[32], v[8];
+    char q[48], v[12];
     int w = IO_HISTORY_COLS;
-    if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK &&
-        httpd_query_key_value(q, "w", v, sizeof(v)) == ESP_OK) {
-        w = atoi(v);
+    uint32_t cap_after = UINT32_MAX;        /* no c=: the page doesn't want captures */
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK) {
+        if (httpd_query_key_value(q, "w", v, sizeof(v)) == ESP_OK) {
+            w = atoi(v);
+        }
+        if (httpd_query_key_value(q, "c", v, sizeof(v)) == ESP_OK) {
+            cap_after = (uint32_t) strtoul(v, NULL, 10);
+        }
     }
-    /* Held until something is new: one request open at a time, answered
-     * as soon as there is a column to draw. */
-    char *s;
-    size_t n = 0;
-    for (int waited = 0; (s = io_history_read(have, w, &n)) == NULL && waited < HOLD_MS;
-         waited += 10) {
+    uint64_t pins = 0;
+    for (int g = 0; g < 64; g++) {
+        if (have[g] != -2) {
+            pins |= 1ULL << g;
+        }
+    }
+    /* Held until something is new -- a column to draw, or a capture newer
+     * than the page's (the device's trigger, io_history_capture), which
+     * comes in the same answer, after the columns: one request open at a
+     * time, answered as soon as there is something. */
+    char *s = NULL, *c = NULL;
+    size_t n = 0, cn = 0;
+    for (int waited = 0; waited <= HOLD_MS; waited += 10) {
+        s = io_history_read(have, w, &n);
+        if (cap_after != UINT32_MAX) {
+            c = io_history_capture(cap_after, pins, &cn);
+        }
+        if (s || c) {
+            break;
+        }
         vTaskDelay(pdMS_TO_TICKS(10));
     }
     httpd_resp_set_type(req, "text/plain");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    esp_err_t err = httpd_resp_send(req, s ? s : "", s ? (ssize_t) n : 0);
+    /* Both: one body, the capture after the columns. */
+    if (s && c) {
+        char *both = realloc(s, n + cn + 1);
+        if (both != NULL) {
+            memcpy(both + n, c, cn + 1);
+            s = both;
+            n += cn;
+        }
+        free(c);
+        c = NULL;
+    }
+    const char *one = s ? s : c ? c : "";
+    esp_err_t err = httpd_resp_send(req, one, (ssize_t) (s ? n : c ? cn : 0));
     free(s);
+    free(c);
     return err;
+}
+
+/* POST /io/trigger?gpio=13&edge=falling&pre=90&cols=896&from=1234: arm the device's
+ * trigger (io_history_trigger) for one capture; with no gpio=, disarm it.
+ * The page's normal and single modes. */
+static esp_err_t trigger_post(httpd_req_t *req)
+{
+    if (!s_ready) {
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        return httpd_resp_sendstr(req, "starting");
+    }
+    char q[96], v[16];
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) != ESP_OK ||
+        httpd_query_key_value(q, "gpio", v, sizeof(v)) != ESP_OK) {
+        io_history_trigger_off();
+        return httpd_resp_sendstr(req, "{}");
+    }
+    int gpio = atoi(v);
+    io_edge_t edge = IO_EDGE_RISING;
+    if (httpd_query_key_value(q, "edge", v, sizeof(v)) == ESP_OK) {
+        edge = strcmp(v, "falling") == 0 ? IO_EDGE_FALLING
+             : strcmp(v, "either") == 0 ? IO_EDGE_EITHER : IO_EDGE_RISING;
+    }
+    uint32_t pre = 0, cols = 0;
+    if (httpd_query_key_value(q, "pre", v, sizeof(v)) == ESP_OK) {
+        pre = (uint32_t) strtoul(v, NULL, 10);
+    }
+    if (httpd_query_key_value(q, "cols", v, sizeof(v)) == ESP_OK) {
+        cols = (uint32_t) strtoul(v, NULL, 10);
+    }
+    /* from=: the newest sample the page had, so the network's delay in
+     * arming misses nothing (io_history_trigger). */
+    int64_t from = -1;
+    if (httpd_query_key_value(q, "from", v, sizeof(v)) == ESP_OK) {
+        from = strtoll(v, NULL, 10);
+    }
+    /* The capture number before arming: what answers it is newer. */
+    uint32_t id = io_history_capture_id();
+    if (io_history_trigger(gpio, edge, pre, cols, from) != ESP_OK) {
+        return bad(req, "gpio is a followed pin, cols 2 to 1024, pre fewer than cols");
+    }
+    char reply[32];
+    snprintf(reply, sizeof(reply), "{\"cap\":%u}", (unsigned) id);
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, reply);
 }
 
 static httpd_handle_t page_start(void)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-    cfg.max_uri_handlers = 6;
+    cfg.max_uri_handlers = 7;
     /* BitBang's bridge runs the handlers on this task, and the history's
      * formats a reply and logs on top of its own frame: the default 4 KB
      * overflowed (a crash inside a log call, with nothing on the canary). */
@@ -359,6 +436,7 @@ static httpd_handle_t page_start(void)
         { .uri = "/io/history", .method = HTTP_POST, .handler = history_post },
         { .uri = "/io/scope", .method = HTTP_POST, .handler = scope_post },
         { .uri = "/io/reset", .method = HTTP_POST, .handler = reset_post },
+        { .uri = "/io/trigger", .method = HTTP_POST, .handler = trigger_post },
     };
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {
         ESP_ERROR_CHECK(httpd_register_uri_handler(server, &uris[i]));

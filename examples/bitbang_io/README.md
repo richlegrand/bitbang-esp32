@@ -94,10 +94,23 @@ Run waits for the next trigger and stops on it (Stop while it waits gives
 up); in the other modes, Stop freezes the picture as it is and Run goes on.
 
 A pulse shorter than a column counts as both edges. The trigger is placed
-to within one column, a pixel. It is all in the page, from columns it
-already has; the device does nothing for it. Moving the delay on a held
-picture redraws it around the same instant; what falls outside what was
-kept is blank.
+to within one column, a pixel. Moving the delay on a held picture redraws
+it around the same instant; what falls outside what was kept is blank.
+
+**Normal and single trigger in the device**, which looks at every sample.
+The page sees only what it is sent, and at a fast timebase that is a
+snapshot of the newest two screens a round trip: at 1 us a sample, about 1%
+of the signal, so a single trigger on a short burst (a serial line's) could
+take 20 seconds to land. Armed by the page (`/io/trigger`), a task on core 1
+checks the trigger channel's samples as the DMA fills each buffer, and on
+the first edge keeps the window around it -- the delay's worth before, the
+rest after -- as a capture, which comes back with the page's next history
+answer; single stops on it, normal arms again. Arming starts from the
+newest sample the page had, not from when the request reaches the device,
+so the network's 50-100 ms in between misses nothing the ring still holds.
+While the device triggers, the page asks for only a few columns four times
+a second, for the pins' values. **Auto** stays in the page, from the
+columns it is sent: it scrolls between triggers anyway.
 
 PWM is the LED controller (LEDC): up to 8 pins at once, at up to 4
 different frequencies (pins at the same frequency share a timer), from 10 Hz
@@ -144,7 +157,12 @@ The page's own requests, through the device's URL like anything else:
     POST /io?gpio=4&freq=500&duty=25   PWM, or change it (either alone keeps the other)
     POST /io?period=10000          sample every pin's history every 10 ms
     POST /io/history?w=600         body "4:1234,5:88,7": those pins' columns since
-                                   those numbers (7 alone: all it has)
+                                   those numbers (7 alone: all it has); &c=3
+                                   adds the device trigger's capture if newer
+                                   than number 3
+    POST /io/trigger?gpio=4&edge=falling&pre=90&cols=896&from=1234
+                                   arm the device's trigger for one capture
+                                   (no gpio=: disarm)
 
 ## Settings
 

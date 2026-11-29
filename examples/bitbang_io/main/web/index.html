@@ -370,11 +370,12 @@ function build(p) {
   // shown and on the scope, never set -- a mode would take the pin from
   // what is using it.
   if (p.watch) {
-    const what = `${p.why}: watched, never set`;
+    const what = `The console's ${p.why}: watched, never set, which would cut the console off`;
     r.watch = true;
     r.value = el('td');
     tr.append(el('td', { title: what },
-                 'Input', el('span', { className: 'wired', textContent: 'watch only', title: what,
+                 'Input', el('span', { className: 'wired', textContent: `${p.why}, watch only`,
+                                       title: what,
                                        onclick: () => fail(`GPIO ${p.gpio}: ${what}`) })),
               r.value);
     return r;
@@ -669,6 +670,16 @@ function apply(f, T, tick) {
   if (r && r.last) showValue(r);
 }
 
+// Paced: at a fast timebase there is always something new, and asking as
+// fast as the answers came was 15-20 KB/s of columns, enough, with the
+// console's page sending its backlog on the same connection, to stall both
+// for seconds at a time. No more than 20 answers a second -- more than a
+// picture needs -- and while the device triggers (normal, single), whose
+// pictures come as captures, only a few columns four times a second: what
+// the pins' values and the arming's from= need.
+const HIST_MIN_MS = 50, HIST_DEV_MS = 250, HIST_DEV_COLS = 16;
+let histAt = 0;
+
 async function history() {
   for (;;) {
     if (document.visibilityState !== 'visible') {
@@ -677,19 +688,35 @@ async function history() {
       continue;
     }
     if (!hist.size) { await sleep(300); continue; }
+    const dev = onDevice();
+    const wait = histAt + (dev ? HIST_DEV_MS : HIST_MIN_MS) - performance.now();
+    if (wait > 0) await sleep(wait);
+    histAt = performance.now();
     const have = [];
     for (const [g, h] of hist) have.push(h.n === null ? String(g) : g + ':' + h.n);
     try {
       // Up to two screens at once: when the page has fallen behind (a fast
       // timebase outruns the round trip) the device sends the newest that
-      // many in one piece, enough for a whole capture.
-      const res = await fetch(`/io/history?w=${KEEP()}`, { method: 'POST',
-                                                          body: have.join(',') });
+      // many in one piece, enough for a whole capture. A few, while the
+      // device triggers.
+      // c=: any capture of the device's trigger newer than the page's.
+      const w = dev ? HIST_DEV_COLS : KEEP();
+      const res = await fetch(`/io/history?w=${w}&c=${trig.capId}`,
+                              { method: 'POST', body: have.join(',') });
       if (!res.ok) { await sleep(1000); continue; }
       const lines = (await res.text()).split('\n');
-      if (!lines[0].startsWith('t ')) continue;         // nothing new
-      const [, T, tick] = lines[0].split(' ').map(Number);
-      for (let i = 1; i < lines.length; i++) if (lines[i]) apply(lines[i].split(' '), T, tick);
+      // The columns ("t" and a line a pin), then a capture ("c" and a "k"
+      // line a channel), either or both.
+      let T = 0, tick = 0, got = false, cap = null;
+      for (const l of lines) {
+        if (!l) continue;
+        if (l.startsWith('t ')) { [, T, tick] = l.split(' ').map(Number); got = true; }
+        else if (l.startsWith('c ')) cap = { head: l, lines: [] };
+        else if (l.startsWith('k ')) cap?.lines.push(l);
+        else if (got) apply(l.split(' '), T, tick);
+      }
+      if (cap) gotCapture(cap.head, cap.lines);
+      if (!got && !cap) continue;                       // nothing new
       trigStep();
       drawAll();
     } catch (e) {
@@ -717,7 +744,11 @@ async function history() {
 // swept in. Only the first capture after arming is drawn as it fills.
 const trig = { mode: 'auto', src: null, edge: 'rising', pos: 10, phase: 'search',
                t: 0, col: 0, scan: null, frame: null, frameAt: 0,
-               held: null, stopped: null, foundAt: -Infinity };
+               held: null, stopped: null, foundAt: -Infinity,
+               // The device's trigger: armed there; the newest capture's
+               // number seen; and the number when it was armed, so only a
+               // newer one answers it.
+               devArmed: false, capId: 0, armedAt: 0 };
 const at = () => trig.pos / 100;               // the trigger's place, 0 to 1
 
 // Whether a column holds the edge, given the level before it. A column that
@@ -743,6 +774,57 @@ function arm() {
   trig.foundAt = -Infinity;
   trig.scan = h && h.p && h.n !== null ? h.n : null;
   trig.held = trig.scan === null ? null : snapAll();
+  if (onDevice()) devArm(); else devOff();
+  trigState();
+  drawAll();
+}
+
+// Normal and single trigger in the device, which looks at every sample;
+// this page sees only what it is sent, at a fast timebase a sliver of the
+// signal (io_history.c), so a single trigger on a short burst could take
+// many seconds. The device keeps the window around the first edge after it
+// is armed, and the capture comes with the history's answers (c= asks for
+// any newer than the page has). Auto stays here: it scrolls between
+// triggers anyway, from the columns it is sent.
+const onDevice = () => (trig.mode === 'normal' || trig.mode === 'single') &&
+                       trig.src !== null && running();
+function devArm() {
+  trig.devArmed = true;
+  // From the newest sample this page has, not from when the arming gets
+  // there: an edge in the network's 50-100 ms between counts too.
+  const h = hist.get(trig.src);
+  const from = h && h.p && h.n !== null ? `&from=${h.n}` : '';
+  const q = `gpio=${trig.src}&edge=${trig.edge}&pre=${Math.round(at() * COLS)}&cols=${COLS}${from}`;
+  fetch('/io/trigger?' + q, { method: 'POST' }).then(r => r.ok ? r.json() : null).then(j => {
+    // Only a capture newer than the arming is its answer, not one from
+    // before it -- another browser's, or the last one.
+    if (j && typeof j.cap === 'number') trig.armedAt = Math.max(trig.armedAt, j.cap);
+  }).catch(() => {});
+}
+function devOff() {
+  if (!trig.devArmed) return;
+  trig.devArmed = false;
+  fetch('/io/trigger', { method: 'POST' }).catch(() => {});
+}
+
+// A capture from the device: "c id t end period pre cols", then a "k gpio
+// codes" line a channel. Becomes the frame; single stops on it, normal arms
+// for the next.
+function gotCapture(head, lines) {
+  const [, id, t, end, p] = head.split(' ').map(Number);
+  trig.capId = Math.max(trig.capId, id);
+  if (!onDevice() || !trig.devArmed || id <= trig.armedAt) return;
+  const snaps = new Map();
+  for (const l of lines) {
+    const f = l.split(' ');
+    snaps.set(Number(f[1]), { codes: decode(f[2] || ''), t: end, p });
+  }
+  trig.frame = { t, snaps };
+  trig.foundAt = performance.now();
+  trig.devArmed = false;
+  trig.armedAt = id;
+  if (trig.mode === 'single') trig.phase = 'stopped';
+  else devArm();
   trigState();
   drawAll();
 }
@@ -761,6 +843,7 @@ function runStop() {
       frozen.set(g, { data: { codes: v.data.codes.slice(), t: v.data.t, p: v.data.p }, t: v.t });
     }
     trig.stopped = frozen;
+    devOff();
     trigState();
     drawAll();
   } else {
@@ -768,10 +851,12 @@ function runStop() {
   }
 }
 
-// The status says whether edges are being found, over the last second,
-// rather than which phase this instant is in: between triggers it would
-// flip many times a second.
-const RECENT_MS = 1000;
+// The status says whether edges are being found, over the last moment,
+// rather than which phase this instant is in: between triggers in auto it
+// would flip many times a second. A second was too long: in normal, with a
+// trigger a second or so apart, "triggering" outlasted each one and
+// "waiting" barely showed. 0.3 s still holds over auto's rapid ones.
+const RECENT_MS = 300;
 function trigState() {
   $tRun.textContent = running() ? 'Stop' : 'Run';
   const recent = performance.now() - trig.foundAt < RECENT_MS;
@@ -797,6 +882,8 @@ function srcOptions() {
 // After every answer from the device.
 function trigStep() {
   if (trig.mode === 'off' || !running()) return;
+  // The device does it (devArm); only the status to keep.
+  if (onDevice()) { trigState(); return; }
   const h = hist.get(trig.src);
   if (!h || !h.p) return;
   // In the device's column numbers, which run on across gaps: the buffer
@@ -865,7 +952,9 @@ function trigSetup(saved) {
   // Moving the delay redraws a held picture around the same instant; what
   // falls outside what was kept is blank.
   $tPos.oninput = () => { trig.pos = Number($tPos.value); posText(); drawAll(); };
-  $tPos.onchange = save;
+  // The device keeps a window with the delay's columns before the trigger:
+  // armed again with the new delay.
+  $tPos.onchange = () => { save(); if (trig.devArmed) devArm(); };
 }
 
 /* -- drawing -- */
@@ -999,7 +1088,13 @@ function start(pins, scopeText) {
   trigSetup(saved.trig || {});
   srcOptions();
   drawAll();
-  post(null, 'period=' + periodFor()).then(history);
+  // Armed once the device has the period, as a scope comes up: normal and
+  // single trigger in the device, which looks for nothing until armed.
+  // Without this they waited for a change of setting or Run.
+  post(null, 'period=' + periodFor()).then(() => {
+    if (trig.mode !== 'off') arm();
+    history();
+  });
 }
 
 /* -- polling -- */
