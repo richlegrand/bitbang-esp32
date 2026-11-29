@@ -1,0 +1,708 @@
+/*
+ * The board's pins from anywhere: set each free pin to an input or an output,
+ * see inputs change, switch outputs.
+ *
+ * io_pins.c decides which pins are free and drives them, io_history.c
+ * records what they do; this file is the page, its requests and the
+ * settings:
+ *
+ *   GET  /io                        every pin, as io_pins_state() describes
+ *   POST /io?gpio=4&mode=output     set a pin's mode
+ *   POST /io?gpio=4&level=1         switch an output
+ *   POST /io?gpio=4&freq=1000&duty=25   PWM, or change it; either alone
+ *                                       keeps the other
+ *   POST /io?period=10000           sample every pin's history every 10 ms
+ *   POST /io/reset                  every pin back to off, and forgotten
+ *   POST /io/scope                  body: the page's scope (its own JSON), kept
+ *                                   in settings and given back with GET /io
+ *   POST /io/history?w=600          body "4:1234,5:88,7": the columns of
+ *                                   those pins since those numbers (7 alone:
+ *                                   all it has), at most w per pin, as text
+ *                                   (io_history_read; empty if none)
+ *
+ * The page keeps one history request open at a time: the device holds it
+ * until there is a new column, or HOLD_MS, so the page draws as fast as the
+ * columns come and nothing queues. A WebSocket would save each request's
+ * overhead, but BitBang's HTTP bridge on the device carries HTTP and the
+ * console, not an app's WebSockets (bitbang_httpd.c, where a stream's type
+ * is dispatched). The column numbers go in the body because the bridge takes
+ * a URL of at most 512 bytes, which 40 pins' numbers come close to.
+ *
+ * The settings (an application's keys have no dot):
+ *
+ *   reserved   the board's wired pins, a list like "2,4,12-15". The web
+ *              installer stores it from the board picked; for an idf.py
+ *              build it is empty unless set on the settings page. Board
+ *              configuration, so Restore defaults keeps it. Read once, at
+ *              startup: a change takes effect at the next restart.
+ *   restore    put the pins back at startup as they were last set. On.
+ *   p0..p48    how each pin was last set (io_pins_describe), kept after
+ *              every change from the page. Hidden.
+ *   channels, tdiv, trig_mode, trig_src, trig_edge, trig_pos
+ *              the page's scope, so it follows the device and not the
+ *              browser. Hidden.
+ *
+ * Each value short: the settings module keeps at most 31 characters of one,
+ * which is why the scope is six settings and the pins one each, not a blob.
+ */
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "esp_app_desc.h"
+#include "esp_heap_caps.h"
+#include "esp_http_server.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "nvs_flash.h"
+
+#include "bitbang.h"
+#include "bitbang_settings.h"
+#include "io_history.h"
+#include "io_pins.h"
+
+static const char *TAG = "bitbang_io";
+
+/* -- the page -- */
+
+extern const char index_html_start[] asm("_binary_index_html_start");
+extern const char index_html_end[]   asm("_binary_index_html_end");
+
+static volatile bool s_ready;       /* io_pins_init has run */
+
+static bool s_restore = true;       /* the `restore` setting */
+
+/* The scope's settings, and the pins': with the SETTINGS table, below. */
+static cJSON *scope_json(void);
+static void pins_changed(int gpio);
+static esp_err_t scope_from(const cJSON *o, char *err, size_t errlen);
+static esp_err_t bad(httpd_req_t *req, const char *why);
+
+static esp_err_t root_get(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "text/html");
+    return httpd_resp_send(req, index_html_start, index_html_end - index_html_start);
+}
+
+static esp_err_t send_json(httpd_req_t *req, cJSON *o)
+{
+    char *s = cJSON_PrintUnformatted(o);
+    cJSON_Delete(o);
+    if (s == NULL) {
+        return httpd_resp_send_500(req);
+    }
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    esp_err_t err = httpd_resp_sendstr(req, s);
+    free(s);
+    return err;
+}
+
+static esp_err_t io_get(httpd_req_t *req)
+{
+    if (!s_ready) {
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        return httpd_resp_sendstr(req, "starting");
+    }
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "chip", CONFIG_IDF_TARGET);
+    cJSON_AddItemToObject(o, "scope", scope_json());
+    cJSON_AddBoolToObject(o, "restore", s_restore);
+    cJSON_AddItemToObject(o, "pins", io_pins_state());
+    return send_json(req, o);
+}
+
+/* POST /io/reset: every pin that was set goes back to off -- undriven, no
+ * pull, out of PWM -- and what was kept of it with it, so a restart doesn't
+ * bring it back. */
+static esp_err_t reset_post(httpd_req_t *req)
+{
+    if (!s_ready) {
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        return httpd_resp_sendstr(req, "starting");
+    }
+    int n = 0;
+    for (int g = 0; g < 64; g++) {
+        char now[IO_PIN_TEXT_MAX];
+        io_pins_describe(g, now, sizeof now);
+        if (now[0] == '\0') {
+            continue;               /* off already, or not offered */
+        }
+        if (io_pins_set_mode(g, IO_MODE_OFF) == ESP_OK) {
+            n++;
+        }
+        pins_changed(g);
+    }
+    ESP_LOGI(TAG, "reset %d pins", n);
+    return io_get(req);
+}
+
+/* POST /io/scope: the page's scope -- its channels, timebase and trigger --
+ * as {"channels":"4,5","tdiv":"0.5","trig_mode":"auto","trig_src":4,
+ * "trig_edge":"rising","trig_pos":10}, any of them. Each is a setting, so it
+ * follows the device rather than the browser. */
+static esp_err_t scope_post(httpd_req_t *req)
+{
+    char body[256];
+    if (req->content_len >= sizeof(body)) {
+        return bad(req, "too long");
+    }
+    int len = 0;
+    while (len < (int) req->content_len) {
+        int r = httpd_req_recv(req, body + len, req->content_len - len);
+        if (r <= 0) {
+            return ESP_FAIL;
+        }
+        len += r;
+    }
+    body[len] = '\0';
+    cJSON *o = cJSON_Parse(body);
+    if (!cJSON_IsObject(o)) {
+        cJSON_Delete(o);
+        return bad(req, "a JSON object");
+    }
+    char err[BITBANG_SETTINGS_ERR_MAX];
+    esp_err_t e = scope_from(o, err, sizeof err);
+    cJSON_Delete(o);
+    if (e != ESP_OK) {
+        return bad(req, err);
+    }
+    return httpd_resp_sendstr(req, "{}");
+}
+
+static esp_err_t bad(httpd_req_t *req, const char *why)
+{
+    httpd_resp_set_status(req, "400 Bad Request");
+    return httpd_resp_sendstr(req, why);
+}
+
+static esp_err_t io_post(httpd_req_t *req)
+{
+    if (!s_ready) {
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        return httpd_resp_sendstr(req, "starting");
+    }
+    char q[96], v[24];
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) != ESP_OK) {
+        return bad(req, "gpio= is missing");
+    }
+    if (httpd_query_key_value(q, "gpio", v, sizeof(v)) != ESP_OK) {
+        /* Only a period may be for every pin. */
+        if (httpd_query_key_value(q, "period", v, sizeof(v)) != ESP_OK) {
+            return bad(req, "gpio= is missing");
+        }
+        strcpy(v, "-1");
+    }
+    int gpio = atoi(v);
+    esp_err_t err;
+    char f[12] = "", d[8] = "";
+    if (httpd_query_key_value(q, "period", f, sizeof(f)) == ESP_OK) {
+        /* One period for every pin; a gpio= with it is ignored. */
+        io_history_set_period((uint32_t) strtoul(f, NULL, 10));
+        return io_get(req);
+    }
+    bool has_f = httpd_query_key_value(q, "freq", f, sizeof(f)) == ESP_OK;
+    bool has_d = httpd_query_key_value(q, "duty", d, sizeof(d)) == ESP_OK;
+    if (has_f || has_d) {
+        /* freq= and duty= make the pin PWM, or change a PWM pin's. */
+        err = io_pins_set_pwm(gpio, has_f ? (uint32_t) strtoul(f, NULL, 10) : 0,
+                              has_d ? atoi(d) : -1);
+        if (err == ESP_ERR_INVALID_ARG) {
+            return bad(req, "freq is 10 to 40000 Hz and duty 0 to 100, on a pin "
+                            "that can drive");
+        }
+    } else if (httpd_query_key_value(q, "mode", v, sizeof(v)) == ESP_OK) {
+        int mode = io_mode_parse(v);
+        if (mode < 0) {
+            return bad(req, "no such mode");
+        }
+        err = io_pins_set_mode(gpio, (io_mode_t) mode);
+    } else if (httpd_query_key_value(q, "level", v, sizeof(v)) == ESP_OK) {
+        err = io_pins_write(gpio, atoi(v));
+    } else {
+        return bad(req, "mode=, level=, freq= or duty= is missing");
+    }
+    if (err == ESP_ERR_NOT_FOUND) {
+        httpd_resp_set_status(req, "409 Conflict");
+        return httpd_resp_sendstr(req, "PWM is full: 8 pins at once, at no more "
+                                       "than 4 different frequencies");
+    }
+    if (err == ESP_ERR_INVALID_ARG) {
+        return bad(req, "that pin isn't offered, or can't take that mode");
+    }
+    if (err == ESP_ERR_INVALID_STATE) {
+        return bad(req, "that pin isn't an output");
+    }
+    if (err != ESP_OK) {
+        return httpd_resp_send_500(req);
+    }
+    pins_changed(gpio);
+    return io_get(req);
+}
+
+#define HOLD_MS 250             /* longest a history request waits */
+
+static TaskHandle_t s_httpd_task;   /* for the stack report */
+
+/* "4:1234,5:88,7" into have[]: a pin with its next column's number, or
+ * alone for one the reader has nothing of yet (-1). A pin not named isn't
+ * wanted (-2). */
+static void parse_have(const char *s, int64_t have[64])
+{
+    for (int g = 0; g < 64; g++) {
+        have[g] = -2;
+    }
+    while (*s) {
+        char *end;
+        long g = strtol(s, &end, 10);
+        if (end == s) {
+            return;
+        }
+        long long n = -1;
+        if (*end == ':') {
+            s = end + 1;
+            n = strtoll(s, &end, 10);
+            if (end == s || n < 0) {
+                return;
+            }
+        }
+        if (g >= 0 && g < 64) {
+            have[g] = n;
+        }
+        if (*end != ',') {
+            return;
+        }
+        s = end + 1;
+    }
+}
+
+static esp_err_t history_post(httpd_req_t *req)
+{
+    if (!s_ready) {
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        return httpd_resp_sendstr(req, "starting");
+    }
+    s_httpd_task = xTaskGetCurrentTaskHandle();
+    /* A long wait since the last request means the page fell behind: say
+     * how long, to find what holds it up. */
+    static int64_t s_last;
+    int64_t now = esp_timer_get_time();
+    if (s_last && now - s_last > 150000) {
+        ESP_LOGW(TAG, "history: %lld ms since the last request",
+                 (long long) ((now - s_last) / 1000));
+    }
+    s_last = now;
+    /* Off the stack: this runs on the HTTP server's task. */
+    const size_t cap = 1024;
+    if (req->content_len >= cap) {
+        return bad(req, "too many pins in the body");
+    }
+    char *body = malloc(cap);
+    if (body == NULL) {
+        return httpd_resp_send_500(req);
+    }
+    int len = 0;
+    while (len < (int) req->content_len) {
+        int r = httpd_req_recv(req, body + len, req->content_len - len);
+        if (r <= 0) {
+            free(body);
+            return ESP_FAIL;
+        }
+        len += r;
+    }
+    body[len] = '\0';
+    int64_t have[64];
+    parse_have(body, have);
+    free(body);
+
+    char q[32], v[8];
+    int w = IO_HISTORY_COLS;
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK &&
+        httpd_query_key_value(q, "w", v, sizeof(v)) == ESP_OK) {
+        w = atoi(v);
+    }
+    /* Held until something is new: one request open at a time, answered
+     * as soon as there is a column to draw. */
+    char *s;
+    size_t n = 0;
+    for (int waited = 0; (s = io_history_read(have, w, &n)) == NULL && waited < HOLD_MS;
+         waited += 10) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    httpd_resp_set_type(req, "text/plain");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    esp_err_t err = httpd_resp_send(req, s ? s : "", s ? (ssize_t) n : 0);
+    free(s);
+    return err;
+}
+
+static httpd_handle_t page_start(void)
+{
+    httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
+    cfg.max_uri_handlers = 6;
+    /* BitBang's bridge runs the handlers on this task, and the history's
+     * formats a reply and logs on top of its own frame: the default 4 KB
+     * overflowed (a crash inside a log call, with nothing on the canary). */
+    cfg.stack_size = 8192;
+    httpd_handle_t server = NULL;
+    ESP_ERROR_CHECK(httpd_start(&server, &cfg));
+    const httpd_uri_t uris[] = {
+        { .uri = "/",   .method = HTTP_GET,  .handler = root_get },
+        { .uri = "/io", .method = HTTP_GET,  .handler = io_get },
+        { .uri = "/io", .method = HTTP_POST, .handler = io_post },
+        { .uri = "/io/history", .method = HTTP_POST, .handler = history_post },
+        { .uri = "/io/scope", .method = HTTP_POST, .handler = scope_post },
+        { .uri = "/io/reset", .method = HTTP_POST, .handler = reset_post },
+    };
+    for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {
+        ESP_ERROR_CHECK(httpd_register_uri_handler(server, &uris[i]));
+    }
+    return server;
+}
+
+/* -- the settings -- */
+
+static char s_reserved[96];
+
+static const char *reserved_get(void) { return s_reserved; }
+
+static esp_err_t reserved_set(const char *v, char *err, size_t errlen)
+{
+    uint64_t mask;
+    if (strlen(v) >= sizeof(s_reserved) ||
+        io_pins_parse_list(v, &mask) != ESP_OK) {
+        snprintf(err, errlen, "a list of GPIO numbers, like 2,4,12-15");
+        return ESP_ERR_INVALID_ARG;
+    }
+    strcpy(s_reserved, v);
+    return ESP_OK;
+}
+
+static bool restore_get(void) { return s_restore; }
+
+static esp_err_t restore_set(bool v, char *err, size_t errlen)
+{
+    s_restore = v;
+    return ESP_OK;
+}
+
+/* The scope's settings, which the page sets (POST /io/scope) and is given
+ * back (GET /io). Each short and typed: the settings module keeps a value of
+ * at most 31 characters. */
+static const char *const TRIG_MODES[] = { "off", "auto", "normal", "single", NULL };
+static const char *const TRIG_EDGES[] = { "rising", "falling", "either", NULL };
+static char s_channels[32];         /* "4,5,13", in the scope's order */
+static char s_tdiv[16] = "0.5";      /* seconds a division, as the page writes it */
+static const char *s_trig_mode = "auto";
+static const char *s_trig_edge = "rising";
+static long s_trig_src = -1;
+static long s_trig_pos = 10;
+
+static const char *channels_get(void) { return s_channels; }
+static esp_err_t channels_set(const char *v, char *err, size_t errlen)
+{
+    if (strlen(v) >= sizeof(s_channels) || strspn(v, "0123456789,") != strlen(v)) {
+        snprintf(err, errlen, "GPIO numbers with commas, like 4,5,13");
+        return ESP_ERR_INVALID_ARG;
+    }
+    strcpy(s_channels, v);
+    return ESP_OK;
+}
+/* Seconds as text: 0.0005 to 18000 (5 h) is more than a long's microseconds
+ * hold. */
+#define TDIV_MIN_S 0.0005
+#define TDIV_MAX_S 18000.0
+static const char *tdiv_get(void) { return s_tdiv; }
+static esp_err_t tdiv_set(const char *v, char *err, size_t errlen)
+{
+    char *end;
+    double s = strtod(v, &end);
+    if (end == v || *end != '\0' || strlen(v) >= sizeof(s_tdiv) ||
+        !(s >= TDIV_MIN_S && s <= TDIV_MAX_S)) {
+        snprintf(err, errlen, "seconds a division, 0.0005 to 18000");
+        return ESP_ERR_INVALID_ARG;
+    }
+    strcpy(s_tdiv, v);
+    return ESP_OK;
+}
+static long tsrc_get(void) { return s_trig_src; }
+static esp_err_t tsrc_set(long v, char *err, size_t errlen) { s_trig_src = v; return ESP_OK; }
+static long tpos_get(void) { return s_trig_pos; }
+static esp_err_t tpos_set(long v, char *err, size_t errlen) { s_trig_pos = v; return ESP_OK; }
+
+/* An ENUM's setter is given one of its choices; keep that choice's own
+ * string, which outlives the call. */
+static const char *choice(const char *const *list, const char *v)
+{
+    for (; *list; list++) {
+        if (strcmp(*list, v) == 0) {
+            return *list;
+        }
+    }
+    return NULL;
+}
+static const char *tmode_get(void) { return s_trig_mode; }
+static esp_err_t tmode_set(const char *v, char *err, size_t errlen)
+{
+    const char *c = choice(TRIG_MODES, v);
+    if (c == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    s_trig_mode = c;
+    return ESP_OK;
+}
+static const char *tedge_get(void) { return s_trig_edge; }
+static esp_err_t tedge_set(const char *v, char *err, size_t errlen)
+{
+    const char *c = choice(TRIG_EDGES, v);
+    if (c == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    s_trig_edge = c;
+    return ESP_OK;
+}
+
+/* How each pin was last set from the page, one setting a pin ("p4":
+ * "pwm:1000:50"), for `restore` to put back. The settings module's getters
+ * and setters take no argument, so each pin has its own pair, written by
+ * PIN_FNS. Declared for GPIO 0 to 48, the most either chip has; a pin this
+ * chip lacks is never offered, so never written. */
+#define PIN_KEYS 49
+static char s_pin_text[PIN_KEYS][IO_PIN_TEXT_MAX];
+
+static esp_err_t pin_text_set(int g, const char *v, char *err, size_t errlen)
+{
+    if (strlen(v) >= IO_PIN_TEXT_MAX) {
+        snprintf(err, errlen, "too long");
+        return ESP_ERR_INVALID_ARG;
+    }
+    strcpy(s_pin_text[g], v);
+    return ESP_OK;
+}
+
+#define PIN_FNS(n) \
+    static const char *pin##n##_get(void) { return s_pin_text[n]; } \
+    static esp_err_t pin##n##_set(const char *v, char *e, size_t el) \
+    { return pin_text_set(n, v, e, el); }
+#define PIN_ROW(n) \
+    { .key = "p" #n, .type = BITBANG_SETTING_STR, .group = "I/O", \
+      .name = "GPIO " #n " as last set", .defval = "", .maxlen = IO_PIN_TEXT_MAX - 1, \
+      .get_str = pin##n##_get, .set_str = pin##n##_set, .refine = hidden },
+#define EACH_PIN(X) \
+    X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(9) X(10) X(11) X(12) \
+    X(13) X(14) X(15) X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23) X(24) \
+    X(25) X(26) X(27) X(28) X(29) X(30) X(31) X(32) X(33) X(34) X(35) X(36) \
+    X(37) X(38) X(39) X(40) X(41) X(42) X(43) X(44) X(45) X(46) X(47) X(48)
+EACH_PIN(PIN_FNS)
+
+/* The scope's and the pins' settings are the I/O page's to write, not the
+ * settings page's to show: kept, exported and reset like any setting, but
+ * not drawn. */
+static void hidden(bitbang_setting_view_t *v)
+{
+    v->visible = false;
+}
+
+#define SCOPE_ROW(k, t, ...) \
+    { .key = k, .type = t, .group = "I/O", .refine = hidden, __VA_ARGS__ },
+
+static const bitbang_setting_t SETTINGS[] = {
+    {
+        .key = "reserved", .type = BITBANG_SETTING_STR, .group = "I/O",
+        .name = "Board's wired pins",
+        .hint = "Pins this board has wired to something (a camera, an SD "
+                "card), which the I/O page shows but doesn't offer: like "
+                "2,4,12-15. The web installer sets it for the board picked. "
+                "Takes effect at the next restart",
+        .defval = "", .config = true,
+        .get_str = reserved_get, .set_str = reserved_set,
+    },
+    {
+        /* On, as asked for; it can be turned off here. An output that was
+         * high comes back high after a restart, whatever is wired to it. */
+        .key = "restore", .type = BITBANG_SETTING_BOOL, .group = "I/O",
+        .name = "Restore pins at startup",
+        .hint = "On: the modes, outputs and PWM set on the I/O page come back "
+                "after a restart -- so an output that was high comes back high "
+                "by itself. Off: every pin starts as reset leaves it, driven "
+                "by nothing",
+        .defval = "true",
+        .get_bool = restore_get, .set_bool = restore_set,
+    },
+    SCOPE_ROW("channels", BITBANG_SETTING_STR, .name = "Scope channels",
+              .defval = "", .maxlen = sizeof(s_channels) - 1,
+              .get_str = channels_get, .set_str = channels_set)
+    SCOPE_ROW("tdiv", BITBANG_SETTING_STR, .name = "Scope time per division",
+              .unit = "s", .defval = "0.5", .maxlen = sizeof(s_tdiv) - 1,
+              .get_str = tdiv_get, .set_str = tdiv_set)
+    SCOPE_ROW("trig_mode", BITBANG_SETTING_ENUM, .name = "Trigger mode",
+              .choices = TRIG_MODES, .defval = "auto",
+              .get_str = tmode_get, .set_str = tmode_set)
+    SCOPE_ROW("trig_src", BITBANG_SETTING_INT, .name = "Trigger channel",
+              .min = -1, .max = 63, .defval = "-1",
+              .get_int = tsrc_get, .set_int = tsrc_set)
+    SCOPE_ROW("trig_edge", BITBANG_SETTING_ENUM, .name = "Trigger edge",
+              .choices = TRIG_EDGES, .defval = "rising",
+              .get_str = tedge_get, .set_str = tedge_set)
+    SCOPE_ROW("trig_pos", BITBANG_SETTING_INT, .name = "Trigger delay",
+              .unit = "%", .min = 0, .max = 100, .defval = "10",
+              .get_int = tpos_get, .set_int = tpos_set)
+    EACH_PIN(PIN_ROW)
+};
+
+/* The scope's settings, by the names the page uses for them. */
+static const char *const SCOPE_KEYS[] = {
+    "channels", "tdiv", "trig_mode", "trig_src", "trig_edge", "trig_pos",
+};
+
+static cJSON *scope_json(void)
+{
+    cJSON *o = cJSON_CreateObject();
+    for (size_t i = 0; i < sizeof SCOPE_KEYS / sizeof SCOPE_KEYS[0]; i++) {
+        cJSON *v = bitbang_settings_get(SCOPE_KEYS[i]);
+        if (v != NULL) {
+            cJSON_AddItemToObject(o, SCOPE_KEYS[i], v);
+        }
+    }
+    return o;
+}
+
+/* Each one present, through the settings module: checked against its
+ * declaration, and saved a moment after the last change. */
+static esp_err_t scope_from(const cJSON *o, char *err, size_t errlen)
+{
+    for (size_t i = 0; i < sizeof SCOPE_KEYS / sizeof SCOPE_KEYS[0]; i++) {
+        const cJSON *v = cJSON_GetObjectItemCaseSensitive(o, SCOPE_KEYS[i]);
+        if (v == NULL) {
+            continue;
+        }
+        esp_err_t e = bitbang_settings_set(SCOPE_KEYS[i], v, err, errlen);
+        if (e != ESP_OK) {
+            return e;
+        }
+    }
+    return ESP_OK;
+}
+
+/* After a pin is changed from the page: kept as its setting, so a restart
+ * can put it back. The settings module saves a moment after the last
+ * change, so a slider dragged across is one write to flash. */
+static void pins_changed(int gpio)
+{
+    if (gpio < 0 || gpio >= PIN_KEYS) {
+        return;
+    }
+    char now[IO_PIN_TEXT_MAX];
+    io_pins_describe(gpio, now, sizeof now);
+    if (strcmp(now, s_pin_text[gpio]) == 0) {
+        return;
+    }
+    char key[8], err[BITBANG_SETTINGS_ERR_MAX];
+    snprintf(key, sizeof key, "p%d", gpio);
+    cJSON *v = cJSON_CreateString(now);
+    if (bitbang_settings_set(key, v, err, sizeof err) != ESP_OK) {
+        ESP_LOGW(TAG, "GPIO %d not kept: %s", gpio, err);
+    }
+    cJSON_Delete(v);
+}
+
+/* At startup, with `restore` on: every pin as it was last set. */
+static void pins_restore(void)
+{
+    int n = 0;
+    for (int g = 0; g < PIN_KEYS; g++) {
+        if (s_pin_text[g][0] == '\0') {
+            continue;
+        }
+        esp_err_t err = io_pins_restore(g, s_pin_text[g]);
+        if (err == ESP_OK) {
+            n++;
+        } else {
+            ESP_LOGW(TAG, "GPIO %d not restored (%s): %s", g, s_pin_text[g],
+                     esp_err_to_name(err));
+        }
+    }
+    ESP_LOGI(TAG, "%d pins restored", n);
+}
+
+/* -- startup -- */
+
+static void heap_report(void)
+{
+    ESP_LOGI(TAG, "heap: internal %u/%u free (low %u) | psram %u/%u free (low %u)",
+             (unsigned) heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned) heap_caps_get_total_size(MALLOC_CAP_INTERNAL),
+             (unsigned) heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned) heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+             (unsigned) heap_caps_get_total_size(MALLOC_CAP_SPIRAM),
+             (unsigned) heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM));
+    if (s_httpd_task != NULL) {
+        ESP_LOGI(TAG, "httpd stack: %u of 8192 bytes free at worst",
+                 (unsigned) uxTaskGetStackHighWaterMark(s_httpd_task));
+    }
+    if (s_ready) {
+        io_history_stats_t st;
+        io_history_stats(&st);
+        float mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ;
+        ESP_LOGI(TAG, "sampling: tick %u us, %u ticks; work %.2f us average, %.2f at "
+                 "most; waiting for the lock %.2f us average, %.2f at most; "
+                 "%u slots filled for late ticks, longest gap %.1f us",
+                 (unsigned) st.tick_us, (unsigned) st.ticks, st.work_avg / mhz,
+                 st.work_max / mhz, st.wait_avg / mhz, st.wait_max / mhz,
+                 (unsigned) st.late, st.gap_max / mhz);
+    }
+}
+
+void app_main(void)
+{
+    /* This program keeps only BitBang's own data in NVS -- its identity and
+     * settings -- so it may erase a partition it can't read. */
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        ESP_ERROR_CHECK(nvs_flash_init());
+    }
+
+    const esp_app_desc_t *desc = esp_app_get_description();
+    ESP_LOGI(TAG, "BitBang I/O %s", desc->version);
+
+    bitbang_config_t cfg = BITBANG_CONFIG_DEFAULT();
+    ESP_ERROR_CHECK(bitbang_init(&cfg));             /* returns with an address */
+
+    httpd_handle_t page = page_start();
+    ESP_ERROR_CHECK(bitbang_settings_register(SETTINGS,
+                                              sizeof SETTINGS / sizeof SETTINGS[0],
+                                              BITBANG_SETTINGS_INIT_AS_FOUND));
+    ESP_ERROR_CHECK(bitbang_start(page));
+
+    /* The scope asks for history 10 to 20 times a second, and BitBang's
+     * bridge logs about six lines for every request: measured at 92 lines,
+     * 9.4 KB, a second -- 82% of the console's 115200 baud, where a task
+     * that logs waits its turn for the port. Their warnings still show. */
+    static const char *const CHATTY[] = {
+        "bitbang_signaling_if", "bb_direct", "bitbang_httpd",
+    };
+    for (size_t i = 0; i < sizeof CHATTY / sizeof CHATTY[0]; i++) {
+        bitbang_settings_log_pin(CHATTY[i], ESP_LOG_WARN);
+    }
+
+    /* The page answers 503 until this has run. */
+    io_pins_config_t io = { 0 };
+    if (io_pins_parse_list(s_reserved, &io.board_reserved) != ESP_OK) {
+        ESP_LOGW(TAG, "reserved \"%s\" isn't a pin list; ignored", s_reserved);
+    }
+    ESP_ERROR_CHECK(io_pins_init(&io));
+    ESP_ERROR_CHECK(io_history_init(io_pins_offered()));
+    if (s_restore) {
+        pins_restore();
+    }
+    s_ready = true;
+
+    while (1) {
+        heap_report();
+        vTaskDelay(pdMS_TO_TICKS(30000));
+    }
+}

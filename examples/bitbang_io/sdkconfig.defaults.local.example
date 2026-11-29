@@ -1,0 +1,6 @@
+CONFIG_BITBANG_WIFI_SSID="myssid"
+CONFIG_BITBANG_WIFI_PASSWORD="mypassword"
+
+# Development against the test server instead of the default. Leave this out
+# unless you are working on BitBang itself.
+# CONFIG_BITBANG_SERVER="test.bitba.ng"

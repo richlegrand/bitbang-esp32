@@ -1,0 +1,972 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Waveforms</title>
+<style>
+  /* Dark always, like a scope's screen, whatever the system's setting. */
+  :root { color-scheme: dark; background: #000; color: #e8e8e8;
+          --line: #8884; --grid: #8889; --muted: #888;
+          --warn: #b86e00; --accent: #0b62d6; accent-color: var(--accent); }
+  body { font: 15px/1.45 system-ui, sans-serif; margin: 0; padding: 1rem;
+         background: #000; }
+  /* An open list: the browser's highlight under the pointer and nothing
+   * else -- the chosen item not marked apart. Where the browser draws the
+   * list itself (a phone's picker) this is ignored. */
+  option, option:checked { background: #000; color: #e8e8e8; }
+  h1 { font-size: 1.3rem; margin: 0 0 .25rem; }
+  h2 { font-size: 1rem; margin: 0; }
+  .pinshead button { font: inherit; }
+  .pinshead { display: flex; gap: 1rem; align-items: baseline; flex-wrap: wrap;
+              margin: 1.25rem 0 .25rem; font-size: .85rem; }
+  .top { display: flex; justify-content: space-between; align-items: baseline;
+         gap: 1rem; flex-wrap: wrap; }
+  .controls { display: flex; gap: .4rem 1rem; align-items: center; flex-wrap: wrap;
+              font-size: .85rem; margin: .35rem 0; }
+  .controls label { display: flex; gap: .3rem; align-items: center; }
+  /* The trigger's controls, read as one phrase: "Trigger auto rising on
+   * GPIO 4 [Stop] triggered". */
+  .controls .group { display: flex; gap: .4rem; align-items: center; flex-wrap: wrap; }
+  #tState { color: var(--muted); font-size: .8rem; }
+  .controls select, .controls button { font: inherit; }
+  #tPos { width: 8rem; }
+  #status { color: var(--muted); font-size: .85rem; min-height: 1.2em; }
+
+  /* The scope: a lane per channel, its pin picker beside it, and one more
+   * lane at the bottom to add the next. */
+  #scope { border: 1px solid var(--line); border-radius: .3rem; overflow: hidden; }
+  .lane { display: flex; align-items: stretch; border-bottom: 1px solid var(--line); }
+  .lane:last-child { border-bottom: 0; }
+  .lane select { flex: none; width: 7.5rem; font: inherit; font-size: .85rem;
+                 border: 0; border-right: 1px solid var(--line); border-radius: 0;
+                 background: transparent; color: inherit; padding: 0 .3rem; }
+  .lane canvas { flex: 1; min-width: 0; height: 3rem; display: block; }
+  .lane.add canvas { height: 1.6rem; }
+  #scale { display: flex; justify-content: space-between; color: var(--muted);
+           font-size: .75rem; padding: .15rem 0 0 7.5rem; }
+
+  table { width: 100%; border-collapse: collapse; margin-top: .25rem; }
+  th { text-align: left; font-weight: 600; font-size: .8rem; color: var(--muted);
+       border-bottom: 1px solid var(--line); padding: .3rem .4rem; }
+  td { border-bottom: 1px solid var(--line); padding: .35rem .4rem;
+       vertical-align: middle; }
+  td.gpio { font-variant-numeric: tabular-nums; width: 3.5rem; white-space: nowrap; }
+  /* The pin's color on the scope. */
+  td.gpio::before { content: ""; display: inline-block; width: .6rem; height: .6rem;
+                    border-radius: 50%; background: var(--c); margin-right: .35rem; }
+  tr.taken td.gpio::before { visibility: hidden; }
+  tr.taken td { color: var(--muted); }
+  .why { font-size: .85rem; }
+  .strap { color: var(--warn); cursor: help; margin-left: .2rem; }
+  td select { font: inherit; padding: .15rem; max-width: 100%; }
+  /* An output is blue either way: LOW a tint, HIGH solid. */
+  button.lvl { font: inherit; min-width: 4.2rem; padding: .2rem .6rem;
+               border: 1px solid var(--accent); border-radius: .4rem;
+               background: color-mix(in srgb, var(--accent) 14%, transparent);
+               color: var(--accent); font-weight: 600; cursor: pointer; }
+  button.lvl.on { background: var(--accent); border-color: var(--accent);
+                  color: #fff; }
+  .level { font-weight: 600; font-variant-numeric: tabular-nums; color: var(--accent); }
+  .level.off { font-weight: 400; color: var(--muted); }
+  .ago { color: var(--muted); font-size: .8rem; margin-left: .35rem; }
+  .pwm { display: inline-flex; flex-wrap: wrap; gap: .2rem .8rem; align-items: center; }
+  .nowrap { white-space: nowrap; }
+  a { color: var(--accent); }
+</style>
+
+<div class="top">
+  <h1>Waveforms</h1>
+</div>
+
+<div class="controls">
+  <label>Time/div <select id="tdiv"></select></label>
+  <span class="group">
+    <label>Trigger <select id="tMode">
+      <option value="off">off</option><option value="auto">auto</option>
+      <option value="normal">normal</option><option value="single">single</option>
+    </select></label>
+    <select id="tEdge" aria-label="Trigger edge">
+      <option value="rising">rising</option><option value="falling">falling</option>
+      <option value="either">either edge</option>
+    </select>
+    <label>on <select id="tSrc" aria-label="Trigger channel"></select></label>
+    <button id="tRun">Stop</button>
+    <span id="tState"></span>
+  </span>
+</div>
+<div class="controls">
+  <label>Delay <input id="tPos" type="range" min="0" max="100" step="1"></label>
+  <span id="tPosText" class="ago"></span>
+</div>
+<div id="scope"></div>
+<div id="scale"></div>
+
+<div class="pinshead">
+  <h2>Pins</h2>
+  <button id="resetPins" title="Every pin back to off: undriven, no pull, out of PWM. What was kept of them is forgotten, so a restart doesn't bring them back.">Reset pins</button>
+  <label title="On: the modes, outputs and PWM set here come back after a restart, so an output that was high comes back high by itself. Off: every pin starts undriven.">
+    <input type="checkbox" id="restore"> Restore pins at startup</label>
+</div>
+<div id="status">Connecting...</div>
+<table>
+  <thead><tr><th>GPIO</th><th>Mode</th><th>Value</th></tr></thead>
+  <tbody id="pins"></tbody>
+</table>
+
+<script>
+'use strict';
+// /io (modes, PWM) is asked for once a second, and after every change. The
+// scope's history is its own loop, one request open at a time, which the
+// device holds until it has a new column, and only for the pins on the
+// scope -- so the lanes move as fast as columns come.
+const POLL_MS = 1000;
+const MODES = [
+  ['off', 'Off'], ['input', 'Input'], ['input_pullup', 'Input, pull-up'],
+  ['input_pulldown', 'Input, pull-down'], ['output', 'Output'], ['pwm', 'PWM'],
+];
+const FREQ_MIN = 10, FREQ_MAX = 40000;
+const DIVS = 10;
+const TDIVS = [[0.0005, '0.5 ms'], [0.001, '1 ms'], [0.002, '2 ms'], [0.005, '5 ms'], [0.01, '10 ms'], [0.02, '20 ms'], [0.05, '50 ms'], [0.1, '100 ms'], [0.2, '200 ms'],
+               [0.5, '500 ms'], [1, '1 s'], [2, '2 s'], [5, '5 s'], [10, '10 s'],
+               [30, '30 s'], [60, '1 min'], [120, '2 min'], [300, '5 min'],
+               [600, '10 min'], [1800, '30 min'], [3600, '1 h'], [7200, '2 h'],
+               [18000, '5 h']];
+const TDIV_DEFAULT = 0.5;
+// Columns across at most: two screens must fit in what the device sends at
+// once (its 2048 kept, less 128 it keeps clear of the column being written).
+const MAX_COLS = 896;
+const PERIOD_MIN = 20;          // us: the device's fastest sampling
+const $ = id => document.getElementById(id);
+const $pins = $('pins'), $status = $('status'), $scope = $('scope'), $scale = $('scale');
+const $tdiv = $('tdiv'), $tMode = $('tMode'), $tSrc = $('tSrc'), $tEdge = $('tEdge');
+const $tRun = $('tRun'), $tState = $('tState'), $tPos = $('tPos'), $tPosText = $('tPosText');
+const rows = new Map();        // gpio -> the pin's row in the table
+const hist = new Map();        // gpio -> a channel's history, in scope order
+let offered = [];              // the pins a channel can be
+let busy = false;
+// Columns across the scope: one a pixel, unless the timebase is too fast
+// for that -- then as many as the device's fastest sampling gives, each
+// drawn wider. At least MIN_COLS, or the timebase isn't offered -- or on a
+// scope narrower than that (a phone), as many as it has pixels.
+let PX = 0;                    // the scope's width in pixels, capped
+let COLS = 0;                  // columns across at this timebase
+let started = false;
+const MIN_COLS = 200;
+const colsFor = v => Math.min(PX, Math.floor(DIVS * v * 1e6 / PERIOD_MIN));
+const tooFast = v => colsFor(v) < Math.min(MIN_COLS, PX);
+let tdiv = TDIV_DEFAULT;
+
+function el(tag, props, ...kids) {
+  const e = Object.assign(document.createElement(tag), props || {});
+  for (const k of kids) e.append(k);
+  return e;
+}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+// Each offered pin's color, the same wherever it is drawn: eight hues, in
+// turn down the offered pins and round again, so the pins listed next to
+// each other differ. Mid-tones, legible on light and dark. A pin not
+// offered has none.
+const COLORS = ['#e03131', '#1c7ed6', '#2f9e44', '#e8590c',
+                '#ae3ec9', '#0c8599', '#d6336c', '#f08c00'];
+const colorOf = g => {
+  const i = offered.indexOf(g);
+  return i < 0 ? 'transparent' : COLORS[i % COLORS.length];
+};
+const span = () => DIVS * tdiv * 1e6;          // us across the scope
+const KEEP = () => 2 * COLS;                   // columns kept per channel
+
+// Three significant figures at most: "25 us", "1.5 ms", "250 ms", "2.5 s".
+function secs(us) {
+  const s = us / 1e6, sig = v => +v.toFixed(v < 10 ? 2 : v < 100 ? 1 : 0);
+  if (us < 1000) return sig(us) + ' us';
+  if (s < 1) return sig(us / 1000) + ' ms';
+  if (s < 60) return (+s.toFixed(s < 10 ? 2 : 1)) + ' s';
+  if (s < 3600) return (+(s / 60).toFixed(1)) + ' min';
+  return (s / 3600).toFixed(1) + ' h';
+}
+
+// What the device remembers for the scope: the channels, the timebase, the
+// trigger -- six of its settings, so it is the same from any browser and
+// after a restart. Arrives with /io as those settings; sent back a moment
+// after the last change, so a run of changes is one request.
+function load(s) {
+  s = s || {};
+  return {
+    channels: String(s.channels || '').split(',').filter(Boolean).map(Number),
+    tdiv: Number(s.tdiv) > 0 ? Number(s.tdiv) : undefined,
+    trig: { mode: s.trig_mode, src: s.trig_src, edge: s.trig_edge, pos: s.trig_pos },
+  };
+}
+// scopeEpoch moves on with every change made here and when it has reached
+// the device: a poll that began before then may carry the device's settings
+// from before it, which mustn't be taken for another browser's.
+let saveTimer = 0, saving = false, scopeEpoch = 0;
+function save() {
+  clearTimeout(saveTimer);
+  scopeEpoch++;
+  saveTimer = setTimeout(() => {
+    saveTimer = 0;
+    saving = true;
+    const body = JSON.stringify({
+      channels: [...hist.keys()].join(','), tdiv: String(tdiv),
+      trig_mode: trig.mode, trig_src: trig.src ?? -1, trig_edge: trig.edge,
+      trig_pos: trig.pos,
+    });
+    fetch('/io/scope', { method: 'POST', body })
+      .catch(() => { /* next change */ })
+      .finally(() => { saving = false; scopeEpoch++; });
+  }, 500);
+}
+
+// Every browser on the device shows the same scope: when its settings, as
+// each poll brings them, differ from this page's, another browser changed
+// them, and this page follows -- the channels, the timebase, the trigger.
+// Run/Stop stays each page's own. Not while a change of this page's own is
+// on its way.
+function follow(s, epoch) {
+  if (saveTimer || saving || epoch !== scopeEpoch) return;
+  const d = load(s);
+  let rearm = false;
+  const want = d.channels.filter(g => offered.includes(g));
+  if (want.join(',') !== [...hist.keys()].join(',')) {
+    const old = new Map(hist);
+    hist.clear();
+    for (const g of want) hist.set(g, old.get(g) || { codes: [], n: null, p: 0, t: 0 });
+    if (!hist.has(trig.src)) trig.src = [...hist.keys()][0] ?? null;
+    lanes();
+    rearm = true;
+  }
+  const kept = TDIVS.find(([v]) => d.tdiv && Math.abs(v - d.tdiv) < 1e-9);
+  if (kept && kept[0] !== tdiv && !tooFast(kept[0])) {
+    tdiv = kept[0];
+    COLS = colsFor(tdiv);
+    for (const h of hist.values()) if (h.p) { followPeriod(h.p); break; }
+    $tdiv.value = tdiv;
+    scale();
+    posText();
+    rearm = true;
+  }
+  const t = d.trig;
+  if (['off', 'auto', 'normal', 'single'].includes(t.mode) && t.mode !== trig.mode) {
+    trig.mode = $tMode.value = t.mode;
+    rearm = true;
+  }
+  if (['rising', 'falling', 'either'].includes(t.edge) && t.edge !== trig.edge) {
+    trig.edge = $tEdge.value = t.edge;
+    rearm = true;
+  }
+  if (hist.has(t.src) && t.src !== trig.src) {
+    trig.src = $tSrc.value = t.src;
+    rearm = true;
+  }
+  if (t.pos >= 0 && t.pos <= 100 && t.pos !== trig.pos &&
+      document.activeElement !== $tPos) {
+    trig.pos = t.pos;
+    $tPos.value = t.pos;
+    posText();
+    drawAll();
+  }
+  if (rearm && trig.mode !== 'off' && running()) arm();
+  else if (rearm) { trigState(); drawAll(); }
+}
+
+// The device samples at one period for every browser, the one the browser
+// that last set the timebase asked for: its width's columns. A page of
+// another width takes that many columns across, each drawn at its share of
+// the width, rather than asking for its own and the two taking turns.
+function followPeriod(p) {
+  const c = Math.round(span() / p);
+  if (c < 1 || c > MAX_COLS || c === COLS) return;
+  COLS = c;
+  if (trig.mode !== 'off' && running()) arm();
+}
+
+// A refusal stays on the status line for a few seconds rather than being
+// replaced by the next poll's summary.
+let errorUntil = 0;
+function fail(msg) {
+  $status.textContent = msg;
+  errorUntil = Date.now() + 5000;
+}
+
+async function post(gpio, what) {
+  busy = true;
+  try {
+    const q = gpio === null ? what : `gpio=${gpio}&${what}`;
+    const r = await fetch(`/io?${q}`, { method: 'POST' });
+    if (!r.ok) {
+      fail(`${gpio === null ? 'Every pin' : 'GPIO ' + gpio}: ${await r.text()}`);
+      // Let the next poll put the row's controls back to what the pin is.
+      const row = rows.get(gpio);
+      if (row && row.sel) row.sel.blur();
+      return;
+    }
+    render(await r.json());
+  } catch (e) {
+    fail('Not reachable: ' + e.message);
+  } finally {
+    busy = false;
+  }
+}
+
+/* -- the pin table -- */
+
+function build(p) {
+  const tr = el('tr');
+  // ESP-IDF's pins come as runs: "6-11".
+  const gpio = el('td', { className: 'gpio',
+                          textContent: p.to !== undefined ? `${p.gpio}-${p.to}` : p.gpio });
+  gpio.style.setProperty('--c', colorOf(p.gpio));
+  // The note in a tooltip, and on the status line when tapped: a phone has
+  // no hover.
+  if (p.strap) gpio.append(el('span', { className: 'strap', title: p.strap,
+                                        textContent: '⚠',
+                                        onclick: () => fail(`GPIO ${p.gpio}: ${p.strap}`) }));
+  tr.append(gpio);
+  const r = { tr, gpio: p.gpio };
+  rows.set(p.gpio, r);
+  if (p.why) {
+    tr.className = 'taken';
+    tr.append(el('td', { className: 'why', colSpan: 2, textContent: p.why }));
+    return r;
+  }
+  const sel = el('select', { 'aria-label': `GPIO ${p.gpio} mode` });
+  for (const [v, label] of MODES) {
+    if ((v === 'output' || v === 'pwm') && !p.out) continue;
+    if (v.startsWith('input_') && !p.pulls) continue;
+    sel.append(el('option', { value: v, textContent: label }));
+  }
+  // A strapping pin's note under its mode is the warning; no dialog.
+  sel.onchange = () => post(p.gpio, 'mode=' + sel.value);
+  const modeTd = el('td', {}, sel);
+  r.sel = sel;
+  r.value = el('td');
+  tr.append(modeTd, r.value);
+  return r;
+}
+
+// The PWM controls, built once per pin and kept, so a poll doesn't take the
+// slider out from under a finger. duty is sent while dragging, at most every
+// 150 ms, and once more on release; freq on Enter or leaving the field.
+function pwmControls(r, p) {
+  if (r.pwm) return r.pwm;
+  const duty = el('input', { type: 'range', min: 0, max: 100, step: 1,
+                             'aria-label': `GPIO ${p.gpio} duty cycle` });
+  const dutyText = el('span', { className: 'level' });
+  const freq = el('input', { type: 'number', min: FREQ_MIN, max: FREQ_MAX, step: 1,
+                             style: 'width:5.5rem', 'aria-label': `GPIO ${p.gpio} frequency` });
+  let timer = 0, sent = 0;
+  const sendDuty = () => { timer = 0; sent = Date.now(); post(p.gpio, 'duty=' + duty.value); };
+  duty.oninput = () => {
+    dutyText.textContent = dutyLabel(duty.value, freq.value);
+    if (!timer) timer = setTimeout(sendDuty, Math.max(0, 150 - (Date.now() - sent)));
+  };
+  duty.onchange = () => { clearTimeout(timer); sendDuty(); };
+  freq.onchange = () => {
+    const f = Math.round(Number(freq.value));
+    if (f >= FREQ_MIN && f <= FREQ_MAX) post(p.gpio, 'freq=' + f);
+    else fail(`Frequency is ${FREQ_MIN} to ${FREQ_MAX} Hz`);
+  };
+  // Each half kept on one line, so Hz stays beside its box.
+  r.pwm = { el: el('span', { className: 'pwm' },
+                   el('span', { className: 'nowrap' }, duty, ' ', dutyText),
+                   el('span', { className: 'nowrap' }, freq, ' Hz')),
+            duty, dutyText, freq };
+  return r.pwm;
+}
+
+// "25% 0.25 ms": the duty and how long each pulse is high.
+function dutyLabel(duty, freq) {
+  const f = Number(freq);
+  return f > 0 ? `${duty}% ${secs(duty / 100 / f * 1e6)}` : `${duty}%`;
+}
+
+// The level now: a channel's newest column if the pin is on the scope, else
+// the poll's.
+function levelOf(r) {
+  const h = hist.get(r.gpio);
+  return h && h.codes.length ? h.codes[h.codes.length - 1] & 1 : r.last.level;
+}
+
+function update(r, p) {
+  if (!r.sel) return;
+  r.mode = p.mode;
+  r.last = p;
+  if (document.activeElement !== r.sel) r.sel.value = p.mode;
+  if (p.mode === 'pwm') {
+    const c = pwmControls(r, p);
+    if (!r.value.contains(c.el)) { r.value.replaceChildren(c.el); r.kind = 'pwm'; }
+    if (document.activeElement !== c.freq) c.freq.value = p.freq;
+    if (document.activeElement !== c.duty) {
+      c.duty.value = p.duty;
+      c.dutyText.textContent = dutyLabel(p.duty, p.freq);
+    }
+    return;
+  }
+  showValue(r);
+}
+
+// The value cell's controls are made once per mode and changed in place:
+// history answers come many times a second, and a button replaced between
+// press and release loses the click.
+function showValue(r) {
+  const p = r.last;
+  if (!p || p.mode === 'pwm') return;
+  const kind = p.mode === 'output' ? 'output' : 'input';
+  if (r.kind !== kind) {
+    r.kind = kind;
+    r.lvl = kind === 'output'
+      ? el('button', { onclick: () => post(p.gpio, 'level=' + (r.hi ? 0 : 1)) })
+      : el('span');
+    r.value.replaceChildren(r.lvl);
+  }
+  r.hi = levelOf(r) === 1;
+  r.lvl.textContent = r.hi ? 'HIGH' : 'LOW';
+  if (kind === 'output') {
+    r.lvl.className = 'lvl' + (r.hi ? ' on' : '');
+    r.lvl.setAttribute('aria-pressed', String(r.hi));
+  } else {
+    r.lvl.className = 'level' + (r.hi ? ' high' : '') + (p.mode === 'off' ? ' off' : '');
+  }
+}
+
+// "Restore pins at startup": the device's `restore` setting, written
+// through BitBang's settings interface like any setting, so it is saved,
+// exported and reset with the rest.
+const $restore = $('restore');
+$restore.onchange = async () => {
+  try {
+    const r = await fetch('/__bitbang/settings', {
+      method: 'POST', body: JSON.stringify({ k: 'restore', v: $restore.checked }),
+    });
+    if (!r.ok) fail('Restore pins: ' + await r.text());
+  } catch (e) {
+    fail('Not reachable: ' + e.message);
+  }
+};
+
+$('resetPins').onclick = async () => {
+  busy = true;
+  try {
+    const r = await fetch('/io/reset', { method: 'POST' });
+    if (r.ok) render(await r.json());
+    else fail('Reset pins: ' + await r.text());
+  } catch (e) {
+    fail('Not reachable: ' + e.message);
+  } finally {
+    busy = false;
+  }
+};
+
+// The status line is for what went wrong; a good answer clears it.
+function render(doc, epoch) {
+  if (typeof doc.restore === 'boolean' && document.activeElement !== $restore) {
+    $restore.checked = doc.restore;
+  }
+  // Known before the rows are made: a pin's color is its place among them.
+  if (!started) offered = doc.pins.filter(p => !p.why).map(p => p.gpio);
+  for (const p of doc.pins) {
+    const r = rows.get(p.gpio) || build(p);
+    if (!r.tr.isConnected) $pins.append(r.tr);
+    update(r, p);
+  }
+  if (!started) start(offered, doc.scope);
+  else if (doc.scope) follow(doc.scope, epoch);
+  if (Date.now() >= errorUntil) $status.textContent = '';
+}
+
+/* -- the scope's channels -- */
+
+// One lane per channel, each with its pin picker, and an empty lane under
+// them to add the next: the scope grows downwards.
+function lanes() {
+  $scope.replaceChildren();
+  for (const g of hist.keys()) $scope.append(lane(g));
+  $scope.append(lane(null));
+  srcOptions();
+  drawAll();
+}
+
+function lane(g) {
+  const sel = el('select', { 'aria-label': g === null ? 'Add a channel' : `Channel GPIO ${g}` });
+  sel.append(el('option', { value: '', textContent: g === null ? '+ channel' : 'remove' }));
+  for (const o of offered) {
+    if (o !== g && hist.has(o)) continue;
+    sel.append(el('option', { value: o, textContent: 'GPIO ' + o }));
+  }
+  sel.value = g === null ? '' : g;
+  sel.onchange = () => {
+    const v = sel.value === '' ? null : Number(sel.value);
+    // Replace in place, keeping the order of the others.
+    const order = [...hist.keys()];
+    const at = g === null ? order.length : order.indexOf(g);
+    if (g !== null) order.splice(at, 1);
+    if (v !== null) order.splice(at, 0, v);
+    const old = new Map(hist);
+    hist.clear();
+    for (const k of order) hist.set(k, old.get(k) || { codes: [], n: null, p: 0, t: 0 });
+    if (!hist.has(trig.src)) trig.src = order[0] ?? null;
+    save();
+    lanes();
+  };
+  if (g !== null) {
+    sel.style.borderLeft = '4px solid ' + colorOf(g);
+    sel.style.color = colorOf(g);
+  }
+  const cv = el('canvas');
+  const d = el('div',{ className: 'lane' + (g === null ? ' add' : '') }, sel, cv);
+  d.gpio = g;
+  d.canvas = cv;
+  return d;
+}
+
+/* -- timebase -- */
+
+const periodFor = () => Math.round(span() / COLS);
+
+function tdivOptions() {
+  $tdiv.replaceChildren();
+  for (const [v, t] of TDIVS) {
+    // Too fast for the device at this width: a column a pixel, no shorter
+    // than its fastest sampling.
+    const o = el('option', { value: v, textContent: t + '/div' });
+    o.disabled = PX && tooFast(v);
+    $tdiv.append(o);
+  }
+  $tdiv.value = tdiv;
+}
+
+function scale() {
+  $scale.replaceChildren(el('span', { textContent: secs(span()) + ' across' }));
+}
+
+$tdiv.onchange = () => {
+  tdiv = Number($tdiv.value);
+  COLS = colsFor(tdiv);
+  save();
+  scale();
+  posText();
+  // A capture across the change would join columns of two lengths.
+  if (trig.mode !== 'off') arm();
+  post(null, 'period=' + periodFor());
+};
+
+/* -- history -- */
+
+// A channel's columns at a new period, so changing the timebase zooms what
+// is there instead of starting again. Each new column takes the old ones it
+// overlaps: the last one's level, and moved if any of them moved (each old
+// column counted once, so a stretched pulse doesn't smear).
+function rebin(codes, po, pn) {
+  const T = codes.length * po;
+  const m = Math.min(KEEP(), Math.floor(T / pn));
+  const out = new Array(m);
+  let last = -1;
+  for (let k = 0; k < m; k++) {
+    const t0 = T - (m - k) * pn;
+    const i0 = Math.max(0, Math.floor(t0 / po));
+    const i1 = Math.min(codes.length - 1, Math.ceil((t0 + pn) / po) - 1);
+    let mv = 0;
+    for (let i = Math.max(i0, last + 1); i <= i1; i++) mv |= codes[i] & 2;
+    last = Math.max(last, i1);
+    out[k] = mv | (codes[i1] & 1);
+  }
+  return out;
+}
+
+// "a37" into 37 zeros: a letter per code (a low, b high, c moved ending low,
+// d moved ending high), then how many if more than one.
+function decode(d) {
+  const out = [];
+  for (let i = 0; i < d.length;) {
+    const code = d.charCodeAt(i++) - 97;
+    let n = 0;
+    while (i < d.length && d.charCodeAt(i) <= 57) n = n * 10 + d.charCodeAt(i++) - 48;
+    for (let k = n || 1; k > 0; k--) out.push(code);
+  }
+  return out;
+}
+
+// One line of the device's answer: GPIO, ticks since its newest column, the
+// columns, and -- when this reader doesn't know it yet -- the period, the
+// next column's number and "r" to start again. T is when the last tick was
+// and tick its length, on the device's clock: h.t is when the channel's
+// newest column ended, which lines the channels up in time.
+function apply(f, T, tick) {
+  const g = Number(f[0]);
+  const h = hist.get(g);
+  if (!h) return;
+  const codes = decode(f[2]);
+  if (f.length > 3) {
+    const p = Number(f[3]);
+    if (f[5] === 'r') h.codes = [];
+    else if (h.p && p !== h.p) h.codes = rebin(h.codes, h.p, p);
+    h.p = p;
+    followPeriod(p);
+    h.n = Number(f[4]);
+  } else if (!h.p) {
+    return;
+  } else {
+    h.n += codes.length;
+  }
+  for (const c of codes) h.codes.push(c);
+  // Two screens kept, not one: a capture is taken by the answer that fills
+  // its window, which usually brings columns past the window's end, and
+  // with one screen kept that many would be gone from the window's start.
+  if (h.codes.length > KEEP()) h.codes.splice(0, h.codes.length - KEEP());
+  h.t = T - Number(f[1]) * tick;
+  const r = rows.get(g);
+  if (r && r.last) showValue(r);
+}
+
+async function history() {
+  for (;;) {
+    if (document.visibilityState !== 'visible') {
+      await new Promise(res => document.addEventListener('visibilitychange', res,
+                                                         { once: true }));
+      continue;
+    }
+    if (!hist.size) { await sleep(300); continue; }
+    const have = [];
+    for (const [g, h] of hist) have.push(h.n === null ? String(g) : g + ':' + h.n);
+    try {
+      // Up to two screens at once: when the page has fallen behind (a fast
+      // timebase outruns the round trip) the device sends the newest that
+      // many in one piece, enough for a whole capture.
+      const res = await fetch(`/io/history?w=${KEEP()}`, { method: 'POST',
+                                                          body: have.join(',') });
+      if (!res.ok) { await sleep(1000); continue; }
+      const lines = (await res.text()).split('\n');
+      if (!lines[0].startsWith('t ')) continue;         // nothing new
+      const [, T, tick] = lines[0].split(' ').map(Number);
+      for (let i = 1; i < lines.length; i++) if (lines[i]) apply(lines[i].split(' '), T, tick);
+      trigStep();
+      drawAll();
+    } catch (e) {
+      await sleep(1000);
+    }
+  }
+}
+
+/* -- triggering -- */
+
+// A scope's trigger on one channel: the first edge after it was armed, and
+// after the last trigger, is put at the delay's place across the scope, and
+// every channel is drawn around that instant. The page does it all, from
+// columns it already has.
+//
+//   auto     scroll, and lock to a trigger when one comes; back to scrolling
+//            after a window with none
+//   normal   hold the last triggered picture until the next
+//   single   catch one and stop; Run for another
+//
+// What is shown is the last complete capture (the frame): every channel as
+// it was when the window after the trigger had filled. The next capture
+// records behind it and replaces it whole once it is complete, so the
+// picture flips from one capture to the next instead of being cleared and
+// swept in. Only the first capture after arming is drawn as it fills.
+const trig = { mode: 'auto', src: null, edge: 'rising', pos: 10, phase: 'search',
+               t: 0, col: 0, scan: null, frame: null, frameAt: 0,
+               held: null, stopped: null, foundAt: -Infinity };
+const at = () => trig.pos / 100;               // the trigger's place, 0 to 1
+
+// Whether a column holds the edge, given the level before it. A column that
+// moved and came back holds both edges; one that went from high to low
+// holds a falling edge for sure and a rising one only maybe, so not.
+function edgeIn(prev, c, edge) {
+  const lv = c & 1;
+  if (!(c & 2) && lv === prev) return false;
+  if (edge === 'rising') return !(prev === 1 && lv === 0);
+  if (edge === 'falling') return !(prev === 0 && lv === 1);
+  return true;
+}
+
+// Arming puts the scan pointer at the newest column: only edges after it
+// count. Armed before the channel has any columns -- the page just opened,
+// the channel just added -- it goes where the first of them end (scan =
+// null until then), so the past they bring doesn't count.
+function arm() {
+  const h = hist.get(trig.src);
+  trig.phase = 'search';
+  trig.frame = null;
+  trig.stopped = null;
+  trig.foundAt = -Infinity;
+  trig.scan = h && h.p && h.n !== null ? h.n : null;
+  trig.held = trig.scan === null ? null : snapAll();
+  trigState();
+  drawAll();
+}
+
+// Run/Stop, labelled with what a press will do. Stopped is either single
+// having caught its one (phase 'stopped', its frame on screen) or Stop
+// pressed, which freezes whatever was on screen (trig.stopped, each lane's
+// view as it was). Run arms: in single that waits for the next trigger and
+// stops on it.
+const running = () => !trig.stopped && trig.phase !== 'stopped';
+function runStop() {
+  if (running()) {
+    const frozen = new Map();
+    for (const g of hist.keys()) {
+      const v = view(g);
+      frozen.set(g, { data: { codes: v.data.codes.slice(), t: v.data.t, p: v.data.p }, t: v.t });
+    }
+    trig.stopped = frozen;
+    trigState();
+    drawAll();
+  } else {
+    arm();
+  }
+}
+
+// The status says whether edges are being found, over the last second,
+// rather than which phase this instant is in: between triggers it would
+// flip many times a second.
+const RECENT_MS = 1000;
+function trigState() {
+  $tRun.textContent = running() ? 'Stop' : 'Run';
+  const recent = performance.now() - trig.foundAt < RECENT_MS;
+  const text = !running() ? 'stopped'
+    : trig.mode === 'off' ? ''
+    : trig.src === null ? 'add a channel to trigger on'
+    : recent ? 'triggering'
+    : trig.mode === 'auto' ? 'no edge, scrolling' : 'waiting for an edge';
+  if ($tState.textContent !== text) $tState.textContent = text;
+}
+
+function srcOptions() {
+  $tSrc.replaceChildren();
+  for (const g of hist.keys()) $tSrc.append(el('option', { value: g, textContent: 'GPIO ' + g }));
+  // Nothing to trigger on until a channel is added: say so rather than
+  // show an empty list.
+  if (!hist.size) $tSrc.append(el('option', { value: '', textContent: 'no channel' }));
+  $tSrc.disabled = !hist.size;
+  if (trig.src !== null) $tSrc.value = trig.src;
+  trigState();
+}
+
+// After every answer from the device.
+function trigStep() {
+  if (trig.mode === 'off' || !running()) return;
+  const h = hist.get(trig.src);
+  if (!h || !h.p) return;
+  // In the device's column numbers, which run on across gaps: the buffer
+  // holds base .. h.n - 1.
+  const base = h.n - h.codes.length;
+  if (trig.scan === null) {                     // armed before any columns
+    trig.scan = h.n;
+    trig.held = snapAll();
+  }
+  // Search: each column against the one before it, once, in order -- from
+  // where the delay's worth before it is here, so the window can be drawn.
+  if (trig.phase === 'search') {
+    const first = Math.max(trig.scan, base + 1, Math.ceil(base + at() * COLS));
+    for (let c = first; c < h.n; c++) {
+      if (edgeIn(h.codes[c - base - 1] & 1, h.codes[c - base], trig.edge)) {
+        trig.col = c;
+        trig.t = h.t - (h.n - c) * h.p + h.p / 2;   // the middle of its column
+        trig.phase = 'fill';
+        trig.foundAt = performance.now();
+        break;
+      }
+    }
+    trig.scan = trig.phase === 'fill' ? trig.col + 1 : h.n;
+  }
+  // Complete once the window after the trigger has come. It becomes the
+  // frame if the whole window is here -- a gap (the page fell behind) can
+  // have cut off the part before -- and the search goes on after it.
+  if (trig.phase === 'fill' && h.n - trig.col >= (1 - at()) * COLS) {
+    if (trig.col - at() * COLS >= base) {
+      trig.frame = { t: trig.t, snaps: snapAll() };
+      trig.frameAt = h.n;
+    }
+    trig.phase = trig.mode === 'single' && trig.frame ? 'stopped' : 'search';
+  }
+  // Auto: a window with no trigger, back to scrolling.
+  if (trig.mode === 'auto' && trig.phase === 'search' && trig.frame &&
+      h.n - trig.frameAt > COLS) {
+    trig.frame = null;
+  }
+  trigState();
+}
+
+// The delay as a time: how much of the scope comes before the trigger.
+function posText() {
+  $tPosText.textContent = secs(at() * span());
+}
+
+function trigSetup(saved) {
+  trig.mode = ['off', 'auto', 'normal', 'single'].includes(saved.mode) ? saved.mode : 'auto';
+  trig.src = hist.has(saved.src) ? saved.src : [...hist.keys()][0] ?? null;
+  trig.edge = ['rising', 'falling', 'either'].includes(saved.edge) ? saved.edge : 'rising';
+  trig.pos = saved.pos >= 0 && saved.pos <= 100 ? saved.pos : 10;
+  $tMode.value = trig.mode;
+  $tEdge.value = trig.edge;
+  $tPos.value = trig.pos;
+  posText();
+  const changed = () => {
+    trig.mode = $tMode.value;
+    trig.src = $tSrc.value === '' ? null : Number($tSrc.value);
+    trig.edge = $tEdge.value;
+    save();
+    arm();
+  };
+  $tMode.onchange = $tSrc.onchange = $tEdge.onchange = changed;
+  $tRun.onclick = runStop;
+  // Moving the delay redraws a held picture around the same instant; what
+  // falls outside what was kept is blank.
+  $tPos.oninput = () => { trig.pos = Number($tPos.value); posText(); drawAll(); };
+  $tPos.onchange = save;
+}
+
+/* -- drawing -- */
+
+// What a lane shows: the frame if there is one; the first capture as it
+// fills if there isn't; else scrolling, newest at the right. As
+// { data, t }: the history to draw and the trigger instant, or no t to
+// scroll.
+// Normal and single wait still: until their first trigger they show what
+// was there when they were armed (held), scrolling no further.
+function view(g) {
+  const h = hist.get(g);
+  if (trig.stopped) return trig.stopped.get(g) || { data: EMPTY };
+  if (trig.mode === 'off') return { data: h };
+  if (trig.frame) return { data: trig.frame.snaps.get(g) || h, t: trig.frame.t };
+  if (trig.phase === 'fill') return { data: h, t: trig.t };
+  if (trig.mode !== 'auto') return { data: (trig.held && trig.held.get(g)) || EMPTY };
+  return { data: h };
+}
+const EMPTY = { codes: [], t: 0, p: 0 };
+
+// Every channel as it is now, to hold on screen.
+function snapAll() {
+  const snaps = new Map();
+  for (const [g, c] of hist) {
+    if (c.p) snaps.set(g, { codes: c.codes.slice(), t: c.t, p: c.p });
+  }
+  return snaps;
+}
+
+let grid = null, mark = null;
+function draw(laneEl) {
+  const cv = laneEl.canvas;
+  const dpr = window.devicePixelRatio || 1;
+  const W = Math.round(cv.clientWidth * dpr), H = Math.round(cv.clientHeight * dpr);
+  if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
+  if (!grid) {
+    const cs = getComputedStyle(document.body);
+    grid = cs.getPropertyValue('--grid').trim();
+    mark = cs.getPropertyValue('--warn').trim();
+  }
+  const ctx = cv.getContext('2d');
+  ctx.clearRect(0, 0, W, H);
+  // The divisions.
+  ctx.strokeStyle = grid;
+  ctx.lineWidth = dpr;
+  ctx.beginPath();
+  for (let i = 1; i < DIVS; i++) {
+    ctx.moveTo(i * W / DIVS, 0);
+    ctx.lineTo(i * W / DIVS, H);
+  }
+  ctx.stroke();
+  if (trig.mode !== 'off') {
+    ctx.strokeStyle = mark;
+    ctx.setLineDash([3 * dpr, 3 * dpr]);
+    ctx.beginPath();
+    ctx.moveTo(at() * W, 0);
+    ctx.lineTo(at() * W, H);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  const g = laneEl.gpio;
+  if (g === null) return;
+  // Triggered: placed so the trigger is at the delay. Else the newest
+  // column at the right edge -- or, with less than a screen of history (a
+  // timebase just changed), the oldest at the left, so the picture grows
+  // from the left as a triggered one does and doesn't jump when the first
+  // trigger, a delay's worth in, takes over.
+  const v = view(g), data = v.data;
+  const c = data.codes, L = c.length, p = data.p;
+  if (!L || !p) return;
+  const S = COLS * p;
+  const ws = v.t !== undefined ? v.t - at() * S : data.t - Math.min(S, L * p);   // the window's start
+  const cw = W / COLS, top = 4 * dpr, bot = H - 4 * dpr;
+  const xOf = j => (data.t - (L - j) * p - ws) / S * W;    // column j's left edge
+  const j0 = Math.max(0, Math.floor(L - (data.t - ws) / p) - 1);
+  const ink = colorOf(g);
+  ctx.globalAlpha = 0.15;
+  ctx.fillStyle = ink;
+  for (let j = j0; j < L; j++) {
+    const x = xOf(j);
+    if (x > W) break;
+    if (c[j] & 1) ctx.fillRect(x, top, cw + 0.5, bot - top);
+  }
+  ctx.globalAlpha = 1;
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = Math.max(1, dpr);
+  ctx.beginPath();
+  for (let j = j0; j < L; j++) {
+    const x = xOf(j), y = c[j] & 1 ? top : bot;
+    if (x > W) break;
+    if (j === j0) ctx.moveTo(x, y);
+    else if (c[j] & 2 || (c[j] & 1) !== (c[j - 1] & 1)) {
+      // Moved: a full-height stroke, which a pulse too short to draw as a
+      // level still shows as.
+      ctx.moveTo(x, top);
+      ctx.lineTo(x, bot);
+      ctx.moveTo(x, y);
+    }
+    ctx.lineTo(x + cw, y);
+  }
+  ctx.stroke();
+}
+
+function drawAll() {
+  for (const d of $scope.children) draw(d);
+}
+
+window.addEventListener('resize', drawAll);
+
+/* -- start -- */
+
+// Once, when the pins are first known: the scope's width fixes its columns,
+// every pin is sampled at the timebase's period, and the saved channels come
+// back.
+function start(pins, scopeText) {
+  offered = pins;
+  const saved = load(scopeText);
+  for (const g of saved.channels || []) {
+    if (pins.includes(g)) hist.set(g, { codes: [], n: null, p: 0, t: 0 });
+  }
+  lanes();
+  started = true;
+  PX = Math.max(50, Math.min(MAX_COLS, Math.round($scope.lastChild.canvas.clientWidth)));
+  const kept = TDIVS.find(([v]) => saved.tdiv && Math.abs(v - saved.tdiv) < 1e-9);
+  tdiv = kept ? kept[0] : TDIV_DEFAULT;
+  while (tooFast(tdiv)) tdiv = TDIVS[TDIVS.findIndex(([v]) => v === tdiv) + 1][0];
+  COLS = colsFor(tdiv);
+  tdivOptions();
+  scale();
+  trigSetup(saved.trig || {});
+  srcOptions();
+  drawAll();
+  post(null, 'period=' + periodFor()).then(history);
+}
+
+/* -- polling -- */
+
+async function poll() {
+  if (!busy && document.visibilityState === 'visible') {
+    try {
+      const epoch = scopeEpoch;
+      const r = await fetch('/io', { cache: 'no-store' });
+      if (r.ok) render(await r.json(), epoch);
+      else $status.textContent = r.status === 503 ? 'Starting...' : 'Error ' + r.status;
+    } catch (e) {
+      $status.textContent = 'Not reachable: ' + e.message;
+    }
+  }
+  setTimeout(poll, POLL_MS);
+}
+poll();
+</script>
+</html>

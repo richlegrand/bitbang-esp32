@@ -1,0 +1,11 @@
+# What BitBang itself needs, and its measured tuning, come first from
+# sdkconfig.bitbang at the repo root, then the chip's settings from
+# sdkconfig.generic (see CMakeLists.txt): one image per chip, for any board
+# with that chip and PSRAM, built for the S3 unless told otherwise (the
+# command for the ESP32 is in sdkconfig.generic). The board's wired pins
+# are a setting the web installer stores: reserved.
+#
+# This file is what bitbang_io changes, and so far that is nothing.
+
+# Wi-Fi credentials live in sdkconfig.defaults.local, which is not tracked.
+# Copy sdkconfig.defaults.local.example and fill it in.
