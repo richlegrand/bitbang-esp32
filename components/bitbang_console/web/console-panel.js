@@ -25,7 +25,14 @@
  */
 
 import { foldable, FOLD_CSS } from './panel-fold.js';
+import { drawer, DRAWER_CSS, DRAWER_BUTTONS, TERMINAL_SVG } from './panel-drawer.js';
 import { control, absorb, THEME_CSS, CONTROL_CSS } from './setting-control.js';
+
+/* After the drawer's: as a drawer the log scrolls inside, as it does
+   embedded, rather than the panel as a whole. */
+const CONSOLE_DRAWER_CSS = `
+  :host([data-bb-drawer]) { overflow: hidden; }
+`;
 
 const STYLE = `
   /* :host, not :root, for the reason settings-panel.js gives: these land on
@@ -208,6 +215,11 @@ function classForSGR(params, current) {
  *                   Default false. Folds vertically -- a console is a row along
  *                   the bottom of a page, not a column -- with the same
  *                   mechanism as the settings panel (panel-fold.js).
+ * opts.drawer       a drawer from the bottom instead (panel-drawer.js), closed
+ *                   until a data-bitbang-open="console" button opens it -- an
+ *                   empty one gets a terminal icon -- with a pin and Close in
+ *                   the toolbar. Connected only while open, as folding does.
+ *                   Default false; instead of collapsible.
  * opts.keys         'page' to take keystrokes from anywhere on the page, not
  *                   only when the log has focus -- for a page whose job is the
  *                   console, like a REPL. Keys aimed at a field, a dropdown, a
@@ -225,7 +237,8 @@ function classForSGR(params, current) {
  */
 export function mount(host, opts = {}) {
   const title = opts.title !== false;
-  const collapsible = opts.collapsible === true;
+  const asDrawer = opts.drawer === true;
+  const collapsible = opts.collapsible === true && !asDrawer;
   const pageKeys = opts.keys === 'page';
   const noToolbar = opts.toolbar === 'none';
   if (!title) host.setAttribute('data-bb-embedded', '');
@@ -244,15 +257,18 @@ export function mount(host, opts = {}) {
   const root = host.attachShadow({ mode: 'open' });
   const style = document.createElement('style');
   /* The shared pieces first, so this panel's own rules can refine them. */
-  style.textContent = THEME_CSS + CONTROL_CSS + STYLE + FOLD_CSS;
+  style.textContent = THEME_CSS + CONTROL_CSS + STYLE + FOLD_CSS
+                    + (asDrawer ? DRAWER_CSS + CONSOLE_DRAWER_CSS : '');
   root.appendChild(style);
 
   /* The toggle first in the toolbar, which is the one part that does not
-     fold -- so folded, it is the button left in the corner. */
+     fold -- so folded, it is the button left in the corner. As a drawer, its
+     pin and Close there instead. */
   const frag = document.createElement('div');
   frag.innerHTML = `
     <header>
       ${collapsible ? '<button id="fold" aria-expanded="true">Hide</button>' : ''}
+      ${asDrawer ? DRAWER_BUTTONS : ''}
       ${title ? '<h1>Console</h1>' : ''}
       <span id="state">connecting</span>
       <label><input type="checkbox" id="follow" checked> follow</label>
@@ -912,10 +928,26 @@ export function mount(host, opts = {}) {
     });
   }
 
-  /* Coming back to the window is when another browser's change would show. */
-  addEventListener('focus', () => { if (!fold?.isFolded()) loadControls(); });
+  /* Or a drawer from the bottom: connected while open, as unfolded. */
+  let drawn = null;
+  if (asDrawer) {
+    drawn = drawer({
+      host, root, name: 'console', label: 'Console', edge: 'bottom', icon: TERMINAL_SVG,
+      onChange: (open) => {
+        if (!open) { disconnect(); return; }
+        retry = 0;
+        say('connecting');
+        connect();
+        loadControls();
+      },
+    });
+  }
+  const shut = () => fold?.isFolded() || (drawn !== null && !drawn.isOpen());
 
-  if (!fold?.isFolded()) { connect(); loadControls(); }
+  /* Coming back to the window is when another browser's change would show. */
+  addEventListener('focus', () => { if (!shut()) loadControls(); });
+
+  if (!shut()) { connect(); loadControls(); }
 }
 
 /*
@@ -939,6 +971,7 @@ function mountDeclared() {
     mount(el, {
       title:       false,
       collapsible: el.hasAttribute('data-bitbang-collapsible'),
+      drawer:      el.hasAttribute('data-bitbang-drawer'),
       keys:        el.getAttribute('data-bitbang-keys'),
       toolbar:     el.getAttribute('data-bitbang-toolbar'),
     });

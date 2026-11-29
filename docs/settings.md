@@ -813,9 +813,12 @@ Or as a drawer, closed until a button of the page's opens it, which needs no
 layout from the page at all:
 
 ```html
-<button data-bitbang-open=settings>Settings</button>
+<button data-bitbang-open=settings></button>
 <div data-bitbang-page=settings data-bitbang-drawer></div>
 ```
+
+The empty button gets BitBang's gear; give it words of your own and it keeps
+them.
 
 Attributes on the element:
 
@@ -824,7 +827,7 @@ Attributes on the element:
 | `data-bitbang-page=settings` | Mount the settings panel here. |
 | `data-bitbang-collapsible` | Add a Hide button that folds the panel to a narrow strip. Use it when the panel is a column beside something worth seeing. The folded state is remembered per page in the browser. |
 | `data-bitbang-drawer` | Instead of a column: a drawer over the page's left edge, closed until opened, so the page keeps its whole width and nothing in it moves. A pin and Close in its top row; the pin docks it beside the page (remembered per page in the browser), and on a phone it is a full-width sheet. Esc closes it. |
-| `data-bitbang-open="settings"` | On any button of the page's own: opens and closes the drawer. A page with a drawer and no such button gets one in the top left corner. |
+| `data-bitbang-open="settings"` | On any button of the page's own: opens and closes the drawer. Left empty, it gets the gear. A page with a drawer and no such button gets a gear in the top left corner. |
 | `data-bitbang-omit="actions"` | Leave out the Export and Import buttons. |
 
 Embedded, the panel has no "Settings" heading of its own, and no padding or

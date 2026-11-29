@@ -13,38 +13,28 @@
 <style>
 *{box-sizing:border-box}
 
-/* Two rows: settings and video on top, the console along the bottom at full
-   width. The top row is the video's height but at least 20rem, the floor the
-   settings column needs; the console takes the rest, at least 12rem, and past
-   that the window scrolls. Folding the console gives its height to the top
-   row, as folding settings gives the video its width. min-height on body, not
-   height, so the page can grow past the window. */
-html{height:100%}
-body{margin:0;min-height:100%;background:#111;color:#ccc;font:13px system-ui;
-  display:flex;flex-direction:column}
+/* The page is the video. The settings and the console are BitBang's drawers,
+   closed until their buttons in the bar open them -- the settings over the
+   left edge, the console up from the bottom -- so the video has the whole
+   window. Each one's pin docks it, beside or below, for watching the
+   picture while adjusting it or reading the log. */
+body{margin:0;background:#111;color:#ccc;font:13px system-ui}
 
-/* A grid, not a flex row: #side's percentage height below resolves against a
-   grid row and not against a flex line. */
-#top{flex:none;min-height:20rem;display:grid;grid-template-columns:auto 1fr;
-  align-items:start}
-/* The console folded is a button, and the top row has the window. */
-body:has(#con[data-bb-collapsed]) #top{flex:1}
-@media(max-width:639px){#top{grid-template-columns:1fr}}
-
-/* The panel renders in a shadow root; these custom properties are what reach
-   inside it. */
-#side{width:300px;padding:10px;color:#ccc;font-size:12px;
+/* The panels render in shadow roots; these custom properties are what
+   reach inside them. color-scheme keeps the console's scrollbar dark
+   whatever the viewer's OS theme. */
+#side,#con{font-size:12px;color:#ccc;--bg:#161616;
   --accent:#4a9eff;--dim:#888;--line:#3a3a3a;--bad:#e5484d;--ok:#30a46c}
-/* Folded, the column is the toggle's width and #main takes the rest. No
-   transition: the panel animates the width itself. */
-#side[data-bb-collapsed]{width:auto}
-/* Side by side, the column scrolls itself so the video stays put.
-   height:0 keeps the settings from making the row taller; min-height:100%
-   then fills the row. Stacked (narrow), it scrolls with the page. */
-@media(min-width:640px){#side{height:0;min-height:100%;overflow-y:auto;
-  overscroll-behavior:contain}}
+#con{color-scheme:dark}
+/* The two buttons, top left: BitBang fills each empty one with its icon, a
+   gear and a terminal (panel-drawer.js). */
+#bar{display:flex;gap:4px;padding:8px 10px 0}
+#bar button{display:inline-flex;padding:4px;border:0;border-radius:6px;
+  background:none;color:#888;cursor:pointer}
+#bar button:hover,#bar button[aria-expanded=true]{color:#4a9eff}
+#bar button:focus-visible{outline:2px solid #4a9eff}
 
-#main{min-width:320px;padding:10px;text-align:center}
+#main{min-width:320px;padding:6px 10px 10px;text-align:center}
 /* #m is the img the LAN fallback swaps in for the canvas. */
 canvas,#m{max-width:100%;background:#000;border:1px solid #333}
 /* The video and the line under it, shrink-wrapped and centered. */
@@ -60,16 +50,6 @@ canvas,#m{max-width:100%;background:#000;border:1px solid #333}
 /* A live stream has nothing to seek, so the player is just play and volume.
    Height pinned so the line does not jump when it appears. */
 audio{width:200px;height:32px}
-
-/* The console: the leftover height, at least 12rem. flex-basis 0, not auto --
-   with auto it grows with its log and never scrolls inside itself. height:auto
-   replaces the panel's 18rem default. color-scheme keeps its scrollbar dark
-   whatever the viewer's OS theme. Folded, it is a button in the corner. */
-#con{flex:1 1 0;height:auto;min-height:12rem;margin:0 10px 10px;
-  border-top:1px solid #666;padding-top:8px;
-  color:#ccc;font-size:12px;color-scheme:dark;
-  --accent:#4a9eff;--dim:#888;--line:#3a3a3a;--bad:#e5484d;--ok:#30a46c}
-#con[data-bb-collapsed]{flex:none;min-height:0;border-top:none;padding-top:0}
 </style>
 
 <!--
@@ -78,17 +58,14 @@ audio{width:200px;height:32px}
   element to cam/audio (ulaw). The audio keeps `controls` because its play
   button is the user gesture a browser needs to start audio.
 
-  The settings panel is the column; data-bitbang-collapsible adds its fold
-  toggle. Inside #vid the tags are packed: they are inline, and whitespace
-  between them would show.
+  The settings and the console are drawers (data-bitbang-drawer), opened by
+  the gear and the terminal in the bar. Inside #vid the tags are packed:
+  they are inline, and whitespace between them would show.
 -->
-<div id=top>
-<div id=side data-bitbang-page=settings data-bitbang-collapsible></div>
+<div id=side data-bitbang-page=settings data-bitbang-drawer></div>
+<div id=con data-bitbang-page=console data-bitbang-drawer></div>
+<div id=bar><button id=gear data-bitbang-open=settings></button><button id=term data-bitbang-open=console></button></div>
 <div id=main><div id=vid><canvas id=v width=640 height=480 data-bitbang-stream=cam></canvas><img id=m style=display:none><div id=under><span id=a>Audio <audio data-bitbang-stream=cam controls></audio></span><span id=s>waiting for frames</span></div></div></div>
-</div>
-
-<!-- The device's log, full width along the bottom, foldable. -->
-<div id=con data-bitbang-page=console data-bitbang-collapsible></div>
 
 <script>
 /* Rendering is the server's (loaded by bitbang.js). What is left here is the

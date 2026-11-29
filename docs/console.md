@@ -522,6 +522,12 @@ a shadow root on it. Attributes on the element:
 - `data-bitbang-collapsible`: adds a toggle that folds the console down to the
   toggle. Folded, the panel closes its stream; unfolding resumes from where it
   read to.
+- `data-bitbang-drawer`: instead, a drawer up from the bottom of the window,
+  18rem tall, closed until a `<button data-bitbang-open="console">` opens it
+  (left empty, it gets a terminal icon; a page without one gets one in the
+  bottom right corner). A pin and Close in its toolbar; the pin docks it at
+  the bottom of the page, remembered per page in the browser. On a phone it
+  is the full height. Closed, it closes its stream, as folded.
 - `data-bitbang-keys="page"`: keys typed anywhere on the page go to the
   device, except keys aimed at a field, button, or link. Without it, click the
   log, then type.

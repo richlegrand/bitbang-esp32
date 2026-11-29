@@ -14,25 +14,34 @@
  * page goes on under and beside it: not modal, nothing dimmed, Esc or the
  * button closes it. The button is the page's, anywhere:
  *
- *     <button data-bitbang-open="settings">Settings</button>
+ *     <button data-bitbang-open="settings"></button>
  *
- * and a page that has none gets one, a gear in the top left corner. The pin,
+ * which, left empty, gets the gear; a page that has none gets one, a gear in
+ * the top left corner. The pin,
  * left of Close, docks the drawer, for a page worth watching while adjusting it (the camera's
  * exposure): the page's body moves over by the drawer's width and the drawer
  * stays open, remembered per page by the browser. On a phone it is the full
  * width and does not pin.
  *
+ * From the bottom too, for the console (edge 'bottom'): 18rem tall, the
+ * height the console had as a row along the page, opened by a terminal icon;
+ * pinned, it takes the bottom of the page instead of covering it.
+ *
  * The state is attributes on the host, so a page can style around it:
- * data-bb-open while open, data-bb-pinned while pinned, and data-bb-docked on
- * <html> while a pinned drawer takes the page's left edge.
+ * data-bb-drawer="left" or "bottom", data-bb-open while open, data-bb-pinned
+ * while pinned, and data-bb-docked-left or data-bb-docked-bottom on <html>
+ * while a pinned drawer takes that edge of the page.
  */
 
 /* Inside the panel's shadow root: the host's place and look, and the two
    buttons, whose look is the fold's toggle's (FOLD_CSS) so a page with both
    kinds of panel shows one kind of button. */
 export const DRAWER_CSS = `
+  /* bottom: above a drawer pinned along the bottom (--bb-dock-bottom, set on
+     <html> while one is), so a pinned console and the settings share the
+     window rather than one covering the other. */
   :host([data-bb-drawer]) {
-    position: fixed; top: 0; bottom: 0; left: 0; z-index: 1000;
+    position: fixed; top: 0; bottom: var(--bb-dock-bottom, 0); left: 0; z-index: 1000;
     box-sizing: border-box; width: min(320px, 100vw); max-width: none;
     padding: .9rem 1rem; overflow-y: auto; overscroll-behavior: contain;
     background: var(--bg, Canvas);
@@ -45,9 +54,17 @@ export const DRAWER_CSS = `
     transform: none; visibility: visible; transition: transform .22s ease;
   }
   :host([data-bb-drawer][data-bb-pinned]) { box-shadow: none; }
-  /* A phone: the whole width, as a sheet. */
+  /* From the bottom: the page's width, 18rem tall. */
+  :host([data-bb-drawer="bottom"]) {
+    top: auto; bottom: 0; right: 0; width: auto; height: 18rem;
+    padding: .6rem 1rem .4rem;
+    border-right: 0; border-top: 1px solid var(--line);
+    transform: translateY(100%);
+  }
+  /* A phone: the whole width, as a sheet; from the bottom, the whole height. */
   @media (max-width: 639px) {
     :host([data-bb-drawer]) { width: 100vw; border-right: 0; }
+    :host([data-bb-drawer="bottom"]) { height: 100vh; height: 100dvh; }
   }
   @media (prefers-reduced-motion: reduce) {
     :host([data-bb-drawer]), :host([data-bb-drawer][data-bb-open]) { transition: none; }
@@ -83,13 +100,22 @@ export const DRAWER_BUTTONS = `<span id="drawer-btns">
    drawer, and the corner button a page gets when it placed none. */
 const PAGE_CSS = `
   @media (min-width: 640px) {
-    html[data-bb-docked] body { margin-left: 320px; }
+    html[data-bb-docked-left] body { margin-left: 320px; }
+    html[data-bb-docked-bottom] body { padding-bottom: 18rem; }
   }
   .bb-open-corner { position: fixed; top: .5rem; left: .5rem; z-index: 999;
     display: inline-flex; padding: .3rem; border-radius: 6px; cursor: pointer;
     color: #888; background: none; border: 1px solid #8886; }
+  .bb-open-corner.bb-bottom { top: auto; left: auto; bottom: .5rem; right: .5rem; }
   .bb-open-corner:hover, .bb-open-corner[aria-expanded="true"] { color: #3b82f6; }
 `;
+
+/* A terminal: a filled rectangle with the prompt, >_, cut out of it, so it
+   reads at a glance beside the gear. In the button's own color. */
+export const TERMINAL_SVG = `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"
+  fill="currentColor" fill-rule="evenodd"><path d="M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2
+  2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM5.8 8.4L7.2 7l5 5-5 5-1.4-1.4L9.4 12zM13
+  15h5v2h-5z"/></svg>`;
 
 /* A gear: what a settings button is, wherever it is. Strokes in the
    button's own color. Exported for a page's own button to use the same. */
@@ -119,15 +145,17 @@ function pageStyle() {
  * root     its shadow root, holding #close and #pin (DRAWER_BUTTONS)
  * name     what it is: "settings" -- the value of data-bitbang-open that
  *          opens it, and part of the key pinning is remembered under
- * label    the corner button's name (a gear, so its tooltip and what a
- *          screen reader says), when the page placed no button
+ * label    the opening button's name (an icon, so its tooltip and what a
+ *          screen reader says)
+ * edge     'left' (the default) or 'bottom'
+ * icon     the opening button's icon: GEAR_SVG (the default), TERMINAL_SVG
  * onChange called with true when it opens and false when it closes
  *
  * Returns { isOpen }.
  */
-export function drawer({ host, root, name, label, onChange }) {
+export function drawer({ host, root, name, label, edge = 'left', icon = GEAR_SVG, onChange }) {
   pageStyle();
-  host.setAttribute('data-bb-drawer', '');
+  host.setAttribute('data-bb-drawer', edge);
   /* Focusable, so Esc reaches it from inside, and so opening can move the
      focus there for a keyboard. */
   host.tabIndex = -1;
@@ -136,13 +164,23 @@ export function drawer({ host, root, name, label, onChange }) {
   const close = root.getElementById('close');
   const pin = root.getElementById('pin');
   const sel = `[data-bitbang-open="${name}"]`;
-  if (!document.querySelector(sel)) {
+  /* The icon, its tooltip and its name, on a button that has none of its
+     own: the page writes <button data-bitbang-open="settings"></button>
+     where it wants it and styles it, and the icon is the same everywhere. */
+  const dress = (b) => {
+    b.innerHTML = icon;
+    if (!b.hasAttribute('aria-label')) b.setAttribute('aria-label', label);
+    if (!b.title) b.title = label;
+  };
+  const placed = document.querySelectorAll(sel);
+  for (const b of placed) {
+    if (!b.firstElementChild && !b.textContent.trim()) dress(b);
+  }
+  if (!placed.length) {
     const b = document.createElement('button');
-    b.className = 'bb-open-corner';
+    b.className = 'bb-open-corner' + (edge === 'bottom' ? ' bb-bottom' : '');
     b.setAttribute('data-bitbang-open', name);
-    b.innerHTML = GEAR_SVG;
-    b.setAttribute('aria-label', label);
-    b.title = label;
+    dress(b);
     document.body.appendChild(b);
   }
 
@@ -153,9 +191,13 @@ export function drawer({ host, root, name, label, onChange }) {
     pinned = o && p;
     host.toggleAttribute('data-bb-open', open);
     host.toggleAttribute('data-bb-pinned', pinned);
-    document.documentElement.toggleAttribute('data-bb-docked', pinned);
+    document.documentElement.toggleAttribute('data-bb-docked-' + edge, pinned);
+    if (edge === 'bottom') {
+      document.documentElement.style.setProperty('--bb-dock-bottom', pinned ? '18rem' : '0px');
+    }
     pin.setAttribute('aria-pressed', String(pinned));
-    const what = pinned ? 'Unpin: back over the page' : 'Pin beside the page';
+    const what = pinned ? 'Unpin: back over the page'
+               : edge === 'bottom' ? 'Pin below the page' : 'Pin beside the page';
     pin.title = what;
     pin.setAttribute('aria-label', what);
     for (const b of document.querySelectorAll(sel)) b.setAttribute('aria-expanded', String(open));
