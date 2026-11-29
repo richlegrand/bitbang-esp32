@@ -658,6 +658,7 @@ neither is registered.
 | `wifi.rssi` | Signal, dBm | Live. Hidden while not associated. |
 | `wifi.channel` | Channel | Live. Hidden while not associated. |
 | `device.server` | Signaling server | `CONFIG_BITBANG_SERVER`. |
+| `device.uptime` | Uptime | Since boot: "42 s", "12 min", "3 h 12 min", "2 d 5 h". Live. |
 | `device.mem_internal` | Internal RAM | "N KB free of M KB". Live. |
 | `device.mem_psram` | PSRAM | The same, for PSRAM. Live. |
 | `console.log_level` | Log level | Drawn on the console, not here. |

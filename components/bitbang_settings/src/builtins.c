@@ -8,6 +8,7 @@
 #include "bitbang_settings.h"
 #include "bitbang_identity.h"
 #include "esp_heap_caps.h"
+#include "esp_timer.h"
 #include "esp_netif.h"
 #include "esp_wifi.h"
 #include <stdio.h>
@@ -245,6 +246,26 @@ static const char *mem_str(uint32_t caps)
 static const char *mem_internal_get(void) { return mem_str(MALLOC_CAP_INTERNAL); }
 static const char *mem_psram_get(void)    { return mem_str(MALLOC_CAP_SPIRAM); }
 
+/* Time since boot, to the coarsest unit that still says something: seconds
+ * only in the first minute, and no seconds once there are hours, since the
+ * page refreshes it every few seconds and a ticking number is noise. */
+static const char *uptime_get(void)
+{
+    static char buf[24];
+    uint32_t s = (uint32_t) (esp_timer_get_time() / 1000000);
+    uint32_t d = s / 86400, h = s / 3600 % 24, m = s / 60 % 60;
+    if (d > 0) {
+        snprintf(buf, sizeof(buf), "%u d %u h", (unsigned) d, (unsigned) h);
+    } else if (h > 0) {
+        snprintf(buf, sizeof(buf), "%u h %u min", (unsigned) h, (unsigned) m);
+    } else if (m > 0) {
+        snprintf(buf, sizeof(buf), "%u min", (unsigned) m);
+    } else {
+        snprintf(buf, sizeof(buf), "%u s", (unsigned) s);
+    }
+    return buf;
+}
+
 /* One tab. Logging and Network were tabs of their own holding a single row
  * each, which is a tab bar describing how the code is organized rather than
  * anything a reader came for.
@@ -293,6 +314,13 @@ static const bitbang_setting_t BUILTINS[] = {
         .name = "Signaling server", .get_str = server_get,
         /* Not live: a build-time constant, the same for this image's life. */
         .readonly = true,
+    },
+    {
+        .key = "device.uptime", .type = BITBANG_SETTING_STR, .group = "Device",
+        .name = "Uptime", .get_str = uptime_get,
+        /* Short after a restart nobody asked for: the first thing to look at
+         * when a device seems to have forgotten something. */
+        .readonly = true, .live = true,
     },
     {
         .key = "device.mem_internal", .type = BITBANG_SETTING_STR,
