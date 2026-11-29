@@ -1,7 +1,8 @@
 /*
  * The board's free pins: which they are, and setting and reading them.
  *
- * Which pins are offered is four layers, each only taking pins away:
+ * Which pins are offered is four layers, each only taking pins away (or,
+ * the last, their outputs):
  *
  *   the chip      the GPIOs it has (SOC_GPIO_VALID_GPIO_MASK), and which can
  *                 drive (the ESP32's 34 to 39 are inputs only, without pulls)
@@ -11,18 +12,20 @@
  *   this file     what ESP-IDF doesn't reserve but the chip needs: the S3's
  *                 USB pins, the console's serial pins. Shown, with the reason.
  *   the board     what the caller says the board has wired (a camera, an SD
- *                 card). Shown, with the reason.
+ *                 card). Offered as inputs only, with no pulls, as the
+ *                 ESP32's 34 to 39 are: watched, never driven ("wired" in
+ *                 the state).
  *
- * The board's LED is an ordinary pin here: BitBang sets it only when its
- * switch or its pin setting changes, so the page and the switch both drive
- * it and the last one wins. A board whose LED a push-pull high would burn
- * (the ESP32-S3-EYE v2.1's, on GPIO 3, which must be open drain) belongs in
- * `reserved` for that board.
+ * The board's LED is an ordinary pin here; the program leaves out BitBang's
+ * LED switch, so the page is its only owner. A board whose LED a push-pull
+ * high would burn (the ESP32-S3-EYE v2.1's, on GPIO 3, which must be open
+ * drain) belongs in `reserved` for that board.
  *
- * Strapping pins are offered, with a note of what each does at reset. Setting
- * one can't affect a boot -- a reset puts every pin back before the chip
- * reads them, and nothing is saved -- but something wired to it that holds
- * it the wrong way at reset can, and that is what the note says.
+ * Strapping pins are offered, with a note that the chip reads them at reset
+ * to choose how it boots, pointing at its documentation. Setting one can't
+ * affect a boot -- a reset puts every pin back before the chip reads them,
+ * and nothing is saved -- but something wired to it that holds it the wrong
+ * way at reset can.
  *
  * Nothing is driven until it is asked for: a pin no one has set stays as
  * reset left it, pulls and all, except that its input is turned on so it can
@@ -58,23 +61,35 @@ typedef enum {
 #define IO_PWM_DUTY_DEFAULT  50
 
 typedef struct {
-    /* Pins the board has wired to something, as a mask of GPIO numbers. */
+    /* Pins the board has wired to something, as a mask of GPIO numbers:
+     * input only. */
     uint64_t    board_reserved;
+    /* The scope's hardware sampling clock (io_capture.h), -1 none: shown,
+     * not offered. Refused, with a warning, if it can't drive or ESP-IDF has
+     * it. */
+    int         scope_clock;
 } io_pins_config_t;
 
 esp_err_t io_pins_init(const io_pins_config_t *cfg);
+
+/* The scope's clock pin as accepted by io_pins_init, -1 none. */
+int io_pins_scope_clock(void);
 
 /* Every pin the chip has and ESP-IDF didn't take, in GPIO order:
  *
  *   [{"gpio":4,"mode":"input_pullup","level":1,"period":10000,"out":true,
  *     "pulls":true, "strap":"...", "why":"..."}, ...]
  *
- * "level" and "period" (its history's, us) for an offered pin; "freq" (Hz)
- * and "duty" (percent) for a PWM pin; "strap" for a strapping pin; "why" for
- * a pin shown but not offered. The caller frees it. */
+ * "level" and "period" (its history's, us) for an offered or watched pin;
+ * "freq" (Hz) and "duty" (percent) for a PWM pin; "strap" for a strapping
+ * pin; "why" for a pin shown but not offered; "wired" for one in `reserved`
+ * (input only); "watch" for one with a why that can still be watched -- the
+ * serial console's -- whose mode is always "input" and can't be set. The
+ * caller frees it. */
 cJSON *io_pins_state(void);
 
-/* The offered pins, as a mask of GPIO numbers. After io_pins_init. */
+/* The pins the scope can show, as a mask of GPIO numbers: the offered ones
+ * and the watched ones. After io_pins_init. */
 uint64_t io_pins_offered(void);
 
 /* ESP_ERR_INVALID_ARG for a pin that isn't offered, or a mode it can't take

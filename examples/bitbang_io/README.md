@@ -32,8 +32,8 @@ and it becomes a channel, and another empty lane appears under it for the
 next. Each channel is a line at its level, filled when high, and a
 full-height stroke where it moved, newest at the right. The timebase is
 time per division, 10 divisions across whatever the width, from 0.5 ms/div
-to 5 h/div (the fastest the device can sample at this width is the
-shortest offered). Changing it zooms what is already drawn rather than
+to 5 h/div, or from 100 us/div with a `scope_clock` pin (the fastest the
+device can sample at this width is the shortest offered). Changing it zooms what is already drawn rather than
 starting again. The device remembers the channels, the timebase and the
 trigger (the `scope` setting, below).
 
@@ -63,6 +63,18 @@ How the history works (`main/io_history.h` has the detail):
 - **On the device's clock.** Each answer says when the device's last tick
   was, and each channel's line how many ticks ago its newest column was, so
   channels line up in time however the network jitters.
+- **Sampled by hardware at the fast timebases**, given a pin for its clock
+  (`scope_clock`, below; `main/io_capture.h` has the detail). A timer
+  interrupt can be held off -- by Wi-Fi, by a critical section -- and a late
+  tick draws an edge a column or more out of place, which shows as jitter
+  at 0.5 ms/div. So when a column is 1 ms or less and the scope has at most
+  8 channels, a parallel capture peripheral samples them instead (I2S0 in
+  camera mode on the ESP32, LCD_CAM on the S3), clocked by an MCPWM output
+  on that pin and read back from its pad, with DMA into RAM: every sample at
+  the crystal's pace. Measured with a 1 kHz PWM at 20 us, under load: every
+  edge 50 samples from the last, against a timer that lost 66 ticks in
+  100,000. While it runs only the channels have history, and a pulse
+  shorter than a column isn't latched.
 
 ## Triggering
 
@@ -96,19 +108,28 @@ Which pins appear (`main/io_pins.h` has the detail):
 - **Shown as a range, not offered:** what ESP-IDF reserved -- the flash and
   PSRAM pins above all (the ESP32's 6-11 and 16-17, the S3's 26-37), a row
   for each run of them.
-- **Shown, not offered, with the reason:** the S3's USB pins, the serial
-  console's on the ESP32, and the pins in the `reserved` setting, which the
-  board has wired to something.
-- **The board's LED is an ordinary pin.** BitBang sets it only when its
-  switch on the Device tab or its pin setting changes, so the page and the
-  switch both drive it, and the last one wins. A board whose LED a pin
-  driven high would burn -- the ESP32-S3-EYE v2.1's, on GPIO 3, which must
-  be open drain -- should have that pin in `reserved`.
-- **Offered, marked ⚠:** the strapping pins; the mark's tooltip says what
-  each does at reset. Setting one from the page can't affect a boot, since a
+- **Shown, not offered, with the reason:** the S3's USB pins and the
+  `scope_clock` pin.
+- **Watch only:** the serial console's pins (the ESP32's GPIO 1 and 3, or
+  the S3's 43 and 44 when its console is on the UART). Always an input, with
+  its level shown, and a channel the scope can show -- the console's own
+  traffic -- but with no mode to set: a mode would make it a plain GPIO and
+  cut the console off. Only its input is turned on, which drives nothing.
+- **The board's LED is an ordinary pin.** This program leaves out BitBang's
+  LED settings (`cfg.led = false`), so the page is the pin's only owner. A
+  board whose LED a pin driven high would burn -- the ESP32-S3-EYE v2.1's,
+  on GPIO 3, which must be open drain -- should have that pin in
+  `reserved`.
+- **Offered, marked ⚠:** the strapping pins, which the chip reads at reset
+  to choose how it boots; the mark's tooltip says so and points at the
+  chip's documentation. Setting one from the page can't affect a boot, since a
   reset puts every pin back before the chip reads them and nothing is saved;
   something wired to it that holds it the wrong way at reset can.
-- **Inputs only:** the ESP32's GPIO 34 to 39, which have no pulls either.
+- **Inputs only:** the ESP32's GPIO 34 to 39, which have no pulls either;
+  and the pins in the `reserved` setting, which the board has wired to
+  something, marked *wired*: they can be watched on the scope, but have no
+  pulls, outputs or PWM, which would fight what is on them. The device
+  refuses those too, from a script or a restored setting.
 
 Nothing is driven until you set it -- an offered pin's input is turned on,
 so it can be drawn, and nothing else -- and a restart puts every pin back.
@@ -129,9 +150,23 @@ The page's own requests, through the device's URL like anything else:
 
 On the settings page's I/O tab:
 
-- `reserved`: the board's wired pins, like `2,4,12-15`. The web installer
-  sets it for the board picked. It is board configuration, so Restore
-  defaults keeps it, and it takes effect at the next restart.
+- `reserved`: the board's wired pins, like `2,4,12-15`, which are inputs
+  only. The web installer sets it for the board picked. It is board
+  configuration, so Restore defaults keeps it, and it takes effect at the
+  next restart.
+- `scope_clock`: a pin with nothing wired to it but perhaps a button, for
+  sampling the scope's fast timebases by hardware (above). It carries a
+  square wave at the sample rate while one is shown, at the weakest drive
+  strength, and is shown on the page but not offered. GPIO 0 by default:
+  the BOOT pin, which every ESP32 and S3 board has, usually with only the
+  button on it (a few milliamps through it if pressed while sampling), and
+  which a reset lets go before the chip reads it. -1: none, and the timer
+  samples at every timebase. Board configuration, like `reserved`; it
+  takes effect at the next restart.
+
+The page has BitBang's settings panel at the top, folded to its button
+until opened: these on its I/O tab, and the Device tab, where `restart`
+applies the two that wait for one.
 - `restore`: put the pins back at startup as they were last set from the
   page -- modes, outputs, PWM. On; turn it off to have every pin start
   undriven. With it on, an output that was high comes back high by itself,

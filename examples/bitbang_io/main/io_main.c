@@ -54,6 +54,7 @@
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -109,8 +110,10 @@ static esp_err_t io_get(httpd_req_t *req)
     }
     cJSON *o = cJSON_CreateObject();
     cJSON_AddStringToObject(o, "chip", CONFIG_IDF_TARGET);
+    /* The fastest sampling the scope may ask for: the timer's, or the
+     * hardware's with a scope_clock pin. */
+    cJSON_AddNumberToObject(o, "period_min", io_history_period_min());
     cJSON_AddItemToObject(o, "scope", scope_json());
-    cJSON_AddBoolToObject(o, "restore", s_restore);
     cJSON_AddItemToObject(o, "pins", io_pins_state());
     return send_json(req, o);
 }
@@ -381,6 +384,42 @@ static esp_err_t reserved_set(const char *v, char *err, size_t errlen)
     return ESP_OK;
 }
 
+/* GPIO 0 unless set: the BOOT pin, which every ESP32 and ESP32-S3 board
+ * has and few wire to anything but the button. Driving it after boot can't
+ * change how the chip boots: a reset lets it go before it is read. */
+#define SCOPE_CLOCK_DEFAULT 0
+static long s_scope_clock = SCOPE_CLOCK_DEFAULT;
+static long sclock_get(void) { return s_scope_clock; }
+static esp_err_t sclock_set(long v, char *err, size_t errlen)
+{
+    s_scope_clock = v;
+    return ESP_OK;
+}
+
+/* The Device tab's Restart, for the settings that take effect at one (the
+ * board's wired pins, the scope's clock): answered first, then a moment for
+ * the answer to go, with every setting written out. */
+static void restart_now(void *arg)
+{
+    bitbang_settings_flush();
+    esp_restart();
+}
+
+static esp_err_t restart_run(char *err, size_t errlen)
+{
+    static esp_timer_handle_t t;
+    if (t == NULL) {
+        esp_timer_create_args_t a = { .callback = restart_now, .name = "io_restart" };
+        if (esp_timer_create(&a, &t) != ESP_OK) {
+            snprintf(err, errlen, "no timer for it");
+            return ESP_FAIL;
+        }
+    }
+    ESP_LOGW(TAG, "restarting, as asked on the Device tab");
+    esp_timer_start_once(t, 500 * 1000);
+    return ESP_OK;
+}
+
 static bool restore_get(void) { return s_restore; }
 
 static esp_err_t restore_set(bool v, char *err, size_t errlen)
@@ -401,6 +440,19 @@ static const char *s_trig_edge = "rising";
 static long s_trig_src = -1;
 static long s_trig_pos = 10;
 
+/* The channels to the history, which samples them by hardware at the fast
+ * timebases. */
+static void channels_apply(void)
+{
+    int g[IO_CAPTURE_PINS + 1], n = 0;
+    for (const char *p = s_channels; *p && n < IO_CAPTURE_PINS + 1;) {
+        g[n++] = atoi(p);
+        p += strcspn(p, ",");
+        p += *p == ',';
+    }
+    io_history_set_channels(g, n);
+}
+
 static const char *channels_get(void) { return s_channels; }
 static esp_err_t channels_set(const char *v, char *err, size_t errlen)
 {
@@ -409,11 +461,16 @@ static esp_err_t channels_set(const char *v, char *err, size_t errlen)
         return ESP_ERR_INVALID_ARG;
     }
     strcpy(s_channels, v);
+    if (s_ready) {
+        channels_apply();
+    }
     return ESP_OK;
 }
-/* Seconds as text: 0.0005 to 18000 (5 h) is more than a long's microseconds
- * hold. */
-#define TDIV_MIN_S 0.0005
+/* Seconds as text: 18000 (5 h) is more than a long's microseconds hold.
+ * From the page's fastest, 20 us, whether or not this device can sample
+ * that fast: the page offers only what it can, and a refused value here
+ * would turn every browser back to the one kept. */
+#define TDIV_MIN_S 0.00002
 #define TDIV_MAX_S 18000.0
 static const char *tdiv_get(void) { return s_tdiv; }
 static esp_err_t tdiv_set(const char *v, char *err, size_t errlen)
@@ -422,7 +479,7 @@ static esp_err_t tdiv_set(const char *v, char *err, size_t errlen)
     double s = strtod(v, &end);
     if (end == v || *end != '\0' || strlen(v) >= sizeof(s_tdiv) ||
         !(s >= TDIV_MIN_S && s <= TDIV_MAX_S)) {
-        snprintf(err, errlen, "seconds a division, 0.0005 to 18000");
+        snprintf(err, errlen, "seconds a division, 0.00002 to 18000");
         return ESP_ERR_INVALID_ARG;
     }
     strcpy(s_tdiv, v);
@@ -511,14 +568,37 @@ static void hidden(bitbang_setting_view_t *v)
 
 static const bitbang_setting_t SETTINGS[] = {
     {
+        .key = "restart", .type = BITBANG_SETTING_ACTION, .group = "Device",
+        .name = "Restart",
+        .confirm = "Restart the device now?",
+        .hint = "Applies the settings that require a restart: the wired pins "
+                "and the scope's clock pin, on the I/O tab",
+        .run = restart_run,
+    },
+    {
         .key = "reserved", .type = BITBANG_SETTING_STR, .group = "I/O",
         .name = "Board's wired pins",
-        .hint = "Pins this board has wired to something (a camera, an SD "
-                "card), which the I/O page shows but doesn't offer: like "
-                "2,4,12-15. The web installer sets it for the board picked. "
-                "Takes effect at the next restart",
-        .defval = "", .config = true,
+        .hint = "A list of GPIOs the board has wired to something, such as a "
+                "camera or an SD card (e.g. 2,4,12-15). They can be watched as "
+                "inputs, but never driven. The web installer fills this in for "
+                "the board you picked",
+        .defval = "", .config = true, .reboot = true,
         .get_str = reserved_get, .set_str = reserved_set,
+    },
+    {
+        /* The pin is driven, at the sample rate, while a fast timebase is
+         * shown: BOOT's by default (SCOPE_CLOCK_DEFAULT). */
+        .key = "scope_clock", .type = BITBANG_SETTING_INT, .group = "I/O",
+        .name = "Scope's clock pin",
+        .hint = "Choose a GPIO for the scope's clock. This is required for "
+                "precise timing, and for timebases faster than 0.5 ms/div "
+                "(down to 20 us/div). The pin carries a square wave, so it "
+                "should have nothing wired to it but a button: GPIO 0, the "
+                "BOOT button, unless the board uses it. -1 for none: the scope "
+                "is then sampled by a timer interrupt, which Wi-Fi can delay, "
+                "so edges can jitter",
+        .min = -1, .max = 48, .defval = "0", .config = true, .reboot = true,
+        .get_int = sclock_get, .set_int = sclock_set,
     },
     {
         /* On, as asked for; it can be turned off here. An output that was
@@ -647,6 +727,14 @@ static void heap_report(void)
         io_history_stats_t st;
         io_history_stats(&st);
         float mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ;
+        if (st.hardware) {
+            ESP_LOGI(TAG, "sampling: by hardware, tick %u us, %u ticks, %u by the clock "
+                     "(%+d); %u buffers, %u laps",
+                     (unsigned) st.tick_us, (unsigned) st.ticks, (unsigned) st.expected,
+                     (int) st.ticks - (int) st.expected, (unsigned) st.buffers,
+                     (unsigned) st.laps);
+            return;
+        }
         ESP_LOGI(TAG, "sampling: tick %u us, %u ticks; work %.2f us average, %.2f at "
                  "most; waiting for the lock %.2f us average, %.2f at most; "
                  "%u slots filled for late ticks, longest gap %.1f us",
@@ -670,6 +758,8 @@ void app_main(void)
     ESP_LOGI(TAG, "BitBang I/O %s", desc->version);
 
     bitbang_config_t cfg = BITBANG_CONFIG_DEFAULT();
+    /* No LED switch: every pin is the page's, the LED's among them. */
+    cfg.led = false;
     ESP_ERROR_CHECK(bitbang_init(&cfg));             /* returns with an address */
 
     httpd_handle_t page = page_start();
@@ -694,12 +784,14 @@ void app_main(void)
     if (io_pins_parse_list(s_reserved, &io.board_reserved) != ESP_OK) {
         ESP_LOGW(TAG, "reserved \"%s\" isn't a pin list; ignored", s_reserved);
     }
+    io.scope_clock = (int) s_scope_clock;
     ESP_ERROR_CHECK(io_pins_init(&io));
-    ESP_ERROR_CHECK(io_history_init(io_pins_offered()));
+    ESP_ERROR_CHECK(io_history_init(io_pins_offered(), io_pins_scope_clock()));
     if (s_restore) {
         pins_restore();
     }
     s_ready = true;
+    channels_apply();
 
     while (1) {
         heap_report();

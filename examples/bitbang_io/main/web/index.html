@@ -19,8 +19,7 @@
   .pinshead button { font: inherit; }
   .pinshead { display: flex; gap: 1rem; align-items: baseline; flex-wrap: wrap;
               margin: 1.25rem 0 .25rem; font-size: .85rem; }
-  .top { display: flex; justify-content: space-between; align-items: baseline;
-         gap: 1rem; flex-wrap: wrap; }
+  .top { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
   .controls { display: flex; gap: .4rem 1rem; align-items: center; flex-wrap: wrap;
               font-size: .85rem; margin: .35rem 0; }
   .controls label { display: flex; gap: .3rem; align-items: center; }
@@ -31,6 +30,20 @@
   .controls select, .controls button { font: inherit; }
   #tPos { width: 8rem; }
   #status { color: var(--muted); font-size: .85rem; min-height: 1.2em; }
+  /* BitBang's settings drawer (every tab, Device and I/O). It renders in a
+   * shadow root; these custom properties are what reach inside, so it wears
+   * the page's black and blue. */
+  /* BitBang.ask's dialog, in the page's blue. */
+  body { --bb-accent: #0b62d6; }
+  #side { font-size: 12px; --bg: #0a0a0a;
+          --accent: #0b62d6; --line: #8884; --dim: #888; }
+  /* The gear that opens it, before the title: no box, the muted grey, blue
+   * under the pointer and while the drawer is open. */
+  #settingsBtn { display: inline-flex; padding: .2rem; margin: 0 -.2rem;
+                 border: 0; border-radius: 6px; background: none;
+                 color: var(--muted); cursor: pointer; align-self: center; }
+  #settingsBtn:hover, #settingsBtn[aria-expanded="true"] { color: var(--accent); }
+  #settingsBtn:focus-visible { outline: 2px solid var(--accent); }
 
   /* The scope: a lane per channel, its pin picker beside it, and one more
    * lane at the bottom to add the next. */
@@ -58,6 +71,7 @@
   tr.taken td { color: var(--muted); }
   .why { font-size: .85rem; }
   .strap { color: var(--warn); cursor: help; margin-left: .2rem; }
+  .wired { color: var(--muted); font-size: .75rem; cursor: help; margin-left: .35rem; }
   td select { font: inherit; padding: .15rem; max-width: 100%; }
   /* An output is blue either way: LOW a tint, HIGH solid. */
   button.lvl { font: inherit; min-width: 4.2rem; padding: .2rem .6rem;
@@ -70,11 +84,26 @@
   .level.off { font-weight: 400; color: var(--muted); }
   .ago { color: var(--muted); font-size: .8rem; margin-left: .35rem; }
   .pwm { display: inline-flex; flex-wrap: wrap; gap: .2rem .8rem; align-items: center; }
+  /* The duty and pulse width beside the slider, "100% 33.3 ms" at the
+   * longest: a fixed width, with digits all one width, so the text changing
+   * as the slider moves doesn't move the slider, the box after it, or the
+   * column. */
+  .dutytext { display: inline-block; min-width: 12ch; font-variant-numeric: tabular-nums; }
   .nowrap { white-space: nowrap; }
   a { color: var(--accent); }
 </style>
 
+<!-- BitBang's settings, a drawer over the page's left edge, closed until
+     the button by the title opens it. -->
+<div id="side" data-bitbang-page="settings" data-bitbang-drawer></div>
 <div class="top">
+  <button id="settingsBtn" data-bitbang-open="settings" aria-label="Settings" title="Settings">
+    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none"
+         stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="3"/>
+      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1.08-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1.08 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+    </svg>
+  </button>
   <h1>Waveforms</h1>
 </div>
 
@@ -104,8 +133,6 @@
 <div class="pinshead">
   <h2>Pins</h2>
   <button id="resetPins" title="Every pin back to off: undriven, no pull, out of PWM. What was kept of them is forgotten, so a restart doesn't bring them back.">Reset pins</button>
-  <label title="On: the modes, outputs and PWM set here come back after a restart, so an output that was high comes back high by itself. Off: every pin starts undriven.">
-    <input type="checkbox" id="restore"> Restore pins at startup</label>
 </div>
 <div id="status">Connecting...</div>
 <table>
@@ -126,7 +153,8 @@ const MODES = [
 ];
 const FREQ_MIN = 10, FREQ_MAX = 40000;
 const DIVS = 10;
-const TDIVS = [[0.0005, '0.5 ms'], [0.001, '1 ms'], [0.002, '2 ms'], [0.005, '5 ms'], [0.01, '10 ms'], [0.02, '20 ms'], [0.05, '50 ms'], [0.1, '100 ms'], [0.2, '200 ms'],
+const TDIVS = [[0.00002, '20 us'], [0.00005, '50 us'], [0.0001, '100 us'], [0.0002, '200 us'],
+               [0.0005, '0.5 ms'], [0.001, '1 ms'], [0.002, '2 ms'], [0.005, '5 ms'], [0.01, '10 ms'], [0.02, '20 ms'], [0.05, '50 ms'], [0.1, '100 ms'], [0.2, '200 ms'],
                [0.5, '500 ms'], [1, '1 s'], [2, '2 s'], [5, '5 s'], [10, '10 s'],
                [30, '30 s'], [60, '1 min'], [120, '2 min'], [300, '5 min'],
                [600, '10 min'], [1800, '30 min'], [3600, '1 h'], [7200, '2 h'],
@@ -135,7 +163,10 @@ const TDIV_DEFAULT = 0.5;
 // Columns across at most: two screens must fit in what the device sends at
 // once (its 2048 kept, less 128 it keeps clear of the column being written).
 const MAX_COLS = 896;
-const PERIOD_MIN = 20;          // us: the device's fastest sampling
+// us: the device's fastest sampling, as /io says -- 20 on its timer, less
+// when it samples by hardware (a scope_clock pin). Timebases faster than it
+// allows aren't offered.
+let PERIOD_MIN = 20;
 const $ = id => document.getElementById(id);
 const $pins = $('pins'), $status = $('status'), $scope = $('scope'), $scale = $('scale');
 const $tdiv = $('tdiv'), $tMode = $('tMode'), $tSrc = $('tSrc'), $tEdge = $('tEdge');
@@ -322,12 +353,30 @@ function build(p) {
   if (p.strap) gpio.append(el('span', { className: 'strap', title: p.strap,
                                         textContent: '⚠',
                                         onclick: () => fail(`GPIO ${p.gpio}: ${p.strap}`) }));
+  // In the board's wired pins: watched, never driven, so its modes are off
+  // and input (the device holds to that too).
+  const WIRED = 'Wired to something on this board (the wired pins setting): input only';
+  if (p.wired) gpio.append(el('span', { className: 'wired', title: WIRED, textContent: 'wired',
+                                        onclick: () => fail(`GPIO ${p.gpio}: ${WIRED}`) }));
   tr.append(gpio);
   const r = { tr, gpio: p.gpio };
   rows.set(p.gpio, r);
-  if (p.why) {
+  if (p.why && !p.watch) {
     tr.className = 'taken';
     tr.append(el('td', { className: 'why', colSpan: 2, textContent: p.why }));
+    return r;
+  }
+  // Watched, as the serial console's pins are: always an input, its level
+  // shown and on the scope, never set -- a mode would take the pin from
+  // what is using it.
+  if (p.watch) {
+    const what = `${p.why}: watched, never set`;
+    r.watch = true;
+    r.value = el('td');
+    tr.append(el('td', { title: what },
+                 'Input', el('span', { className: 'wired', textContent: 'watch only', title: what,
+                                       onclick: () => fail(`GPIO ${p.gpio}: ${what}`) })),
+              r.value);
     return r;
   }
   const sel = el('select', { 'aria-label': `GPIO ${p.gpio} mode` });
@@ -352,7 +401,7 @@ function pwmControls(r, p) {
   if (r.pwm) return r.pwm;
   const duty = el('input', { type: 'range', min: 0, max: 100, step: 1,
                              'aria-label': `GPIO ${p.gpio} duty cycle` });
-  const dutyText = el('span', { className: 'level' });
+  const dutyText = el('span', { className: 'level dutytext' });
   const freq = el('input', { type: 'number', min: FREQ_MIN, max: FREQ_MAX, step: 1,
                              style: 'width:5.5rem', 'aria-label': `GPIO ${p.gpio} frequency` });
   let timer = 0, sent = 0;
@@ -389,10 +438,10 @@ function levelOf(r) {
 }
 
 function update(r, p) {
-  if (!r.sel) return;
+  if (!r.sel && !r.watch) return;
   r.mode = p.mode;
   r.last = p;
-  if (document.activeElement !== r.sel) r.sel.value = p.mode;
+  if (r.sel && document.activeElement !== r.sel) r.sel.value = p.mode;
   if (p.mode === 'pwm') {
     const c = pwmControls(r, p);
     if (!r.value.contains(c.el)) { r.value.replaceChildren(c.el); r.kind = 'pwm'; }
@@ -430,22 +479,12 @@ function showValue(r) {
   }
 }
 
-// "Restore pins at startup": the device's `restore` setting, written
-// through BitBang's settings interface like any setting, so it is saved,
-// exported and reset with the rest.
-const $restore = $('restore');
-$restore.onchange = async () => {
-  try {
-    const r = await fetch('/__bitbang/settings', {
-      method: 'POST', body: JSON.stringify({ k: 'restore', v: $restore.checked }),
-    });
-    if (!r.ok) fail('Restore pins: ' + await r.text());
-  } catch (e) {
-    fail('Not reachable: ' + e.message);
-  }
-};
-
+// Every pin back to off, and what was kept of them forgotten: asked first,
+// in BitBang's own dialog (bitbang.js), not the browser's confirm().
 $('resetPins').onclick = async () => {
+  if (window.BitBang?.ask &&
+      !await BitBang.ask('Set every pin back to off? Outputs and PWM stop, and a restart won\'t bring them back.',
+                         { yes: 'Reset pins', danger: true })) return;
   busy = true;
   try {
     const r = await fetch('/io/reset', { method: 'POST' });
@@ -460,11 +499,10 @@ $('resetPins').onclick = async () => {
 
 // The status line is for what went wrong; a good answer clears it.
 function render(doc, epoch) {
-  if (typeof doc.restore === 'boolean' && document.activeElement !== $restore) {
-    $restore.checked = doc.restore;
-  }
   // Known before the rows are made: a pin's color is its place among them.
-  if (!started) offered = doc.pins.filter(p => !p.why).map(p => p.gpio);
+  // What a channel can be: the offered pins and the watched ones.
+  if (!started) offered = doc.pins.filter(p => !p.why || p.watch).map(p => p.gpio);
+  if (!started && doc.period_min > 0) PERIOD_MIN = doc.period_min;
   for (const p of doc.pins) {
     const r = rows.get(p.gpio) || build(p);
     if (!r.tr.isConnected) $pins.append(r.tr);
@@ -526,13 +564,25 @@ const periodFor = () => Math.round(span() / COLS);
 
 function tdivOptions() {
   $tdiv.replaceChildren();
+  // Too fast for the device at any width -- fewer than MIN_COLS columns at
+  // its fastest sampling -- is listed but greyed, saying what it needs: a
+  // clock pin, without which the timer samples and 20 us is its fastest.
+  // Too fast at this width only (a column a pixel, no shorter than its
+  // fastest sampling) is greyed too, as a wider window has it.
+  const NEEDS = 'Faster timebases need the scope\'s clock pin: the gear, then the I/O tab';
+  let needs = false;
   for (const [v, t] of TDIVS) {
-    // Too fast for the device at this width: a column a pixel, no shorter
-    // than its fastest sampling.
-    const o = el('option', { value: v, textContent: t + '/div' });
-    o.disabled = PX && tooFast(v);
+    const device = DIVS * v * 1e6 / PERIOD_MIN < MIN_COLS;
+    const o = el('option', { value: v,
+                             textContent: t + '/div' + (device ? ' (needs clock pin)' : '') });
+    o.disabled = device || (PX && tooFast(v));
+    if (device) {
+      o.title = NEEDS;
+      needs = true;
+    }
     $tdiv.append(o);
   }
+  $tdiv.title = needs ? NEEDS : '';
   $tdiv.value = tdiv;
 }
 
@@ -969,4 +1019,6 @@ async function poll() {
 }
 poll();
 </script>
+<!-- BitBang's panels (the settings, above), loaded for what the page has. -->
+<script src="/__bitbang__/bitbang.js"></script>
 </html>

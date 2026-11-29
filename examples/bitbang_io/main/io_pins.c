@@ -26,6 +26,8 @@ static const char *TAG = "io_pins";
 typedef struct {
     const char *why;        /* shown but not offered, and why */
     const char *strap;      /* a strapping pin: what it does at reset */
+    bool        wired;      /* in `reserved`: input only, never driven */
+    bool        watch;      /* has a why, but is watched: an input, never set */
     io_mode_t   mode;
     bool        set;        /* someone set it since boot */
     bool        shown;      /* the chip has it and ESP-IDF didn't take it */
@@ -38,6 +40,7 @@ typedef struct {
 
 static pin_t s_pins[NPINS];
 static SemaphoreHandle_t s_lock;
+static int s_scope_clock = -1;
 
 /* -- PWM: the LED controller's low-speed half, on both chips -- */
 
@@ -57,60 +60,52 @@ static struct {
 
 /* -- this chip -- */
 
-typedef struct { int gpio; const char *text; } note_t;
+/* A pin the chip needs, and why; watch: its use still leaves it worth
+ * watching -- shown as an input and offered to the scope, but never set. */
+typedef struct { int gpio; const char *text; bool watch; } use_t;
 
-/* What each strapping pin does at reset, from the chip's datasheet
- * (Strapping Pins). Setting one from the page can't affect a boot: a reset
- * puts every pin back before the chip reads them, and nothing here is
- * saved. What can is something wired to it that holds it the wrong way
- * while the board resets, so that is what each note says. */
+/* The strapping pins, from the chip's datasheet (Strapping Pins), which the
+ * chip reads at reset to choose how it boots. One note for all of them,
+ * pointing at the datasheet, which says what each does better than a
+ * tooltip can. Setting one from the page can't affect a boot: a reset puts
+ * every pin back before the chip reads them, and nothing here is saved.
+ * What can is something wired to it that holds it the wrong way while the
+ * board resets. */
 #if CONFIG_IDF_TARGET_ESP32S3
-static const note_t STRAPS[] = {
-    { 0,  "Strapping pin: wired so it is low at reset, the board starts in "
-          "download mode instead of this program" },
-    { 3,  "Strapping pin: read at reset to choose the JTAG source; "
-          "normally harmless" },
-    { 45, "Strapping pin: wired so it is high at reset, the flash can get "
-          "1.8 V, and a board with 3.3 V flash then won't boot" },
-    { 46, "Strapping pin: wired so it is high at reset while GPIO 0 is low, "
-          "download mode won't start" },
-};
+#define STRAP_NOTE "Strapping pin for selecting boot mode -- check ESP32-S3 documentation."
+static const int STRAPS[] = { 0, 3, 45, 46 };
 #elif CONFIG_IDF_TARGET_ESP32
-static const note_t STRAPS[] = {
-    { 0,  "Strapping pin: wired so it is low at reset, the board starts in "
-          "download mode instead of this program" },
-    { 2,  "Strapping pin: wired so it is high at reset, download mode won't "
-          "start" },
-    { 5,  "Strapping pin: read at reset for the SDIO slave's timing; "
-          "normally harmless" },
-    { 12, "Strapping pin: wired so it is high at reset, the flash gets 1.8 V "
-          "and the board won't boot" },
-    { 15, "Strapping pin: wired so it is low at reset, the boot messages on "
-          "the serial port are silenced" },
-};
+#define STRAP_NOTE "Strapping pin for selecting boot mode -- check ESP32 documentation."
+static const int STRAPS[] = { 0, 2, 5, 12, 15 };
 #else
 #error "bitbang_io knows the ESP32 and the ESP32-S3: add this chip's strapping pins"
 #endif
 
 /* Pins the chip needs that ESP-IDF doesn't reserve. */
-static const note_t CHIP_USES[] = {
+static const use_t CHIP_USES[] = {
 #if CONFIG_IDF_TARGET_ESP32S3
     /* The USB pins, whichever console is on: the web installer and idf.py
-     * both flash through them on boards without a USB-serial chip. */
-    { 19, "USB (D-)" },
-    { 20, "USB (D+)" },
+     * both flash through them on boards without a USB-serial chip. Not
+     * watched: USB is far faster than the scope, and a slip here would take
+     * the console and the flashing with it. */
+    { 19, "USB (D-)", false },
+    { 20, "USB (D+)", false },
 #endif
 #if CONFIG_IDF_TARGET_ESP32
     /* In the chip's mask, but bonded out only on the ESP32-PICO packages. */
-    { 20, "Not on this chip's package" },
+    { 20, "Not on this chip's package", false },
 #endif
+/* The serial console's pins, watched: its own traffic on the scope. Their
+ * input is turned on, which drives nothing and leaves the UART on them;
+ * setting a mode would make them plain GPIOs and cut the console off, so
+ * they have none. */
 #if CONFIG_ESP_CONSOLE_UART_DEFAULT || CONFIG_ESP_CONSOLE_UART_CUSTOM
 #if CONFIG_IDF_TARGET_ESP32S3
-    { 43, "Serial console (TX)" },
-    { 44, "Serial console (RX)" },
+    { 43, "Serial console (TX)", true },
+    { 44, "Serial console (RX)", true },
 #elif CONFIG_IDF_TARGET_ESP32
-    { 1,  "Serial console (TX)" },
-    { 3,  "Serial console (RX)" },
+    { 1,  "Serial console (TX)", true },
+    { 3,  "Serial console (RX)", true },
 #endif
 #endif
 };
@@ -138,13 +133,22 @@ static const char *idf_why(int g)
     return "In use by ESP-IDF, never offered";
 }
 
-static bool can_drive(int g)
+/* Whether the chip can drive the pin at all. */
+static bool chip_can_drive(int g)
 {
     return (SOC_GPIO_VALID_OUTPUT_GPIO_MASK >> g) & 1;
 }
 
-/* The ESP32's input-only pins have no pulls either; every other pin has
- * both. */
+/* Whether the page may: not a pin the board has wired to something, which
+ * is input only -- watched, never driven. */
+static bool can_drive(int g)
+{
+    return chip_can_drive(g) && !s_pins[g].wired;
+}
+
+/* The ESP32's input-only pins have no pulls either, and a wired pin gets
+ * none, which would be a second thing pulling on what the board has there;
+ * every other pin has both. */
 static bool has_pulls(int g)
 {
     return can_drive(g);
@@ -177,14 +181,32 @@ esp_err_t io_pins_init(const io_pins_config_t *cfg)
         shown++;
     }
     for (size_t i = 0; i < sizeof(STRAPS) / sizeof(STRAPS[0]); i++) {
-        s_pins[STRAPS[i].gpio].strap = STRAPS[i].text;
+        s_pins[STRAPS[i]].strap = STRAP_NOTE;
     }
     for (size_t i = 0; i < sizeof(CHIP_USES) / sizeof(CHIP_USES[0]); i++) {
         s_pins[CHIP_USES[i].gpio].why = CHIP_USES[i].text;
+        s_pins[CHIP_USES[i].gpio].watch = CHIP_USES[i].watch;
     }
+    /* The board's wired pins: offered as inputs only, so what is on them
+     * can be watched but nothing here drives it. */
     for (int g = 0; g < NPINS; g++) {
         if (s_pins[g].why == NULL && ((cfg->board_reserved >> g) & 1)) {
-            s_pins[g].why = "Wired to something on this board";
+            s_pins[g].wired = true;
+        }
+    }
+    /* Chosen for the scope's clock, so whatever the board has on it was
+     * thought of -- a wired pin too; but not a pin the chip uses or one
+     * that can't drive. */
+    int c = cfg->scope_clock;
+    if (c >= 0) {
+        if (c >= NPINS || !s_pins[c].shown || !chip_can_drive(c) || s_pins[c].why != NULL) {
+            ESP_LOGW(TAG, "scope_clock GPIO %d can't be the scope's clock; none", c);
+        } else {
+            s_pins[c].why = "The scope's clock, for its fast timebases (the scope_clock "
+                            "setting): a square wave at the sample rate";
+            s_pins[c].wired = false;
+            s_pins[c].watch = false;
+            s_scope_clock = c;
         }
     }
     ESP_LOGI(TAG, "%d pins shown, %d taken by ESP-IDF (flash, PSRAM, drivers)",
@@ -293,19 +315,26 @@ cJSON *io_pins_state(void)
         }
         cJSON *o = cJSON_CreateObject();
         cJSON_AddNumberToObject(o, "gpio", g);
-        cJSON_AddStringToObject(o, "mode", io_mode_name(p->mode));
+        /* A watched pin is an input, whatever else it is: never set here. */
+        cJSON_AddStringToObject(o, "mode", io_mode_name(p->watch ? IO_MODE_INPUT : p->mode));
         if (p->mode == IO_MODE_PWM) {
             cJSON_AddNumberToObject(o, "freq", p->freq);
             cJSON_AddNumberToObject(o, "duty", p->duty);
         }
-        if (p->why == NULL) {
-            /* Every offered pin's input is on (io_history_init), so this is
-             * the pad, set or not. */
+        if (p->why == NULL || p->watch) {
+            /* Every offered or watched pin's input is on (io_history_init),
+             * so this is the pad, set or not. */
             cJSON_AddNumberToObject(o, "level", gpio_get_level(g));
             cJSON_AddNumberToObject(o, "period", io_history_period(g));
         }
         cJSON_AddBoolToObject(o, "out", can_drive(g));
         cJSON_AddBoolToObject(o, "pulls", has_pulls(g));
+        if (p->wired) {
+            cJSON_AddBoolToObject(o, "wired", true);
+        }
+        if (p->watch) {
+            cJSON_AddBoolToObject(o, "watch", true);
+        }
         if (p->strap) {
             cJSON_AddStringToObject(o, "strap", p->strap);
         }
@@ -325,11 +354,16 @@ static bool offered(int g)
     return g >= 0 && g < NPINS && s_pins[g].shown && s_pins[g].why == NULL;
 }
 
+int io_pins_scope_clock(void)
+{
+    return s_scope_clock;
+}
+
 uint64_t io_pins_offered(void)
 {
     uint64_t m = 0;
     for (int g = 0; g < NPINS; g++) {
-        if (offered(g)) {
+        if (offered(g) || (g < NPINS && s_pins[g].shown && s_pins[g].watch)) {
             m |= BIT64(g);
         }
     }

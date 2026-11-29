@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "driver/gpio.h"
 #include "driver/gptimer.h"
@@ -65,6 +66,27 @@ static uint32_t s_last_c;           /* the cycle count at the last tick, 0 none 
 #define RECKON_MAX_US 1000000       /* late ticks filled in up to this tick */
 static uint32_t s_late, s_gap_max;  /* ticks filled in, longest gap */
 static uint64_t s_prev_in;          /* the levels at the last tick */
+
+/* Written up to: s_count on the timer; sampled by hardware, a little past
+ * it, since the DMA is always writing the buffer after the newest counted
+ * -- so a reader knows those slots were being written over. */
+static uint32_t s_wcount;
+
+/* The hardware sampling (io_capture.h), which writes the same memory as
+ * the ring of snapshots, as a ring of samples of its own: s_hw_cap of them
+ * (a power of two), sample n at position n - s_hw_base. s_cfg is held while
+ * the source or the period changes; s_mux for the counters. */
+static SemaphoreHandle_t s_cfg;
+static int s_clock = -1;            /* its clock pin, -1 none */
+static bool s_hw;                   /* it is the source now */
+static bool s_timer_on;
+static uint32_t s_want;             /* the period asked for */
+static int s_ch[IO_CAPTURE_PINS + 1], s_nch;    /* the scope's channels */
+static uint64_t s_lut[256];         /* a sample's 8 bits, as GPIO bits */
+static uint64_t s_hw_mask;          /* the pins it samples */
+static uint32_t s_hw_cap, s_hw_base;
+static int64_t s_hw_at;             /* when its newest sample was */
+static int64_t s_stats_at;          /* when io_history_stats was last called */
 
 static inline uint64_t IRAM_ATTR read_in(void)
 {
@@ -139,6 +161,7 @@ static bool IRAM_ATTR on_tick(gptimer_handle_t t, const gptimer_alarm_event_data
     s->moved = moved & ~NO_LATCH;
     s_prev_in = s->in;
     s_count++;
+    s_wcount = s_count;
     uint32_t c2 = esp_cpu_get_cycle_count();
     if (c2 - c1 > s_cyc_max) {
         s_cyc_max = c2 - c1;
@@ -155,7 +178,12 @@ static bool IRAM_ATTR on_tick(gptimer_handle_t t, const gptimer_alarm_event_data
 
 void io_history_stats(io_history_stats_t *st)
 {
+    int64_t now = esp_timer_get_time();
     portENTER_CRITICAL(&s_mux);
+    int64_t elapsed = s_stats_at ? now - s_stats_at : 0;
+    st->hardware = s_hw;
+    st->expected = elapsed && s_tick ? (uint32_t) (elapsed / s_tick) : 0;
+    s_stats_at = now;
     st->ticks = s_cyc_n;
     st->tick_us = s_tick;
     st->work_avg = s_cyc_n ? (uint32_t) (s_cyc_sum / s_cyc_n) : 0;
@@ -169,26 +197,133 @@ void io_history_stats(io_history_stats_t *st)
     s_cyc_max = s_wait_max = 0;
     s_late = s_gap_max = 0;
     portEXIT_CRITICAL(&s_mux);
+    io_capture_load_t ld;
+    io_capture_load(&ld);
+    st->laps = ld.laps;
+    st->buffers = ld.buffers;
 }
 
-/* A new period: the ticks so far were a different length, so they end
- * here. The same period again (a page loading) keeps them. With s_mux
- * held. */
-static void retime(uint32_t tick)
+/* The columns start again here: the ticks so far were a different length,
+ * or from the other source. With s_mux held. */
+static void restart_cols(uint32_t tick)
 {
-    if (tick != s_tick) {
+    s_first = s_count;
+    s_tick = tick;
+    s_last_c = 0;                   /* the next gap isn't one tick */
+}
+
+/* The timer's alarm every tick. With s_mux held. */
+static void timer_alarm(uint32_t tick)
+{
+    gptimer_alarm_config_t a = {
+        .alarm_count = tick, .reload_count = 0,
+        .flags.auto_reload_on_alarm = true,
+    };
+    /* From zero, so a shorter tick doesn't wait for the count to come
+     * round past the old alarm. */
+    gptimer_set_raw_count(s_timer, 0);
+    gptimer_set_alarm_action(s_timer, &a);
+}
+
+/* The hardware sampling's interrupt: the DMA has written `samples` more,
+ * and goes on at ring position `next`. Only the counters move; the samples
+ * are where the DMA put them. Lapped: what is there doesn't continue what
+ * was counted, so the columns start again. */
+static void IRAM_ATTR on_filled(uint32_t samples, uint32_t next, int64_t at, bool lapped)
+{
+    portENTER_CRITICAL_ISR(&s_mux);
+    s_count += samples;
+    if (lapped) {
         s_first = s_count;
-        s_tick = tick;
-        s_last_c = 0;               /* the next gap isn't one tick */
-        gptimer_alarm_config_t a = {
-            .alarm_count = tick, .reload_count = 0,
-            .flags.auto_reload_on_alarm = true,
-        };
-        /* From zero, so a shorter tick doesn't wait for the count to come
-         * round past the old alarm. */
-        gptimer_set_raw_count(s_timer, 0);
-        gptimer_set_alarm_action(s_timer, &a);
     }
+    s_hw_base = s_count - next;
+    /* The DMA is in the next buffer, at most an eighth of the ring. */
+    s_wcount = s_count + s_hw_cap / 8;
+    s_hw_at = at;
+    s_cyc_n += samples;
+    portEXIT_CRITICAL_ISR(&s_mux);
+}
+
+/* The timer or the hardware sampling, at the period asked for: the
+ * hardware when there is a clock pin, the period is fast enough and the
+ * scope has no more channels than it takes. With s_cfg held. */
+static void reconfigure(void)
+{
+    uint32_t tick = s_want;
+    bool hw = s_clock >= 0 && tick <= IO_CAPTURE_PERIOD_MAX &&
+              s_nch >= 1 && s_nch <= IO_CAPTURE_PINS;
+    if (!hw && tick < IO_HISTORY_PERIOD_MIN) {
+        tick = IO_HISTORY_PERIOD_MIN;
+    }
+    uint64_t mask = 0;
+    for (int k = 0; hw && k < s_nch; k++) {
+        mask |= BIT64(s_ch[k]);
+    }
+    static int s_hw_ch[IO_CAPTURE_PINS];
+    bool same_ch = !hw || (s_hw && memcmp(s_hw_ch, s_ch, sizeof(int) * (size_t) s_nch) == 0 &&
+                           mask == s_hw_mask);
+    if (hw == s_hw && tick == s_tick && same_ch && (hw || s_timer_on)) {
+        return;                     /* a page loading: keep what there is */
+    }
+    bool was_hw = s_hw;
+    if (s_hw) {
+        io_capture_stop();
+        s_hw = false;
+    }
+    if (hw) {
+        if (s_timer_on) {
+            gptimer_stop(s_timer);
+            s_timer_on = false;
+        }
+        for (int b = 0; b < 256; b++) {
+            uint64_t v = 0;
+            for (int k = 0; k < s_nch; k++) {
+                if ((b >> k) & 1) {
+                    v |= BIT64(s_ch[k]);
+                }
+            }
+            s_lut[b] = v;
+        }
+        memcpy(s_hw_ch, s_ch, sizeof(int) * (size_t) s_nch);
+        /* The ring holds samples from here: position 0 is sample s_count. A
+         * reader sees none until the first buffer is counted. */
+        uint32_t cap = 0;
+        portENTER_CRITICAL(&s_mux);
+        restart_cols(tick);
+        s_hw_mask = mask;
+        s_hw_base = s_count;
+        s_hw_cap = 1;                   /* until it says */
+        s_wcount = s_count;
+        s_hw_at = esp_timer_get_time();
+        s_hw = true;
+        portEXIT_CRITICAL(&s_mux);
+        esp_err_t err = io_capture_start(tick, s_ch, s_nch, &cap);
+        portENTER_CRITICAL(&s_mux);
+        s_hw = err == ESP_OK;
+        s_hw_cap = cap;
+        portEXIT_CRITICAL(&s_mux);
+        if (s_hw) {
+            ESP_LOGI(TAG, "%u us a tick, %d channels sampled by hardware",
+                     (unsigned) tick, s_nch);
+            return;
+        }
+        ESP_LOGW(TAG, "hardware sampling didn't start; the timer instead");
+    }
+    /* Faster than the timer can go only by hardware. */
+    if (tick < IO_HISTORY_PERIOD_MIN) {
+        tick = IO_HISTORY_PERIOD_MIN;
+    }
+    portENTER_CRITICAL(&s_mux);
+    if (tick != s_tick || was_hw || hw) {
+        restart_cols(tick);
+    }
+    timer_alarm(tick);
+    portEXIT_CRITICAL(&s_mux);
+    if (!s_timer_on) {
+        gptimer_start(s_timer);
+        s_timer_on = true;
+    }
+    ESP_LOGI(TAG, "%u us a tick, on the timer", (unsigned) tick);
 }
 
 void io_history_arm(int gpio)
@@ -228,14 +363,26 @@ static void timer_setup(void *arg)
     vTaskDelete(NULL);
 }
 
-esp_err_t io_history_init(uint64_t pins)
+esp_err_t io_history_init(uint64_t pins, int clock_gpio)
 {
+    /* DMA-capable: the hardware sampling writes into it. */
     s_ring = heap_caps_calloc(IO_HISTORY_COLS, sizeof(snap_t),
-                              MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    if (s_ring == NULL) {
+                              MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
+    s_cfg = xSemaphoreCreateMutex();
+    if (s_ring == NULL || s_cfg == NULL) {
         return ESP_ERR_NO_MEM;
     }
     s_pins = pins;
+    if (clock_gpio >= 0) {
+        esp_err_t err = io_capture_init(clock_gpio, (uint8_t *) s_ring,
+                                        IO_HISTORY_COLS * sizeof(snap_t), on_filled);
+        if (err == ESP_OK) {
+            s_clock = clock_gpio;
+        } else {
+            ESP_LOGW(TAG, "no hardware sampling (%s); the timer at every period",
+                     esp_err_to_name(err));
+        }
+    }
     if (xTaskCreatePinnedToCore(timer_setup, "io_timer", 3072, xTaskGetCurrentTaskHandle(),
                                 5, NULL, 1) != pdPASS) {
         return ESP_ERR_NO_MEM;
@@ -244,29 +391,60 @@ esp_err_t io_history_init(uint64_t pins)
     for (int g = 0; g < NPINS; g++) {
         io_history_arm(g);
     }
-    portENTER_CRITICAL(&s_mux);
-    retime(IO_HISTORY_PERIOD_DEF);
-    portEXIT_CRITICAL(&s_mux);
-    ESP_ERROR_CHECK(gptimer_start(s_timer));
-    ESP_LOGI(TAG, "%d pins, %u us a tick, %u bytes of ring; timer on core 1",
-             __builtin_popcountll(pins), (unsigned) s_tick,
-             (unsigned) (IO_HISTORY_COLS * sizeof(snap_t)));
+    xSemaphoreTake(s_cfg, portMAX_DELAY);
+    s_want = IO_HISTORY_PERIOD_DEF;
+    reconfigure();
+    xSemaphoreGive(s_cfg);
+    ESP_LOGI(TAG, "%d pins, %u bytes of ring; timer on core 1; hardware sampling %s",
+             __builtin_popcountll(pins), (unsigned) (IO_HISTORY_COLS * sizeof(snap_t)),
+             s_clock >= 0 ? "at the fast periods" : "off (no scope_clock)");
     return ESP_OK;
+}
+
+uint32_t io_history_period_min(void)
+{
+    return s_clock >= 0 ? IO_CAPTURE_PERIOD_MIN : IO_HISTORY_PERIOD_MIN;
 }
 
 esp_err_t io_history_set_period(uint32_t period_us)
 {
-    if (period_us < IO_HISTORY_PERIOD_MIN) {
-        period_us = IO_HISTORY_PERIOD_MIN;
+    if (period_us < io_history_period_min()) {
+        period_us = io_history_period_min();
     }
     if (period_us > IO_HISTORY_PERIOD_MAX) {
         period_us = IO_HISTORY_PERIOD_MAX;
     }
-    portENTER_CRITICAL(&s_mux);
-    retime(period_us);
-    portEXIT_CRITICAL(&s_mux);
-    ESP_LOGI(TAG, "%u us a tick", (unsigned) period_us);
+    if (s_cfg == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    xSemaphoreTake(s_cfg, portMAX_DELAY);
+    s_want = period_us;
+    reconfigure();
+    xSemaphoreGive(s_cfg);
     return ESP_OK;
+}
+
+void io_history_set_channels(const int *gpios, int n)
+{
+    if (s_cfg == NULL) {
+        return;
+    }
+    xSemaphoreTake(s_cfg, portMAX_DELAY);
+    int k = 0;
+    for (int i = 0; i < n; i++) {
+        int g = gpios[i];
+        if (g < 0 || g >= NPINS || !((s_pins >> g) & 1)) {
+            continue;
+        }
+        if (k == IO_CAPTURE_PINS) {
+            k++;                    /* more than the hardware takes */
+            break;
+        }
+        s_ch[k++] = g;
+    }
+    s_nch = k;
+    reconfigure();
+    xSemaphoreGive(s_cfg);
 }
 
 uint32_t io_history_period(int gpio)
@@ -309,12 +487,6 @@ char *io_history_read(const int64_t have[64], int max_cols, size_t *out_len)
 
 static char *read_once(const int64_t have[64], int max_cols, size_t *out_len, bool *torn)
 {
-    /* No more than this many, so the oldest copied stays clear of the tick
-     * writing over it while the copy is made. */
-    const int most = IO_HISTORY_COLS - 128;
-    if (max_cols <= 0 || max_cols > most) {
-        max_cols = most;
-    }
     int wanted = 0;
     for (int g = 0; g < NPINS; g++) {
         if (have[g] != -2 && ((s_pins >> g) & 1)) {
@@ -324,24 +496,39 @@ static char *read_once(const int64_t have[64], int max_cols, size_t *out_len, bo
     if (wanted == 0) {
         return NULL;
     }
+    /* The counters at one instant. The timer counts from zero at every tick,
+     * so now less its count is when the last one was; the hardware sampling
+     * says when its newest sample was. */
+    uint64_t since = 0;
+    portENTER_CRITICAL(&s_mux);
+    int64_t now = esp_timer_get_time();
+    bool hw = s_hw;
+    if (!hw) {
+        gptimer_get_raw_count(s_timer, &since);
+    }
+    uint32_t count = s_count, first = s_first, tick = s_tick;
+    uint32_t cap = hw ? s_hw_cap : IO_HISTORY_COLS, base = s_hw_base;
+    int64_t tick_at = hw ? s_hw_at : now - (int64_t) since;
+    portEXIT_CRITICAL(&s_mux);
+    if (cap < 64) {
+        return NULL;                    /* the hardware's first buffer to come */
+    }
+
+    /* No more than this many, so the oldest copied stays clear of what is
+     * being written over it while the copy is made: the tick's next slots,
+     * or the DMA's next buffer. */
+    const int most = hw ? (int) (cap - cap / 4) : IO_HISTORY_COLS - 128;
+    if (max_cols <= 0 || max_cols > most) {
+        max_cols = most;
+    }
     /* At worst a character per column per pin, and a line's numbers. */
     char *out = malloc(48 + (size_t) wanted * ((size_t) max_cols + 48));
     if (out == NULL) {
         return NULL;
     }
-    /* The counters at one instant. The timer counts from zero at every tick,
-     * so now less its count is when the last one was. */
-    uint64_t since = 0;
-    portENTER_CRITICAL(&s_mux);
-    int64_t now = esp_timer_get_time();
-    gptimer_get_raw_count(s_timer, &since);
-    uint32_t count = s_count, first = s_first, tick = s_tick;
-    portEXIT_CRITICAL(&s_mux);
-    int64_t tick_at = now - (int64_t) since;
-
     uint32_t avail = count - first;
-    if (avail > IO_HISTORY_COLS) {
-        avail = IO_HISTORY_COLS;
+    if (avail > cap) {
+        avail = cap;
     }
     /* First, for each pin, which ticks it needs: the columns since the
      * reader's, and the two before them (see pend, below). */
@@ -392,14 +579,29 @@ static char *read_once(const int64_t have[64], int max_cols, size_t *out_len, bo
         free(out);
         return NULL;
     }
-    const volatile snap_t *ring = s_ring;
-    for (uint32_t i = 0; i < span; i++) {
-        const volatile snap_t *s = &ring[(oldest + i) % IO_HISTORY_COLS];
-        cp[i].in = s->in;
-        cp[i].moved = s->moved;
+    if (hw) {
+        /* The hardware's samples, made into snapshots as the timer's are:
+         * the channels' levels, and moved where a level changed. Only for
+         * the columns sent, so the cost is a reply's, not a sample's. */
+        const volatile uint8_t *r8 = (const volatile uint8_t *) s_ring;
+        uint64_t prev = 0;
+        for (uint32_t i = 0; i < span; i++) {
+            uint8_t b = io_capture_sample((const uint8_t *) r8, (oldest + i - base) & (cap - 1));
+            uint64_t v = s_lut[b];
+            cp[i].in = v;
+            cp[i].moved = i ? (v ^ prev) & s_hw_mask : 0;
+            prev = v;
+        }
+    } else {
+        const volatile snap_t *ring = s_ring;
+        for (uint32_t i = 0; i < span; i++) {
+            const volatile snap_t *s = &ring[(oldest + i) % IO_HISTORY_COLS];
+            cp[i].in = s->in;
+            cp[i].moved = s->moved;
+        }
     }
     portENTER_CRITICAL(&s_mux);
-    if (s_count - oldest > IO_HISTORY_COLS) {
+    if (s_wcount - oldest > cap || s_first != first || s_hw != hw) {
         *torn = true;
     }
     portEXIT_CRITICAL(&s_mux);

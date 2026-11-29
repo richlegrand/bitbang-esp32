@@ -24,12 +24,24 @@
  * reached; io_history_read gives it the columns since. When the period
  * changes the numbering carries on, but the ticks before the change are
  * dropped, since they were a different length.
+ *
+ * At the fast periods, when the board has a pin for it (the scope_clock
+ * setting), the scope's channels are sampled by hardware instead
+ * (io_capture.h): up to IO_CAPTURE_PINS of them, at the crystal's pace with
+ * no interrupt per sample, so a core held off moves no column. The DMA
+ * writes the ring's memory itself, a byte or two a sample, and the samples
+ * are made into columns only for a reply; the same answers. Only the
+ * channels have history while it runs (any other pin reads low), and a
+ * column moved if its level changed, with no latch. Switching between the
+ * two starts the columns again, as a new period does.
  */
 #pragma once
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include "esp_err.h"
+#include "io_capture.h"
 
 /* Ticks kept: two screens and some, so a reader that fell behind gets a
  * whole capture's worth in one piece -- a trigger anywhere in the first
@@ -43,16 +55,28 @@
 #define IO_HISTORY_PERIOD_DEF  10000          /* us, until the page asks */
 
 /* The pins to follow, as a mask of GPIO numbers. Turns on each one's input
- * (nothing is driven) and its latch, and starts the timer. Once. */
-esp_err_t io_history_init(uint64_t pins);
+ * (nothing is driven) and its latch, and starts the timer. clock_gpio is the
+ * hardware sampling's clock pin, or -1 for the timer alone. Once. */
+esp_err_t io_history_init(uint64_t pins, int clock_gpio);
+
+/* The scope's channels, in its order: the pins the hardware sampling takes,
+ * when there are no more than IO_CAPTURE_PINS of them. */
+void io_history_set_channels(const int *gpios, int n);
 
 /* Again after anything that reconfigures a followed pin (gpio_config
  * clears the latch's setting, and the LED controller turns the pin's input
  * off). */
 void io_history_arm(int gpio);
 
-/* Sample every followed pin every period_us, clamped to the limits above. */
+/* Sample every followed pin every period_us, clamped to the limits above --
+ * or, with a clock pin for the hardware sampling, down to
+ * IO_CAPTURE_PERIOD_MIN, which it takes when it can (at most
+ * IO_CAPTURE_PINS channels) and the timer's 20 us when it can't. */
 esp_err_t io_history_set_period(uint32_t period_us);
+
+/* The fastest period io_history_set_period takes, us: what the page may
+ * offer. */
+uint32_t io_history_period_min(void);
 
 /* The tick's cost since the last call, in CPU cycles: its work once it has
  * the lock, and its wait for the lock (the reader holds it briefly). From
@@ -63,6 +87,12 @@ typedef struct {
     uint32_t work_avg, work_max, wait_avg, wait_max;
     uint32_t late;          /* slots filled in for ticks the interrupt missed */
     uint32_t gap_max;       /* the longest gap between two, cycles */
+    bool hardware;          /* sampled by hardware: then only these below */
+    uint32_t expected;      /* ticks the time since the last call holds */
+    uint32_t buffers;       /* buffers the hardware sampling filled */
+    uint32_t laps;          /* times its interrupt was held off so long the
+                             * DMA may have come round: the columns started
+                             * again */
 } io_history_stats_t;
 void io_history_stats(io_history_stats_t *st);
 
