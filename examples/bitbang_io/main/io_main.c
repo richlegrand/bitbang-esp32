@@ -289,15 +289,6 @@ static esp_err_t history_post(httpd_req_t *req)
         return httpd_resp_sendstr(req, "starting");
     }
     s_httpd_task = xTaskGetCurrentTaskHandle();
-    /* A long wait since the last request means the page fell behind: say
-     * how long, to find what holds it up. */
-    static int64_t s_last;
-    int64_t now = esp_timer_get_time();
-    if (s_last && now - s_last > 150000) {
-        ESP_LOGW(TAG, "history: %lld ms since the last request",
-                 (long long) ((now - s_last) / 1000));
-    }
-    s_last = now;
     /* Off the stack: this runs on the HTTP server's task. */
     const size_t cap = 1024;
     if (req->content_len >= cap) {
