@@ -1,0 +1,34 @@
+# One image per chip, for a program that doesn't depend on the board: any
+# board with that chip and PSRAM runs it (hello, bitbang_io). What a board has
+# of its own -- its LED's pin, pins it has wired to something -- comes as
+# settings, which the web installer stores from the board picked.
+#
+# A project lists it after BitBang's own and before its own (bitbang.cmake
+# names it BITBANG_SDKCONFIG_GENERIC):
+#
+#     set(SDKCONFIG_DEFAULTS "${BITBANG_SDKCONFIG_DEFAULTS}"
+#         "${BITBANG_SDKCONFIG_GENERIC}" "sdkconfig.defaults")
+#
+# The chips' settings are in sdkconfig.generic.esp32s3 and
+# sdkconfig.generic.esp32, which ESP-IDF reads after this file for the target
+# being built. BitBang needs PSRAM (sdkconfig.bitbang, "Required"), so a board
+# without it can't run any of this.
+
+# The S3 unless told otherwise. Pinned here rather than left to
+# `idf.py set-target`, whose only record is the generated sdkconfig -- delete
+# that and the build silently falls back to plain esp32. Here and not in the
+# project's file, which comes after sdkconfig.generic.esp32 and would undo its
+# target. For the ESP32 (sdkconfig.board-* is kept out of git, since it holds
+# your Wi-Fi):
+#
+#     idf.py -B build-esp32 -D SDKCONFIG=$PWD/sdkconfig.board-esp32 \
+#            -D IDF_TARGET=esp32 build
+CONFIG_IDF_TARGET="esp32s3"
+
+# Two app slots of 1.94 MB, which fit any of these boards' flash. For an
+# idf.py build; the web installer writes the table for each board's flash
+# size. The path is from the project, as for an example in examples/.
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="../../partitions/ota_4mb.csv"
+CONFIG_PARTITION_TABLE_FILENAME="../../partitions/ota_4mb.csv"
+CONFIG_PARTITION_TABLE_OFFSET=0x8000

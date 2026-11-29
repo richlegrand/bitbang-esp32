@@ -21,8 +21,3 @@ CONFIG_SPIRAM_SPEED_80M=y
 # UART.
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
-
-# One app slot: hello does not update itself. For an idf.py build; the
-# installer writes its own table.
-CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
-CONFIG_PARTITION_TABLE_FILENAME="partitions.csv"

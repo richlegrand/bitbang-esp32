@@ -1,23 +1,11 @@
 # What BitBang itself needs, and its measured tuning, come first from
-# sdkconfig.bitbang at the repo root (see CMakeLists.txt). This file is what
-# hello changes on any chip; the chip's own settings are in
-# sdkconfig.defaults.esp32s3 and sdkconfig.defaults.esp32, which ESP-IDF reads
-# after this one for the target being built.
+# sdkconfig.bitbang at the repo root, then the chip's settings from
+# sdkconfig.generic (see CMakeLists.txt): one image per chip, for any board
+# with that chip and PSRAM, built for the S3 unless told otherwise (the
+# command for the ESP32 is in sdkconfig.generic). hello uses no pin of its
+# own; the board's LED pin is a setting the web installer stores.
 #
-# One image per chip, for any board with that chip and PSRAM: hello uses no
-# pin of its own, and the board's LED pin is a setting the web installer
-# stores. BitBang needs PSRAM (sdkconfig.bitbang, "Required"), so a board
-# without it can't run this.
-
-# The S3 unless told otherwise. Pinned here rather than left to
-# `idf.py set-target`, whose only record is the generated sdkconfig --
-# delete that and the build silently falls back to plain esp32. For the
-# ESP32: idf.py -B build-esp32 -D SDKCONFIG=$PWD/sdkconfig.esp32 \
-#                -D IDF_TARGET=esp32 build
-CONFIG_IDF_TARGET="esp32s3"
-
-CONFIG_PARTITION_TABLE_CUSTOM=y
-CONFIG_PARTITION_TABLE_OFFSET=0x8000
+# This file is what hello changes, and so far that is nothing.
 
 # Wi-Fi credentials live in sdkconfig.defaults.local, which is not tracked.
 # Copy sdkconfig.defaults.local.example and fill it in.

@@ -36,8 +36,10 @@ REPO=$(cd "$(dirname "$0")/.." && pwd)
 : "${IDF_PATH:?run . <esp-idf>/export.sh first}"
 
 COMMIT=$(git -C "$REPO" rev-parse --verify "$REF^{commit}")
-if [ "$REF" = HEAD ] && ! git -C "$REPO" diff --quiet HEAD -- components examples partitions; then
-    echo "uncommitted changes in components, examples or partitions: they would not be in" \
+if [ "$REF" = HEAD ] && ! git -C "$REPO" diff --quiet HEAD -- components examples partitions \
+        bitbang.cmake 'sdkconfig.*'; then
+    echo "uncommitted changes in components, examples, partitions, bitbang.cmake or the" \
+         "root sdkconfig files: they would not be in" \
          "the image. Commit them, or name a ref." >&2
     exit 1
 fi

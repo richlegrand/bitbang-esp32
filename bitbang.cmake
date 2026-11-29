@@ -42,3 +42,7 @@ endforeach()
 #
 # IDF also reads sdkconfig.bitbang.<target> next to it, when one exists.
 set(BITBANG_SDKCONFIG_DEFAULTS "${BITBANG_ROOT}/sdkconfig.bitbang")
+
+# One image per chip, for a program that doesn't depend on the board; see the
+# file. After BitBang's, before the project's own.
+set(BITBANG_SDKCONFIG_GENERIC "${BITBANG_ROOT}/sdkconfig.generic")
