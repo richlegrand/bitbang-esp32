@@ -1,6 +1,6 @@
 # Name,   Type, SubType, Offset,  Size
 # 4MB app on an 8MB flash: the WebRTC stack lands around 1.5MB and there is
 # no reason to be tight. No spiffs -- nothing here stores anything yet.
-# nvs and the app's offset are as in bitbang_repl's table, which says why.
+# nvs and the app's offset are as in repl's table, which says why.
 nvs,      data, nvs,     0x9000,  0x15000,
 factory,  app,  factory, 0x20000, 0x400000,

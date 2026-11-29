@@ -65,7 +65,7 @@
 #include "io_history.h"
 #include "io_pins.h"
 
-static const char *TAG = "bitbang_io";
+static const char *TAG = "waveforms";
 
 /* -- the page -- */
 

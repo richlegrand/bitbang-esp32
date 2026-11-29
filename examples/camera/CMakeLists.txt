@@ -42,4 +42,4 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sdkconfig.defaults.local")
 endif()
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
-project(bitbang_camera)
+project(camera)

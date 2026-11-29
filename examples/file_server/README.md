@@ -1,4 +1,4 @@
-# bitbang_file_server
+# file_server
 
 ESP-IDF's own `file_serving` example, reachable from anywhere. Browse the
 files on the device, download them, upload new ones and delete them, from any

@@ -186,7 +186,7 @@ wrong. The HTTP side answers that with 409 rather than 400.
 ### Mapping values in the getter and setter
 
 The getter and setter are where a device's own representation is translated.
-`examples/bitbang_camera/main/camera_settings.c` does two kinds of this.
+`examples/camera/main/camera_settings.c` does two kinds of this.
 
 The sensor's JPEG quality is 4..63 with lower meaning better. The table
 declares 1..60 with higher meaning better, and the setter flips it:
@@ -871,7 +871,7 @@ from elsewhere.
 - `examples/settings_tour`: every type and flag the panel can render, one
   idea per tab. Read `main/settings_table.c` with the page open beside it.
   Its README walks through the tabs.
-- `examples/bitbang_camera/main/camera_settings.c`: a real table of 24 sensor
+- `examples/camera/main/camera_settings.c`: a real table of 24 sensor
   controls on one tab with six sections. It shows value mapping (quality,
   frame size, white balance), refine hooks in both polarities, setters that
   call `bitbang_settings_invalidate`, and `INIT_DEFAULTS` with only two

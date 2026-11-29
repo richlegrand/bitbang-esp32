@@ -25,7 +25,7 @@
 #include "bitbang_settings.h"
 #include "file_serving_example_common.h"
 
-static const char *TAG = "bitbang_file_server";
+static const char *TAG = "file_server";
 
 static void on_state(bitbang_state_t state, void *user)
 {

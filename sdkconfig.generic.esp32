@@ -1,6 +1,6 @@
 # The original ESP32 image: any ESP32 board with PSRAM (a WROVER module, the
 # ESP32-CAM). Not WROOM boards, which have none. Any chip revision: requiring
-# v3 (bitbang_camera's boards/esp32_rev3.defaults) would free some internal
+# v3 (camera's boards/esp32_rev3.defaults) would free some internal
 # RAM but refuse to boot on older chips.
 CONFIG_IDF_TARGET="esp32"
 
@@ -8,7 +8,7 @@ CONFIG_IDF_TARGET="esp32"
 # board's own size into the bootloader's header.
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 # Flash and PSRAM at 80 MHz, quad I/O flash: on the ESP32-CAM this took the
-# transport from 72-79 KB/s to 248 (bitbang_camera's boards/esp32cam.defaults
+# transport from 72-79 KB/s to 248 (camera's boards/esp32cam.defaults
 # has the measurements). WROVER and ESP32-CAM modules wire all four data
 # lines; a flash chip without quad mode would fail at boot, and would need
 # CONFIG_ESPTOOLPY_FLASHMODE_DIO=y instead.

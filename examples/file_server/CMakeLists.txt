@@ -11,7 +11,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sdkconfig.defaults.local")
 endif()
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
-project(bitbang_file_server)
+project(file_server)
 
 # The images and index.html the file server hands out. Built into a SPIFFS
 # image and flashed alongside the app.

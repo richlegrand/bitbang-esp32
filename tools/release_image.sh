@@ -4,7 +4,7 @@
 #
 #   tools/release_image.sh <example> <program> <version> <target> <out> [ref] [board]
 #
-#   example   examples/<example>, e.g. bitbang_camera
+#   example   examples/<example>, e.g. camera
 #   program   the installer catalog's id for it, e.g. camera
 #   version   e.g. 0.1.0: the app description's version, and the folder
 #   target    esp32s3 or esp32

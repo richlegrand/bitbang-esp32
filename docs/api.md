@@ -43,7 +43,7 @@ project(hello)
 In your own project, replace `../../` with the path to your bitbang-esp32
 checkout. The examples keep Wi-Fi credentials in an untracked
 `sdkconfig.defaults.local`, appended last. The camera example
-(`examples/bitbang_camera/CMakeLists.txt`) uses the same pattern and also
+(`examples/camera/CMakeLists.txt`) uses the same pattern and also
 layers board files from `boards/` between `sdkconfig.defaults` and the local
 file.
 
@@ -782,5 +782,5 @@ The hello example's defaults are for the ESP32-S3-EYE. For another board,
 change the target, flash size, PSRAM mode and console port in
 `sdkconfig.defaults`.
 
-For camera boards, see `examples/bitbang_camera/README.md` and the board
-files in `examples/bitbang_camera/boards/`.
+For camera boards, see `examples/camera/README.md` and the board
+files in `examples/camera/boards/`.

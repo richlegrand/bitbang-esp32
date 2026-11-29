@@ -78,7 +78,7 @@ static const int STRAPS[] = { 0, 3, 45, 46 };
 #define STRAP_NOTE "Strapping pin for selecting boot mode -- check ESP32 documentation."
 static const int STRAPS[] = { 0, 2, 5, 12, 15 };
 #else
-#error "bitbang_io knows the ESP32 and the ESP32-S3: add this chip's strapping pins"
+#error "waveforms knows the ESP32 and the ESP32-S3: add this chip's strapping pins"
 #endif
 
 /* Pins the chip needs that ESP-IDF doesn't reserve. */

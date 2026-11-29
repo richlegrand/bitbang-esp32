@@ -4,7 +4,7 @@
 #
 # The tuning matters doubly here: a benchmark run at a different clock,
 # optimization level and cache size than the system it is meant to describe
-# measures something else. Taking it from the same file as bitbang_camera is
+# measures something else. Taking it from the same file as the camera example is
 # what keeps them matched.
 
 # The board is an ESP32-S3-EYE. Pinned here rather than left to

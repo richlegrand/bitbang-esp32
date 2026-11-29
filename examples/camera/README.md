@@ -1,4 +1,4 @@
-# bitbang_camera
+# camera
 
 A camera you can watch from anywhere. One page has the live video, the
 sensor's controls beside it and the device's log underneath, and the firmware
@@ -120,7 +120,7 @@ since this chip's PDM receiver has no high-pass of its own.
 
 This example has two app slots (`partitions/ota_8mb.csv` at the repo root) and
 `CONFIG_BITBANG_OTA=y`. Open `/*ota` on the device, after the access code in
-the URL, and upload `build/bitbang_camera.bin`. The device restarts into it.
+the URL, and upload `build/camera.bin`. The device restarts into it.
 
 A new image boots on probation. It is accepted once it registers with the
 server; if it has not within ten minutes, the device restarts and the

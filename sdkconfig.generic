@@ -1,5 +1,5 @@
 # One image per chip, for a program that doesn't depend on the board: any
-# board with that chip and PSRAM runs it (hello, bitbang_io). What a board has
+# board with that chip and PSRAM runs it (hello, waveforms). What a board has
 # of its own -- its LED's pin, pins it has wired to something -- comes as
 # settings, which the web installer stores from the board picked.
 #

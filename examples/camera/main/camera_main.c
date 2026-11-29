@@ -39,7 +39,7 @@
 #include "flash.h"
 #include "audio_stream.h"
 
-static const char *TAG = "bitbang_camera";
+static const char *TAG = "camera";
 
 /* Wi-Fi, the event group and the AP-selection policy moved to
  * components/bitbang: bitbang_init brings the network up and returns once

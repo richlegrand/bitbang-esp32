@@ -18,10 +18,10 @@ Source files referred to below:
 |---------|------|
 | Device  | `components/bitbang_stream/include/bitbang_stream.h` |
 | Device  | `components/bitbang_stream/src/bitbang_stream.c` |
-| Example | `examples/bitbang_camera/main/camera_server.c` |
-| Example | `examples/bitbang_camera/main/audio_stream.c` |
-| Example | `examples/bitbang_camera/main/bitbang_camera_main.c` |
-| Example | `examples/bitbang_camera/main/web/index.html` |
+| Example | `examples/camera/main/camera_server.c` |
+| Example | `examples/camera/main/audio_stream.c` |
+| Example | `examples/camera/main/camera_main.c` |
+| Example | `examples/camera/main/web/index.html` |
 | Browser | `bitbang-server/web/bitbang.js` |
 | Browser | `bitbang-server/web/stream-shim.js` |
 | Browser | `bitbang-server/web/render-mjpeg.js` |

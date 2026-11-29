@@ -1,5 +1,5 @@
 idf_component_register(
-    SRCS "bitbang_camera_main.c" "board.c" "camera_server.c" "camera_settings.c" "flash.c" "audio_stream.c"
+    SRCS "camera_main.c" "board.c" "camera_server.c" "camera_settings.c" "flash.c" "audio_stream.c"
     INCLUDE_DIRS "."
     EMBED_TXTFILES "web/index.html"
     REQUIRES bitbang app_webrtc bitbang_signaling bitbang_stream bitbang_httpd bitbang_ota bitbang_settings bitbang_console kvs_webrtc kvs_utils json app_update esp_driver_tsens

@@ -9,7 +9,7 @@
  *   ESP32     I2S0 in camera mode, 8 data lines, two bytes a sample
  *   ESP32-S3  LCD_CAM's camera side, 8 data lines, one byte a sample
  *
- * Measured against the timer interrupt (bitbang_io used that alone before):
+ * Measured against the timer interrupt (Waveforms used that alone before):
  * a 1 kHz PWM sampled at 20 us, with a 25 us critical section every 2 ms on
  * core 1 and flash reads on core 0. The capture's edges were 50 samples
  * apart every time, 16.7 million samples on the ESP32 with none lost; the

@@ -153,7 +153,7 @@ Two things are left to the app:
   reached never resets on its own. So nothing would roll it back.
 
 Today an app that turns on updates must do both itself. The camera example
-does it in `examples/bitbang_camera/main/bitbang_camera_main.c`. The project
+does it in `examples/camera/main/camera_main.c`. The project
 plan notes that this logic may move into the library if a second app turns
 on updates. Until then, copy the camera's approach.
 
@@ -347,7 +347,7 @@ What the user sees:
 **GET** returns JSON describing what is running:
 
     {"running":"ota_1","state":"pending-verify","target":"ota_0",
-     "target_size":3145728,"version":"...","project":"bitbang_camera",
+     "target_size":3145728,"version":"...","project":"camera",
      "date":"...","time":"...","idf":"v5.5.5","sha256":"..."}
 
 - `state` is one of `new`, `pending-verify`, `valid`, `invalid`, `aborted`,
@@ -465,7 +465,7 @@ After the restart, failures are handled by probation and rollback:
 
 ## Worked example: the camera
 
-`examples/bitbang_camera` has updates on. Its `sdkconfig.defaults`:
+`examples/camera` has updates on. Its `sdkconfig.defaults`:
 
     CONFIG_BITBANG_OTA=y
     CONFIG_PARTITION_TABLE_CUSTOM=y
@@ -482,7 +482,7 @@ To update it:
 
 1. Build the new firmware.
 2. Open `/*ota` on the device, after the access code in the URL.
-3. Upload `build/bitbang_camera.bin`.
+3. Upload `build/camera.bin`.
 4. The device restarts into it. The new image is on probation until it
    registers with the server. If it has not within 10 minutes, the device
    restarts and the bootloader goes back to the previous image.

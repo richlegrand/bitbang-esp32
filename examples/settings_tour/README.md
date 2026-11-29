@@ -37,7 +37,7 @@ page:
     I (7865) settings_tour:   settings:  https://bitba.ng/<uid>#<code>/*settings
 
 The page (`main/web/index.html`) has the settings panel as a foldable left
-column, mounted by one attribute, as in `bitbang_camera`:
+column, mounted by one attribute, as in `camera`:
 
     <div data-bitbang-page=settings data-bitbang-collapsible></div>
     ...

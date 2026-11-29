@@ -8,7 +8,7 @@
  * is the log as usual:
  *
  *   bb> {"cmd":"hello"}
- *   bb< {"ev":"hello","project":"bitbang_camera","version":"0.5.0",...}
+ *   bb< {"ev":"hello","project":"camera","version":"0.5.0",...}
  *   bb> {"cmd":"scan"}
  *   bb< {"ev":"scan","nets":[{"ssid":"home","rssi":-48,"auth":"wpa2"}]}
  *   bb> {"cmd":"set","profile":{"camera.board":"xiao-s3"},

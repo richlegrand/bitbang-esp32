@@ -367,7 +367,7 @@ SHA). Without core dumps nothing changes.
 - A dump already attached to an earlier crash, or from another image, is not
   attached; the line says so instead. The dump stays in flash for
   `idf.py coredump-info`.
-- `examples/bitbang_repl/partitions-coredump.csv` is the REPL's table with a
+- `examples/repl/partitions-coredump.csv` is the REPL's table with a
   128 KB `coredump` partition added, to try it with.
 
 Over HTTP, `GET /__bitbang/console/crash` returns the saved crash as JSON, or
@@ -400,7 +400,7 @@ if (bitbang_console_crash(&c) && !c.seen) {
 `bitbang_console_boot()` is this boot's number and
 `bitbang_console_reason_name()` names an `esp_reset_reason_t`.
 
-## Walkthrough: examples/bitbang_repl
+## Walkthrough: examples/repl
 
 The REPL example is an `esp_console` command line you can reach from the
 bench and from a browser at once. Almost all of it is stock ESP-IDF. The

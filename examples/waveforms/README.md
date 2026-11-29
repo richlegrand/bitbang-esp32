@@ -1,4 +1,4 @@
-# Waveforms (bitbang_io)
+# Waveforms
 
 The board's pins from anywhere, and a logic scope to watch them.
 

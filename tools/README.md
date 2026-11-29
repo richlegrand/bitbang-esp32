@@ -39,7 +39,7 @@ hardlink tree, plus a Python 3.6 stand-in for `flasher.py`.
 
 ## `idfset` -- sdkconfig experiments
 
-Flip options on the `bitbang_camera` example and rebuild.
+Flip options on the `camera` example and rebuild.
 
     idfset CONFIG_LWIP_TCPIP_CORE_LOCKING=n
     idfset CONFIG_ESP32S3_DATA_CACHE_64KB=y CONFIG_FREERTOS_HZ=100

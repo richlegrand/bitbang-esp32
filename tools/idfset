@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Flip sdkconfig options on the bitbang_camera example and rebuild.
+# Flip sdkconfig options on the camera example and rebuild.
 #
 #   idfset CONFIG_LWIP_TCPIP_CORE_LOCKING=n
 #   idfset CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y CONFIG_FREERTOS_HZ=100
@@ -17,7 +17,7 @@ set -euo pipefail
 # the symlink in the workspace root, so both spellings work.
 WS="${BB_WORKSPACE:-$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)}"
 
-EX="${EX:-$(dirname "$(readlink -f "$0")")/../examples/bitbang_camera}"
+EX="${EX:-$(dirname "$(readlink -f "$0")")/../examples/camera}"
 IDF="${IDF:-$WS/esp-idf-v5.5.5}"
 WATCH="CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP CONFIG_LWIP_TCPIP_CORE_LOCKING \
        CONFIG_LWIP_TCPIP_CORE_LOCKING_INPUT CONFIG_FREERTOS_HZ \

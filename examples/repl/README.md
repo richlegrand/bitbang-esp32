@@ -1,4 +1,4 @@
-# bitbang_repl
+# repl
 
 An `esp_console` command line you can reach from anywhere. Type at the serial
 port on the bench or into the device's page in a browser -- both at once, into
