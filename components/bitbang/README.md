@@ -79,14 +79,25 @@ A build missing one of the settings bitBang can't work without stops with an
 These are only what's required. This component also ships
 `sdkconfig.bitbang` (and `sdkconfig.bitbang.esp32s3`), which adds the tuning
 bitBang was measured with: 240 MHz, `-O2`, a 1 ms tick, hardware AES-GCM and
-others, each explained and measured in the file. To use them, copy them from
-`managed_components/richlegrand__bitbang/` into your project and list them
-first:
+others, each explained and measured in the file. They arrive with the
+component, so the order matters: ESP-IDF stops before downloading anything if
+`SDKCONFIG_DEFAULTS` names a file that isn't there yet.
 
-```cmake
-set(SDKCONFIG_DEFAULTS "sdkconfig.bitbang" "sdkconfig.defaults")
-include($ENV{IDF_PATH}/tools/cmake/project.cmake)
-```
+1. Run `idf.py reconfigure` once, with your `CMakeLists.txt` not yet naming
+   them. That downloads the components into `managed_components/`.
+2. Copy both files into your project:
+
+       cp managed_components/richlegrand__bitbang/sdkconfig.bitbang* .
+
+3. List them first in your top-level `CMakeLists.txt`, before `project.cmake`:
+
+   ```cmake
+   set(SDKCONFIG_DEFAULTS "sdkconfig.bitbang" "sdkconfig.defaults")
+   include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+   ```
+
+4. Delete the generated `sdkconfig`, so the defaults are read again, and
+   build.
 
 ### partitions.csv
 
