@@ -5,7 +5,7 @@ port on the bench or into the device's page in a browser -- both at once, into
 the same line, as two people on one serial cable would.
 
 Almost all of it is stock ESP-IDF: `esp_console`'s command table and `help`,
-linenoise for the line, `esp_console_run` to dispatch. The BitBang part is under
+linenoise for the line, `esp_console_run` to dispatch. The bitBang part is under
 stdin and stdout rather than in the code -- see `main/repl_main.c`, and
 `device-console.md`, *The input path*, for the design.
 

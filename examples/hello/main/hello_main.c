@@ -37,7 +37,7 @@ static const char PAGE[] =
     "color-scheme:light dark;max-width:34rem}</style>"
     "<h1>Hello from an ESP32</h1>"
     "<p>This page is served by the device's own web server, reached through"
-    " BitBang from wherever you are."
+    " bitBang from wherever you are."
     /* A plain relative href: the service worker serves any path whose first
        segment starts with '*' as one of BitBang's pages. */
     "<p><a href=\"/*settings\">Settings</a> has the LED switch (Device) and"

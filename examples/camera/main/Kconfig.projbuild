@@ -1,4 +1,4 @@
-menu "BitBang camera"
+menu "bitBang camera"
 
 choice BITBANG_CAMERA_MODEL
     prompt "Camera board"

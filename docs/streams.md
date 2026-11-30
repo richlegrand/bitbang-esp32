@@ -1,9 +1,9 @@
 # Media streams
 
-This guide covers live media in BitBang: how ESP32 firmware sends a stream,
+This guide covers live media in bitBang: how ESP32 firmware sends a stream,
 and how the page the device serves shows it. It has two halves. The device
 half is the `bitbang_stream` component in C. The browser half is the
-JavaScript the BitBang server supplies to the page.
+JavaScript the bitBang server supplies to the page.
 
 Related guides:
 
@@ -28,7 +28,7 @@ Source files referred to below:
 | Browser | `bitbang-server/web/render-ulaw.js` |
 | Browser | `bitbang-server/web/connection.js` |
 
-The browser files live in the BitBang server repository, not in this one.
+The browser files live in the bitBang server repository, not in this one.
 
 ## The model in one page
 
@@ -535,7 +535,7 @@ frames in its send task. See [ota.md](ota.md).
 
 ### How the page gets the code
 
-The device page includes one script, served by the BitBang server:
+The device page includes one script, served by the bitBang server:
 
 ```html
 <script src=/__bitbang__/bitbang.js></script>
@@ -718,7 +718,7 @@ for a codec is used instead of fetching `render-<codec>.js`.
 
 ### Opening the page on the LAN
 
-On the LAN the page is top level, not inside the BitBang iframe, so there
+On the LAN the page is top level, not inside the bitBang iframe, so there
 is no data channel. The camera page detects this
 (`window.self === window.top`), hides the canvas, and shows `/stream` in
 an `<img>` instead. That is the multipart endpoint described in "Why one

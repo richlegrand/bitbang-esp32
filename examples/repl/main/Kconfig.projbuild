@@ -1,4 +1,4 @@
-menu "BitBang REPL"
+menu "bitBang REPL"
 
 config BITBANG_REPL_TEST_COMMANDS
     bool "Test commands (panic)"

@@ -1,4 +1,4 @@
-menu "BitBang KVS diagnostics"
+menu "bitBang KVS diagnostics"
 
 
 config BITBANG_KVS_DEBUG_LOG
@@ -12,7 +12,7 @@ config BITBANG_KVS_DEBUG_LOG
 
 endmenu
 
-menu "BitBang transport benchmark"
+menu "bitBang transport benchmark"
 
 config BITBANG_BENCH_UNORDERED
     bool "Send unordered"

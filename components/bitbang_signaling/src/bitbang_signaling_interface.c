@@ -546,7 +546,7 @@ static WEBRTC_STATUS bbSetRoleType(void *pClient, webrtc_channel_role_type_t rol
     if (role != WEBRTC_CHANNEL_ROLE_TYPE_VIEWER) {
         /* The device generates the offer, which is the viewer's job in this
          * SDK. Answering instead would leave both ends waiting. */
-        ESP_LOGW(TAG, "forcing VIEWER; a BitBang device offers");
+        ESP_LOGW(TAG, "forcing VIEWER; a bitBang device offers");
         role = WEBRTC_CHANNEL_ROLE_TYPE_VIEWER;
     }
     g.role = role;

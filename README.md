@@ -1,7 +1,7 @@
 # BitBang signaling for the ESP32
 
 A signaling backend that lets the Espressif port of the AWS KVS WebRTC SDK
-reach a browser through BitBang, plus a minimal example that registers a
+reach a browser through bitBang, plus a minimal example that registers a
 device, brings up a data channel, and serves a page over it.
 
 ## Layout
@@ -25,7 +25,7 @@ device, brings up a data channel, and serves a page over it.
 
 Guides for writing firmware with the library, and the pages it serves:
 
-- [docs/api.md](docs/api.md): adding BitBang to a project, `bitbang_init` and
+- [docs/api.md](docs/api.md): adding bitBang to a project, `bitbang_init` and
   `bitbang_start`, the config struct, serving pages, Wi-Fi and provisioning,
   the device URL and QR code, menuconfig
 - [docs/streams.md](docs/streams.md): media streams, on the device and in the
@@ -49,7 +49,7 @@ In a clone made without `--recursive`, run
 
 For your own project, include `bitbang.cmake` from its top-level
 `CMakeLists.txt`, before `project.cmake`; it adds our components and the
-fork's. Then list `sdkconfig.bitbang`, the settings BitBang needs plus its
+fork's. Then list `sdkconfig.bitbang`, the settings bitBang needs plus its
 measured tuning, ahead of your own defaults so yours win:
 
     include(path/to/bitbang-esp32/bitbang.cmake)
@@ -57,8 +57,8 @@ measured tuning, ahead of your own defaults so yours win:
     include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 
 The board is yours to set: target, flash size, PSRAM mode, console port and
-partition table. A build missing a setting BitBang cannot run without stops
-with an `#error` naming it. Updates over BitBang are off unless
+partition table. A build missing a setting bitBang cannot run without stops
+with an `#error` naming it. Updates over bitBang are off unless
 `CONFIG_BITBANG_OTA=y`, which needs a table with two app slots
 (`partitions/ota_8mb.csv` or `ota_4mb.csv`) and bootloader rollback. Its
 cost is the second slot's flash; the RAM it uses is negligible.
@@ -74,7 +74,7 @@ against that instead, for example while working on the fork.
 ### KVS settings
 
 The KVS port has two menus in menuconfig, and three of their settings matter
-to BitBang:
+to bitBang:
 
 - **Maximum concurrent streams** (App WebRTC Configuration): sessions at
   once. It is one more than the clients served, since a reconnecting browser
@@ -82,7 +82,7 @@ to BitBang:
   `sdkconfig.bitbang` sets 4, three clients; the camera example sets 3. Each
   session costs pthreads with 32-48 KB stacks.
 - **Enable Data channel support** (KVS WebRTC Configuration): must stay on.
-  Everything BitBang serves goes over data channels, and a build with it off
+  Everything bitBang serves goes over data channels, and a build with it off
   stops with an `#error`.
 - **Log transport timing and state** (KVS WebRTC Configuration): reports from
   the DTLS, ICE and SCTP layers every five seconds, for transport problems.
@@ -116,7 +116,7 @@ To pull upstream in, in a full checkout of the fork:
 Merge rather than rebase: releases pin commits of this branch, so its
 history is never rewritten. To offer a change upstream, cherry-pick it onto
 a fresh branch from `upstream/beta-reference-esp-port` and open the pull
-request from that. Each BitBang release tags the fork (`bitbang-r1`, ...).
+request from that. Each bitBang release tags the fork (`bitbang-r1`, ...).
 `upstream` has its push URL disabled on purpose.
 
 ## Knowing what is on the chip

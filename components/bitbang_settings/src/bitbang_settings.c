@@ -142,7 +142,7 @@ static esp_err_t register_table(const bitbang_setting_t *settings, size_t count,
          * duplicate. */
         bool dotted = strchr(settings[i].key, '.') != NULL;
         if (dotted && !component) {
-            ESP_LOGE(TAG, "%s: a dot is reserved for BitBang's components, "
+            ESP_LOGE(TAG, "%s: a dot is reserved for bitBang's components, "
                           "whose keys are <protocol>.<key>; rename it",
                      settings[i].key);
         } else if (!dotted && component) {

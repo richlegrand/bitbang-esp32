@@ -27,7 +27,7 @@ network on the page that opens, and the device remembers it.
 
 ### Another board
 
-Choose it under BitBang camera, Camera board, in menuconfig: ESP32-S3-EYE
+Choose it under bitBang camera, Camera board, in menuconfig: ESP32-S3-EYE
 (also Freenove-style ESP32-S3-CAM), ESP32-CAM classic (aka AI-Thinker), Seeed
 XIAO ESP32S3 Sense, ESP-WROVER-KIT, or Custom with your own pins.
 `sdkconfig.defaults` also names the S3-EYE's chip, flash size, PSRAM mode and
@@ -67,7 +67,7 @@ The monitor prints the device's URL in a box once it registers,
 
 followed, the first time after each boot, by the same URL as a QR code to
 scan with a phone (drawn for a dark terminal; turn it off with "Print a QR
-code of the device's URL" under BitBang in menuconfig).
+code of the device's URL" under bitBang in menuconfig).
 
 The access code after `#` is what grants access, so share the URL only with
 people who should see the camera.
@@ -110,7 +110,7 @@ while its automatic counterpart is on, with the reason beside it.
 ## The microphone
 
 On in this example's `sdkconfig.defaults` ("Capture the microphone and send it
-as cam/audio" under BitBang camera in menuconfig). Audio is u-law over its own
+as cam/audio" under bitBang camera in menuconfig). Audio is u-law over its own
 data channel, and once a second the log shows its level, which tells a dead
 microphone from a transport problem. Each board in `main/board.c` says which
 microphone it has: the S3-EYE's I2S one, the XIAO's PDM one, or none. The XIAO's samples go through a DC-blocking filter first,
@@ -132,9 +132,9 @@ connection.
 
 ## Menuconfig
 
-Under **BitBang camera**: the board, its pins and the microphone.
+Under **bitBang camera**: the board, its pins and the microphone.
 
-Under **BitBang**: the library's settings, the same in every example. Wi-Fi
+Under **bitBang**: the library's settings, the same in every example. Wi-Fi
 (the default network, and an access point test that forgets the stored
 network at every boot, for trying Wi-Fi setup), the signaling server, the
 console, updates, and diagnostics (the KVS SDK's own debug log, and sending

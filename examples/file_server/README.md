@@ -5,9 +5,9 @@ files on the device, download them, upload new ones and delete them, from any
 browser, with the server code nearly as it ships in ESP-IDF.
 
 This is the case for existing code: an `esp_http_server` program works over
-BitBang without being rewritten. `main/file_server.c` and `main/mount.c` come
+bitBang without being rewritten. `main/file_server.c` and `main/mount.c` come
 from `examples/protocols/http_server/file_serving`. The few changes are each
-marked "Added to the upstream example". Only one is for BitBang: keeping the
+marked "Added to the upstream example". Only one is for bitBang: keeping the
 server's handle where `main` can pass it on. The others add file types and
 turn off Nagle on real sockets.
 
@@ -40,7 +40,7 @@ The monitor prints the device's URL in a box once it registers,
 
 followed, the first time after each boot, by the same URL as a QR code to
 scan with a phone (drawn for a dark terminal; turn it off with "Print a QR
-code of the device's URL" under BitBang in menuconfig).
+code of the device's URL" under bitBang in menuconfig).
 
 The access code after `#` is what grants access, and anyone with it can
 upload and delete files, so share it accordingly.
@@ -54,9 +54,9 @@ The URL opens the directory listing. From there:
 - delete with the button beside each file
 
 The settings page (`/*settings`) and the device's log (`/*console`) come with
-BitBang. The file server's `/*` wildcard does not hide them.
+bitBang. The file server's `/*` wildcard does not hide them.
 
-## What BitBang adds
+## What bitBang adds
 
 `main/bitbang_file_server_main.c`, in order:
 
@@ -73,6 +73,6 @@ example keeps its server handle to itself.
 The other way in is a loopback socket to `127.0.0.1:80`. Measured on an
 ESP32-S3, it cost about 250 ms per request until Nagle was turned off, which
 is why the direct path is the default. To try it anyway, turn on "Bridge
-requests over a loopback socket" under BitBang > Diagnostics in menuconfig. Code
+requests over a loopback socket" under bitBang > Diagnostics in menuconfig. Code
 that calls `send()` or `recv()` on a request's socket, which the direct path
 does not have, needs it for good: pass `NULL` to `bitbang_start` instead.

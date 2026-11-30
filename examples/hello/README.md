@@ -1,6 +1,6 @@
 # hello
 
-The smallest BitBang device worth having: a page of its own, an LED you can
+The smallest bitBang device worth having: a page of its own, an LED you can
 switch from anywhere, and the free memory, which changes by itself. Start
 here, and copy it to start your own.
 
@@ -16,10 +16,10 @@ That builds for the ESP32-S3. For the original ESP32:
 (`sdkconfig.board-*` is kept out of git: it holds your Wi-Fi password.)
 
 One image per chip, for any board with that chip and PSRAM; hello uses no
-pin of its own. The chip's settings are BitBang's, at the repo root:
+pin of its own. The chip's settings are bitBang's, at the repo root:
 `sdkconfig.generic.esp32s3` (octal PSRAM, console on the chip's USB port)
 and `sdkconfig.generic.esp32` (console on UART0). A board without PSRAM
-can't run BitBang, and an S3 with quad PSRAM needs an image built for it.
+can't run bitBang, and an S3 with quad PSRAM needs an image built for it.
 
 For Wi-Fi, either put your network in `sdkconfig.defaults.local`:
 
@@ -40,28 +40,28 @@ The monitor prints the device's URL in a box once it registers,
 
 followed, the first time after each boot, by the same URL as a QR code to
 scan with a phone (drawn for a dark terminal; turn it off with "Print a QR
-code of the device's URL" under BitBang in menuconfig).
+code of the device's URL" under bitBang in menuconfig).
 
 Open the URL anywhere. The access code after `#` is what grants access, so
 share the URL only with people who should have the device.
 
 The page has a Settings link. The settings page has a Hello tab with the free
-memory, beside BitBang's own Device tab (address, Wi-Fi, memory, log level, and
+memory, beside bitBang's own Device tab (address, Wi-Fi, memory, log level, and
 the LED). The device's log is at `/*console`.
 
 ## The LED
 
-The LED switch is BitBang's, on the Device tab, on every BitBang device. Its
+The LED switch is bitBang's, on the Device tab, on every bitBang device. Its
 pin is the `led.pin` setting, with `led.active_low` for an LED that lights
 when its pin is low. The web installer sets both for the board picked; for an
 `idf.py` build they default to `BITBANG_LED_GPIO` and `BITBANG_LED_ACTIVE_LOW`
-in menuconfig (BitBang > LED). With no pin, the default, the switch greys out
+in menuconfig (bitBang > LED). With no pin, the default, the switch greys out
 with "no LED pin set" beside it. The switch is saved, so the LED comes back as
 it was after a restart.
 
 ## What is in it
 
-`main/hello_main.c`, about 70 lines of code, in the order every BitBang sketch
+`main/hello_main.c`, about 70 lines of code, in the order every bitBang sketch
 follows:
 
 1. `bitbang_init` brings up NVS, the device's identity and Wi-Fi, and returns
@@ -71,8 +71,8 @@ follows:
 4. `bitbang_start(handle)` connects and serves. Passing the server's handle
    puts browser requests straight into it, with no socket in between.
 
-The settings page, the console and Wi-Fi setup come with BitBang; nothing
-here builds them. For every kind of setting BitBang can show, see
+The settings page, the console and Wi-Fi setup come with bitBang; nothing
+here builds them. For every kind of setting bitBang can show, see
 `examples/settings_tour`.
 
 The monitor prints free memory every ten seconds. On the ESP32-S3-EYE, about

@@ -5,7 +5,7 @@ The board's pins from anywhere, and a logic scope to watch them.
 The original intent was to provide a program that lets you read and write
 GPIO signals remotely: set each free pin to an input or an output, see its
 level, switch it, drive PWM on it, from a phone or a laptop, through
-BitBang. Then waveform visualization was added, and it grew into something
+bitBang. Then waveform visualization was added, and it grew into something
 more like an oscilloscope -- still useful for controlling signals remotely,
 but also good for bringing up a new board or debugging one: watch many
 pins at once, trigger on an edge, from 5 h/div down to 20 us/div, with
@@ -93,7 +93,7 @@ network's delay in arming misses nothing the ring still holds.
 
 ### (b) The device and the browser
 
-The page is served by the device and reaches it through BitBang: the same
+The page is served by the device and reaches it through bitBang: the same
 requests either way, over a WebRTC data channel from bitba.ng, or straight
 over the LAN. All of it is plain HTTP on the device:
 
@@ -128,7 +128,7 @@ The page draws, decides and keeps up; the device samples and keeps.
   device's captures: single stops on one, normal arms again.
 - **Several browsers in step.** Each follows the device's scope settings
   from the once-a-second poll, so a change in one shows in the others.
-- **The settings** are BitBang's own panel, in a drawer behind the gear:
+- **The settings** are bitBang's own panel, in a drawer behind the gear:
   over the page, not beside it, so the scope keeps its width.
 - **A hidden tab stops asking,** and catches up when shown again.
 
@@ -151,7 +151,7 @@ The page draws, decides and keeps up; the device samples and keeps.
 
 PWM is the LED controller: up to 8 pins, at up to 4 frequencies, 10 Hz to
 40 kHz. The board's LED is an ordinary pin; this program leaves out
-BitBang's LED switch (`cfg.led = false`), so the page is its only owner.
+bitBang's LED switch (`cfg.led = false`), so the page is its only owner.
 
 ### Settings (the gear, I/O tab)
 

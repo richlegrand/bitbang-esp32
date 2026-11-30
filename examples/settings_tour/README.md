@@ -1,11 +1,11 @@
 # settings_tour
 
-Every kind of setting BitBang can put on a device's settings page, each with a
+Every kind of setting bitBang can put on a device's settings page, each with a
 note saying how it was declared. Read `main/settings_table.c` with the page
 open beside it: the file goes in the same order as the tabs.
 
-A settings page comes with every BitBang device. Your sketch declares a table
-of settings, each with a getter and a setter, and BitBang renders it, checks
+A settings page comes with every bitBang device. Your sketch declares a table
+of settings, each with a getter and a setter, and bitBang renders it, checks
 values against it, and saves what is written to flash. No HTML, no JSON, and
 nothing to keep in step between the device and the page.
 

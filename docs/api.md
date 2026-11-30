@@ -1,6 +1,6 @@
 # BitBang for ESP32: the core API
 
-This guide covers adding BitBang to an ESP-IDF project, starting it, and
+This guide covers adding bitBang to an ESP-IDF project, starting it, and
 configuring it. It targets ESP-IDF v5.5 and mainly the ESP32-S3.
 
 Related guides:
@@ -8,17 +8,17 @@ Related guides:
 - [streams.md](streams.md): data channels of your own (`bitbang_stream_register`).
 - [settings.md](settings.md): the settings page and `bitbang_settings_register`.
 - [console.md](console.md): the device log in a browser.
-- [ota.md](ota.md): firmware updates over BitBang.
+- [ota.md](ota.md): firmware updates over bitBang.
 
-## What BitBang does
+## What bitBang does
 
 BitBang makes an ESP32 reachable from a browser anywhere, at
 `https://<server>/<uid>#<access code>`. The browser and the device talk over
-WebRTC data channels, set up through the BitBang signaling server. Your
-firmware keeps an ordinary `esp_http_server`, and BitBang carries browser
+WebRTC data channels, set up through the bitBang signaling server. Your
+firmware keeps an ordinary `esp_http_server`, and bitBang carries browser
 requests to it, along with a built-in settings page and console.
 
-## Adding BitBang to a project
+## Adding bitBang to a project
 
 ### The top-level CMakeLists.txt
 
@@ -63,7 +63,7 @@ The submodule comes with a recursive clone:
 
     git clone --recursive https://github.com/richlegrand/bitbang-esp32.git
 
-### The BitBang components
+### The bitBang components
 
 `components/` holds these components:
 
@@ -89,7 +89,7 @@ Five headers are the API:
 
 The rest (`bitbang_signaling.h`, `bitbang_protocol.h`, `bitbang_verify.h`,
 `bitbang_identity.h`, `bitbang_httpd.h` and `bitbang_httpd_direct.h`) are
-internal to BitBang's components and may change in any release. Include only
+internal to bitBang's components and may change in any release. Include only
 the five. A few functions in the five are internal too; their header comments
 say "Internal", and a sketch does not call them.
 
@@ -111,7 +111,7 @@ registry, for the QR code.
 
 ### sdkconfig.bitbang and sdkconfig.bitbang.esp32s3
 
-`sdkconfig.bitbang` holds the settings BitBang needs, plus measured tuning.
+`sdkconfig.bitbang` holds the settings bitBang needs, plus measured tuning.
 
 Required:
 
@@ -150,7 +150,7 @@ Updates need two app slots and bootloader rollback; see [ota.md](ota.md).
 
 ## The lifecycle: bitbang_init, then bitbang_start
 
-A BitBang sketch makes two calls:
+A bitBang sketch makes two calls:
 
 ```c
 bitbang_init(&cfg);              // NVS, identity, network
@@ -210,7 +210,7 @@ Returns `ESP_ERR_INVALID_STATE` before `bitbang_init`. In order, it:
    [streams.md](streams.md)). After this, no more channels can be declared.
 2. Pins the `kvs_webrtc` log tag to WARN, unless `BITBANG_KVS_DEBUG_LOG` is
    set.
-3. Initializes the KVS WebRTC app with BitBang signaling and data channels
+3. Initializes the KVS WebRTC app with bitBang signaling and data channels
    only (no audio or video capture). With `BITBANG_KVS_DEBUG_LOG`, it then
    raises the KVS log level to DEBUG.
 4. Installs its own state observer, which prints the URL at registration and
@@ -284,7 +284,7 @@ static void on_state(bitbang_state_t state, void *user)
 
 The page links to the settings page with a relative `href="/*settings"`. The
 browser's service worker serves any path whose first segment starts with `*`
-as one of BitBang's pages. The console is at `/*console`.
+as one of bitBang's pages. The console is at `/*console`.
 
 The camera example follows the same order, with streams registered between
 the calls:
@@ -333,7 +333,7 @@ Fields not listed are zero or NULL.
 
 | Field | Default | What it does |
 |---|---|---|
-| `netif` | NULL | NULL: BitBang owns Wi-Fi (see [Wi-Fi](#wi-fi)). Non-NULL: a network is already up and BitBang touches nothing: no `esp_netif_init`, no `esp_wifi_start`, no waiting. Works for Ethernet or your own provisioning. Scan policy is then yours. |
+| `netif` | NULL | NULL: BitBang owns Wi-Fi (see [Wi-Fi](#wi-fi)). Non-NULL: a network is already up and bitBang touches nothing: no `esp_netif_init`, no `esp_wifi_start`, no waiting. Works for Ethernet or your own provisioning. Scan policy is then yours. |
 | `ap_ssid` | NULL | Owned path only. The provisioning access point's name. NULL is `bitbang-` plus the first four characters of the uid. |
 | `ap_password` | NULL | Owned path only. 8 to 63 characters for WPA2-PSK, or NULL (or empty) for an open access point. Checked in `bitbang_init`. |
 | `ap_after_ms` | 0 | Owned path only. How long the network may be missing, at boot or after a drop, before the access point opens. 0 is five minutes. |
@@ -416,7 +416,7 @@ installed inside `bitbang_start`, so they see nothing from before it.
 | `pin` | NULL: `CONFIG_BITBANG_PIN` | A PIN each browser session must give before the device serves it anything. `""` is none. |
 
 The access code in the URL gets a browser to the device; the PIN is a second
-factor on top of it, the same exchange as `--pin` in the BitBang CLI and
+factor on top of it, the same exchange as `--pin` in the bitBang CLI and
 proxy, so the browser side needs nothing new:
 
 - On `connect` the device answers `auth_required` instead of `ready`, and the
@@ -469,7 +469,7 @@ ESP_ERROR_CHECK(bitbang_start(server));
 
 The server's listen socket still exists, so the same pages are reachable on
 the LAN by IP address. The settings tour example leaves it that way on
-purpose, as a way to tell a BitBang problem from a sketch problem.
+purpose, as a way to tell a bitBang problem from a sketch problem.
 
 An injected request has no real socket. A handler that calls `send()` or
 `recv()` on `httpd_req_to_sockfd()` fails (the symptom is `ENOTSOCK` on the
@@ -499,7 +499,7 @@ not turn them off; use `cfg.console` and `cfg.settings` for that.
 
 ### Reserved paths
 
-Everything under `/__bitbang/` belongs to BitBang. The bridge answers these
+Everything under `/__bitbang/` belongs to bitBang. The bridge answers these
 paths before any bridging, in every mode, so your server cannot shadow them:
 
 | Path | Served by |
@@ -514,13 +514,13 @@ these are at `/*settings` and `/*console`.
 ### Asking the person at the page
 
 Do not use the browser's `alert()`, `confirm()` or `prompt()` in a page
-served through BitBang. The browser titles them with the page's origin, which
+served through bitBang. The browser titles them with the page's origin, which
 is the device's own label at bitba.ng ("2ofot6uywg6xgoeo.bitba.ng says"). They
 also stop the page's scripts while open, and a browser can offer to suppress
 them, after which `confirm()` returns false without asking.
 
 For an error, say it on the page, next to what went wrong. For "are you
-sure?", load the BitBang script and ask:
+sure?", load the bitBang script and ask:
 
 ```html
 <script src=/__bitbang__/bitbang.js></script>
@@ -631,7 +631,7 @@ rejoins it, which resets a link that has gone bad without a reboot. See
 
 ### Testing provisioning: BITBANG_WIFI_AP_TEST
 
-`BITBANG_WIFI_AP_TEST` (BitBang > Wi-Fi) is for testing only. At every boot
+`BITBANG_WIFI_AP_TEST` (bitBang > Wi-Fi) is for testing only. At every boot
 it erases the `bb_wifi` NVS namespace (identity and settings survive) and
 uses 30 s in place of `ap_after_ms`. The device tries only the default
 network and opens its access point 30 s later. A suggested setup: make the
@@ -684,7 +684,7 @@ if (bitbang_url(url, sizeof url) < sizeof url) {
 
 `bitbang_qr` encodes the URL as a QR code and returns a new array of
 `size * size` bytes, row by row, 1 for a dark module. The caller frees it.
-For a BitBang URL, `size` is 33. It allocates from PSRAM when it can. It
+For a bitBang URL, `size` is 33. It allocates from PSRAM when it can. It
 returns NULL with `*size` 0 before `bitbang_init`, if encoding fails, or if
 there is no memory. It is safe from any task. Leave a light margin of four
 modules (scanners manage with two).
@@ -704,7 +704,7 @@ if (qr != NULL) {
 
 ## menuconfig
 
-Everything BitBang is in one menu, "BitBang", on menuconfig's top screen.
+Everything bitBang is in one menu, "bitBang", on menuconfig's top screen.
 It is defined in `components/bitbang/Kconfig.projbuild`, which sources the
 `Kconfig.in` files of the signaling, console and OTA components.
 
@@ -731,7 +731,7 @@ BitBang
 
 | Option | Default | Meaning |
 |---|---|---|
-| `BITBANG_PIN` | `""` | The PIN every browser session must give; empty for none. `bitbang_config_t.pin` wins when set. In the BitBang menu itself, not under Signaling, so it is seen. See [PIN](#pin). |
+| `BITBANG_PIN` | `""` | The PIN every browser session must give; empty for none. `bitbang_config_t.pin` wins when set. In the bitBang menu itself, not under Signaling, so it is seen. See [PIN](#pin). |
 
 ### Signaling
 

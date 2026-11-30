@@ -3,7 +3,7 @@
 # Component config instead, among ESP-IDF's own. So the other components name
 # theirs Kconfig.in, which ESP-IDF does not load, and they are sourced here.
 # They are parts of this library, never built without it.
-menu "BitBang"
+menu "bitBang"
 
 menu "Wi-Fi"
 
@@ -11,7 +11,7 @@ menu "Wi-Fi"
         string "Default network"
         default ""
         help
-            Used only when BitBang brings Wi-Fi up itself (bitbang_config_t.netif
+            Used only when bitBang brings Wi-Fi up itself (bitbang_config_t.netif
             is NULL). The stored network -- wifi.ssid on the Device tab, changed
             through Apply -- is tried first; this one when nothing is stored, or
             when the stored one isn't connecting, the two taking turns until the

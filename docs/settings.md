@@ -1,6 +1,6 @@
 # Settings
 
-Every BitBang device has a settings page. Your firmware declares a table of
+Every bitBang device has a settings page. Your firmware declares a table of
 settings, each with a getter and a setter. BitBang renders the table in the
 browser, checks every value against it, saves what is written to flash, and
 puts it back at the next boot. You write no HTML and no JSON, and nothing on
@@ -123,7 +123,7 @@ Only the getter and setter pair that matches `type` is used.
 
 ### Keys
 
-- An application's keys contain no dot. The dot is reserved for BitBang's own
+- An application's keys contain no dot. The dot is reserved for bitBang's own
   components, whose keys look like `console.log_level` or `wifi.ssid`.
 - A key is at most 15 characters, which is the NVS limit. A longer key still
   works on the page, but its value is not saved, and an error is logged.
@@ -429,7 +429,7 @@ inside `bitbang_start`. A table registered before `bitbang_start`, as all the
 examples do, therefore comes before the Device tab.
 
 A table registered while `cfg.settings` is false still works. That flag only
-stops BitBang registering its own tables.
+stops bitBang registering its own tables.
 
 ## Persistence
 
@@ -646,7 +646,7 @@ bitbang_settings_log_pin("kvs_webrtc", -1);
 
 ## The built-in Device tab
 
-`bitbang_start` registers BitBang's own table, and on the owned Wi-Fi path the
+`bitbang_start` registers bitBang's own table, and on the owned Wi-Fi path the
 Wi-Fi table, all in a group called Device. With `cfg.settings = false`,
 neither is registered. The board's LED (`led.pin`, `led.active_low`,
 `led.open_drain`, `led.on`) is there too unless `cfg.led = false`, for a
@@ -677,7 +677,7 @@ shows no Restore defaults button there.
 ## The HTTP interface
 
 The settings module answers on `/__bitbang/settings` (`BITBANG_SETTINGS_PATH`).
-Everything under `/__bitbang/` is answered by BitBang before a request is
+Everything under `/__bitbang/` is answered by bitBang before a request is
 considered for your own server, so a sketch cannot shadow it, and it works
 with `cfg.bridge = false`. The work is done by `bitbang_settings_handle`; the
 `bitbang_httpd` component calls it and sends the result as
@@ -777,7 +777,7 @@ and a status:
 
 ## The settings panel in a page
 
-The settings panel is served by the BitBang server, not the device. It
+The settings panel is served by the bitBang server, not the device. It
 renders whatever the device declares and knows no keys of its own.
 
 ### The standalone page
@@ -797,7 +797,7 @@ serves, a plain relative link reaches it, as in `examples/hello`:
 
 ### Embedding the panel in your own page
 
-Add one element and the BitBang loader script:
+Add one element and the bitBang loader script:
 
 ```html
 <div id=side data-bitbang-page=settings data-bitbang-collapsible></div>
@@ -817,7 +817,7 @@ layout from the page at all:
 <div data-bitbang-page=settings data-bitbang-drawer></div>
 ```
 
-The empty button gets BitBang's gear; give it words of your own and it keeps
+The empty button gets bitBang's gear; give it words of your own and it keeps
 them.
 
 Attributes on the element:

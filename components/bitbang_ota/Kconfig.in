@@ -1,7 +1,7 @@
 menu "Updates"
 
 config BITBANG_OTA
-    bool "Firmware updates over BitBang"
+    bool "Firmware updates over bitBang"
     default n
     help
         Lets an admin link upload new firmware to the device, at

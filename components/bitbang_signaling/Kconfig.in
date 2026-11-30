@@ -6,7 +6,7 @@ config BITBANG_SERVER
     help
         Host only, no scheme. The client connects to
         wss://<host>/ws/device/<uid>. test.bitba.ng is the test server,
-        for work on BitBang itself.
+        for work on bitBang itself.
 
 config BITBANG_PROTOCOL_VERSION
     int "Protocol version to advertise"

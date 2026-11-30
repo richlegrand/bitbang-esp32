@@ -13,7 +13,7 @@ workspace root is convenient and supported:
 
 ## `bb` -- the Arduino loop
 
-Build, flash and monitor a sketch against the BitBang board package.
+Build, flash and monitor a sketch against the bitBang board package.
 
     bb run              compile, upload, monitor  (the default)
     bb build            compile only

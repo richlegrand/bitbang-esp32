@@ -1033,7 +1033,7 @@ static const char BB_HELLO[] =
     "code{background:#eee;padding:.1em .3em}</style>"
     "<h1>hello world</h1>"
     "<p>Served from an ESP32-S3 over WebRTC, peer to peer.</p>"
-    "<p>Signaling by BitBang, transport by the KVS WebRTC SDK.</p>";
+    "<p>Signaling by bitBang, transport by the KVS WebRTC SDK.</p>";
 
 static const char BB_MISSING[] = "not found\n";
 

@@ -56,7 +56,7 @@ The ring is allocated with `heap_caps_malloc(..., MALLOC_CAP_SPIRAM)`. It costs
 PSRAM heap and no internal RAM. PSRAM must be enabled and added to the heap.
 
 `components/bitbang_signaling/src/config_check.c` fails the build with
-`#error` when `CONFIG_SPIRAM` is off. That check is for BitBang as a whole, and
+`#error` when `CONFIG_SPIRAM` is off. That check is for bitBang as a whole, and
 the console relies on it. `sdkconfig.bitbang` sets `CONFIG_SPIRAM=y`. List it
 first in your project's `SDKCONFIG_DEFAULTS`, as the examples do:
 
@@ -172,7 +172,7 @@ reading.
 
 When init succeeds it advertises the `console` stream type. A build with the
 console off, or one that found no PSRAM, does not advertise it. Viewers reach
-the ring two ways. Both live under `/__bitbang/`, which BitBang answers before
+the ring two ways. Both live under `/__bitbang/`, which bitBang answers before
 any request is bridged to your own HTTP server. They work with
 `cfg.bridge = false` too.
 
@@ -404,7 +404,7 @@ if (bitbang_console_crash(&c) && !c.seen) {
 
 The REPL example is an `esp_console` command line you can reach from the
 bench and from a browser at once. Almost all of it is stock ESP-IDF. The
-BitBang part is underneath stdin and stdout.
+bitBang part is underneath stdin and stdout.
 
 ### The startup order
 
@@ -478,7 +478,7 @@ above.
 Add your own with `esp_console_cmd_register`.
 
 `crash` prints the saved crash, and `crash seen` dismisses it. To test crash
-saving, turn on `BITBANG_REPL_TEST_COMMANDS` (BitBang REPL menu), which adds
+saving, turn on `BITBANG_REPL_TEST_COMMANDS` (bitBang REPL menu), which adds
 `panic`: it calls `abort()`. Never ship a build with it on, because anyone
 with the device's URL could crash the device.
 

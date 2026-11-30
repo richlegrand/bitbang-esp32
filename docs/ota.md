@@ -1,6 +1,6 @@
-# Firmware updates over BitBang (OTA)
+# Firmware updates over bitBang (OTA)
 
-A device built with BitBang can take new firmware from a browser, over the
+A device built with bitBang can take new firmware from a browser, over the
 same connection that serves its pages. Nobody needs USB access or to be on
 the device's network. This guide covers what turning updates on costs, how
 to set up a build for it, what the device does during an upload, and the
@@ -13,7 +13,7 @@ settings page, and [console.md](console.md) for the device log.
 
 ## What it costs
 
-Updates are off by default (`CONFIG_BITBANG_OTA`, under BitBang > Updates in
+Updates are off by default (`CONFIG_BITBANG_OTA`, under bitBang > Updates in
 menuconfig). With it off, the device says it cannot update itself and
 refuses any upload.
 
@@ -48,7 +48,7 @@ Its two slots are 0x1F0000 each, at 0x20000 and 0x210000.
 
 Why each part is where it is:
 
-- **nvs stays at 0x9000, 84 KB.** That is where it sits in every BitBang
+- **nvs stays at 0x9000, 84 KB.** That is where it sits in every bitBang
   example's single-slot table. The device's identity lives in nvs, and the
   UID is what its URL addresses. Moving nvs would give every device a new
   identity on the very update that introduced updates.
@@ -71,7 +71,7 @@ Point your project at a table with a path relative to the project directory:
     CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="path/to/partitions/ota_8mb.csv"
 
 A device moves from a single-slot table to a two-slot one with one flash
-over USB. After that, updates can go over BitBang.
+over USB. After that, updates can go over bitBang.
 
 ## Rollback in the bootloader
 
@@ -271,7 +271,7 @@ registration has happened.
 ## Who can upload
 
 The endpoint is a reserved path, `/__bitbang/ota`. Everything under
-`/__bitbang/` belongs to BitBang. Your app's own HTTP server never sees these
+`/__bitbang/` belongs to bitBang. Your app's own HTTP server never sees these
 requests, and an app cannot register a handler that shadows the path. That
 matters here: a shadowed update path would remove the only way to fix that
 app remotely.
@@ -285,7 +285,7 @@ log, a QR code, the settings page), as access to the device's firmware.
 
 ## The update page
 
-The browser side is served by the BitBang server, not by the device. It is
+The browser side is served by the bitBang server, not by the device. It is
 a "meta-page": open the device's URL with `/*ota` after the access code,
 for example `https://<server>/<uid>#<access code>/*ota`. The page's HTML
 comes from the server. Only the data comes from the device. So a fix to the
