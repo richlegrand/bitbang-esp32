@@ -1,0 +1,81 @@
+# Publish the components to the ESP Component Registry, under richlegrand.
+#
+# On a tag v<version> (v0.1.3, say): pack every component at that version
+# with tools/registry/pack.sh, and upload them with tools/registry/upload.sh.
+# Registry versions are permanent, so push the tag only for a release.
+#
+# Run by hand (Actions > Component registry > Run workflow), it packs at the
+# version given and keeps the archives as the run's artifact, uploading
+# nothing unless "upload" is ticked: a way to check a release before tagging.
+#
+# The upload needs the repository secret IDF_COMPONENT_API_TOKEN, a token
+# from components.espressif.com with the write:components scope.
+name: Component registry
+
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to pack, such as 0.1.3
+        required: true
+      upload:
+        description: Upload to the registry (permanent)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Version
+        id: v
+        env:
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+          INPUT: ${{ inputs.version }}
+        run: |
+          v=${TAG#v}
+          v=${v:-$INPUT}
+          if ! echo "$v" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "not a version: '$v'" >&2; exit 1
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+
+      # The fork, and the three of its submodules the components are built
+      # from (usrsctp, libsrtp, libwebsockets). Its other two are the KVS
+      # producer SDK's, which nothing here uses.
+      - name: Submodules
+        run: |
+          git submodule update --init --depth 1 third_party/kvs-webrtc-esp
+          git -C third_party/kvs-webrtc-esp submodule update --init --depth 1 \
+            esp_port/components/esp_usrsctp/usrsctp \
+            esp_port/components/libsrtp2/libsrtp \
+            esp_port/components/libwebsockets/libwebsockets
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # The version the release process was tested with.
+      - name: Tools
+        run: pip install idf-component-manager==2.5.2 pyyaml
+
+      - name: Pack
+        run: tools/registry/pack.sh out "${{ steps.v.outputs.version }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: components-${{ steps.v.outputs.version }}
+          path: out/dist/*.tgz
+
+      - name: Upload
+        if: github.event_name == 'push' || inputs.upload
+        env:
+          IDF_COMPONENT_API_TOKEN: ${{ secrets.IDF_COMPONENT_API_TOKEN }}
+        run: tools/registry/upload.sh out "${{ steps.v.outputs.version }}"
