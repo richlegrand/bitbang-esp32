@@ -17,7 +17,8 @@
 #     the root of the SDK checkout, into those two as sdk/src;
 #   - copies media_stream's headers into media_stream_if, which uses them from
 #     the sibling folder;
-#   - adds the KVS LICENSE and NOTICE (Apache-2.0) to the port's components.
+#   - adds the KVS LICENSE and NOTICE (Apache-2.0) to the port's components,
+#     and this repo's LICENSE (MIT) to ours.
 # The repo and the fork are left as they are.
 set -euo pipefail
 
@@ -117,6 +118,7 @@ kvs esp_webrtc_utils "KVS WebRTC port: ESP-IDF utilities" Apache-2.0
 
 for c in $BB_COMPONENTS; do
     stage "$c" "$ROOT/components/$c"
+    cp "$ROOT/LICENSE" "$STAGE/$c/"
 done
 
 bb() {  # bb <name> <description> [our components it requires...]
