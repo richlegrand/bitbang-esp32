@@ -3,6 +3,11 @@
 # Component config instead, among ESP-IDF's own. So the other components name
 # theirs Kconfig.in, which ESP-IDF does not load, and they are sourced here.
 # They are parts of this library, never built without it.
+#
+# They are found beside this one by a glob: in this repo the folder is
+# bitbang_signaling, and downloaded from the component registry it is
+# richlegrand__bitbang_signaling (managed_components/). rsource still fails
+# when nothing matches.
 menu "bitBang"
 
 menu "Wi-Fi"
@@ -102,9 +107,9 @@ config BITBANG_PIN
         the Wi-Fi password). Three wrong PINs close the session, and each
         wrong one is answered after a 2 s pause.
 
-rsource "../bitbang_signaling/Kconfig.in"
-rsource "../bitbang_console/Kconfig.in"
-rsource "../bitbang_ota/Kconfig.in"
+rsource "../*bitbang_signaling/Kconfig.in"
+rsource "../*bitbang_console/Kconfig.in"
+rsource "../*bitbang_ota/Kconfig.in"
 
 config BITBANG_URL_QR
     bool "Print a QR code of the device's URL when it registers"
