@@ -18,7 +18,8 @@
 #   - copies media_stream's headers into media_stream_if, which uses them from
 #     the sibling folder;
 #   - adds the KVS LICENSE and NOTICE (Apache-2.0) to the port's components,
-#     and this repo's LICENSE (MIT) to ours.
+#     and this repo's LICENSE (MIT) to ours;
+#   - adds sdkconfig.bitbang*, partitions/ and docs/ to bitbang, for its README.
 # The repo and the fork are left as they are.
 set -euo pipefail
 
@@ -120,6 +121,10 @@ for c in $BB_COMPONENTS; do
     stage "$c" "$ROOT/components/$c"
     cp "$ROOT/LICENSE" "$STAGE/$c/"
 done
+# What bitbang's README points registry users to: the settings files, the
+# partition tables and the guides, which in the repo live at its root.
+cp "$ROOT"/sdkconfig.bitbang "$ROOT"/sdkconfig.bitbang.esp32s3 "$STAGE/bitbang/"
+cp -a "$ROOT/partitions" "$ROOT/docs" "$STAGE/bitbang/"
 
 bb() {  # bb <name> <description> [our components it requires...]
     local name=$1 desc=$2
