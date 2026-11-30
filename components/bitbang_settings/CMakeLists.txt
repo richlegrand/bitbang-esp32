@@ -25,6 +25,6 @@ else()
         REQUIRES bitbang_signaling esp_netif esp_timer esp_wifi json nvs_flash
     )
     # The settings page and panel, served by the device; not in host tests.
-    include(${CMAKE_CURRENT_LIST_DIR}/../bitbang_httpd/web_embed.cmake)
+    # bitbang_embed_web is bitbang_httpd's (its project_include.cmake).
     bitbang_embed_web(bitbang_settings)
 endif()

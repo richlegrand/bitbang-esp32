@@ -9,6 +9,11 @@
 #
 # The list is read when CMake configures, and again whenever web/ changes
 # (CONFIGURE_DEPENDS), so adding a file needs nothing more than adding it.
+#
+# ESP-IDF includes a component's project_include.cmake into the project
+# before any component's CMakeLists, so every component in a build that has
+# bitbang_httpd can call this without knowing where bitbang_httpd is -- in
+# this repo's components/, or in managed_components/ from the registry.
 set(BITBANG_WEB_EMBED_PY "${CMAKE_CURRENT_LIST_DIR}/web_embed.py")
 
 function(bitbang_embed_web prefix)

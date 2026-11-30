@@ -4,6 +4,5 @@ idf_component_register(
     REQUIRES app_update esp_app_format json
 )
 
-# The component's browser files, served by the device (bitbang_httpd/web_embed.cmake).
-include(${CMAKE_CURRENT_LIST_DIR}/../bitbang_httpd/web_embed.cmake)
+# The component's browser files, served by the device (bitbang_httpd/project_include.cmake).
 bitbang_embed_web(bitbang_ota)
