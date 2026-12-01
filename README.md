@@ -1,8 +1,83 @@
-# BitBang signaling for the ESP32
+# bitBang for the ESP32
 
-A signaling backend that lets the Espressif port of the AWS KVS WebRTC SDK
-reach a browser through bitBang, plus a minimal example that registers a
-device, brings up a data channel, and serves a page over it.
+Give your ESP32 a URL and open it from any browser, anywhere. No port
+forwarding, no cloud account, no app to install. Under the hood it's
+WebRTC, by way of our fork of Espressif's port of the AWS KVS WebRTC SDK.
+
+## Add bitBang to your project
+
+Six steps from an ESP-IDF project to a device you can open from anywhere.
+You need ESP-IDF v5.5 or later, 4 MB of flash, and an ESP32 or ESP32-S3
+**with PSRAM**.
+
+1. **Add the component,** and let ESP-IDF download it:
+
+       idf.py add-dependency "richlegrand/bitbang^0.1.3"
+       idf.py reconfigure
+
+2. **Borrow its settings and its partition table.** They arrive with the
+   component; copy them next to your top-level `CMakeLists.txt`:
+
+       cp managed_components/richlegrand__bitbang/sdkconfig.bitbang* .
+       cp managed_components/richlegrand__bitbang/partitions/ota_4mb.csv partitions.csv
+
+   On 8 MB of flash, take `ota_8mb.csv` instead.
+
+3. **Name the settings** in your top-level `CMakeLists.txt`, before
+   `project.cmake`. ESP-IDF picks up `sdkconfig.bitbang.esp32s3` by itself
+   on an S3:
+
+   ```cmake
+   set(SDKCONFIG_DEFAULTS "sdkconfig.bitbang" "sdkconfig.defaults")
+   include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+   ```
+
+4. **Describe your board** in `sdkconfig.defaults`:
+
+   ```
+   CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+   CONFIG_PARTITION_TABLE_CUSTOM=y
+   CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+   # An ESP32-S3 with octal PSRAM (N8R8 modules, the S3-EYE, the XIAO) also needs:
+   # CONFIG_SPIRAM_MODE_OCT=y
+   ```
+
+5. **Call two functions.** `bitbang_init` brings up NVS, the device's
+   identity and Wi-Fi; `bitbang_start` connects and serves your pages:
+
+   ```c
+   #include "esp_http_server.h"
+   #include "bitbang.h"
+
+   void app_main(void)
+   {
+       bitbang_config_t cfg = BITBANG_CONFIG_DEFAULT();
+       ESP_ERROR_CHECK(bitbang_init(&cfg));
+
+       httpd_config_t hcfg = HTTPD_DEFAULT_CONFIG();
+       httpd_handle_t server = NULL;
+       ESP_ERROR_CHECK(httpd_start(&server, &hcfg));
+       /* register your own pages on `server` here */
+
+       ESP_ERROR_CHECK(bitbang_start(server));
+   }
+   ```
+
+   Add `bitbang esp_http_server` to `REQUIRES` in your main component's
+   `CMakeLists.txt`.
+
+6. **Delete any old `sdkconfig`,** so the new defaults are read, then build:
+
+       rm -f sdkconfig
+       idf.py build flash monitor
+
+   The first time, the device has no network, so it opens an access point
+   named `bitbang-` plus four characters. Join it from your phone, pick your
+   Wi-Fi, and the device prints its URL in a box (and a QR code, for good
+   measure). Open it from anywhere. (Ta-da!)
+
+The component's [README](components/bitbang/README.md) has the details
+behind each step, and [docs/api.md](docs/api.md) has everything else.
 
 ## Layout
 
