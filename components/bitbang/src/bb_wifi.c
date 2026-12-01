@@ -37,6 +37,7 @@
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_netif.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "lwip/netdb.h"
@@ -96,6 +97,9 @@ static struct {
 
     /* A test owns the station: the event handler leaves reconnecting to it. */
     volatile bool testing;
+    /* esp_restart is under way: the drop that follows is its own Wi-Fi
+       stop, not something to report or retry. */
+    volatile bool restarting;
     volatile bool applying;
     volatile bool ap_up;
 
@@ -234,6 +238,11 @@ static void retry_fired(void *arg)
     esp_wifi_connect();
 }
 
+static void on_restart(void)
+{
+    s.restarting = true;
+}
+
 static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     (void) arg;
@@ -248,9 +257,9 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         s.last_reason = d->reason;
         xEventGroupClearBits(s.ev, B_GOT_IP | B_ASSOC);
         xEventGroupSetBits(s.ev, B_DISCONN);
-        /* A test retries on its own terms, and with nothing to aim at there is
-         * nothing to retry. */
-        if (s.testing || !aimed()) {
+        /* A test retries on its own terms, with nothing to aim at there is
+         * nothing to retry, and a restart's drop is the restart. */
+        if (s.testing || s.restarting || !aimed()) {
             return;
         }
         if (s.ap_up) {
@@ -839,6 +848,9 @@ esp_err_t bb_wifi_up(const bitbang_config_t *cfg)
     ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_event, NULL));
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_event, NULL));
+    /* After the default STA netif registered esp_wifi_stop, so this runs
+     * before it: esp_restart calls the newest first. */
+    esp_register_shutdown_handler(on_restart);
 
     /* Stored first, then the build's, then the access point. */
     load_stored();

@@ -54,8 +54,6 @@
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
-#include "esp_system.h"
-#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs_flash.h"
@@ -465,30 +463,6 @@ static esp_err_t sclock_set(long v, char *err, size_t errlen)
     return ESP_OK;
 }
 
-/* The Device tab's Restart, for the settings that take effect at one (the
- * board's wired pins, the scope's clock): answered first, then a moment for
- * the answer to go, with every setting written out. */
-static void restart_now(void *arg)
-{
-    bitbang_settings_flush();
-    esp_restart();
-}
-
-static esp_err_t restart_run(char *err, size_t errlen)
-{
-    static esp_timer_handle_t t;
-    if (t == NULL) {
-        esp_timer_create_args_t a = { .callback = restart_now, .name = "io_restart" };
-        if (esp_timer_create(&a, &t) != ESP_OK) {
-            snprintf(err, errlen, "no timer for it");
-            return ESP_FAIL;
-        }
-    }
-    ESP_LOGW(TAG, "restarting, as asked on the Device tab");
-    esp_timer_start_once(t, 500 * 1000);
-    return ESP_OK;
-}
-
 static bool restore_get(void) { return s_restore; }
 
 static esp_err_t restore_set(bool v, char *err, size_t errlen)
@@ -635,15 +609,9 @@ static void hidden(bitbang_setting_view_t *v)
 #define SCOPE_ROW(k, t, ...) \
     { .key = k, .type = t, .group = "I/O", .refine = hidden, __VA_ARGS__ },
 
+/* The two marked .reboot take effect at the Device tab's Restart, which
+ * bitBang gives every device. */
 static const bitbang_setting_t SETTINGS[] = {
-    {
-        .key = "restart", .type = BITBANG_SETTING_ACTION, .group = "Device",
-        .name = "Restart",
-        .confirm = "Restart the device now?",
-        .hint = "Applies the settings that require a restart: the wired pins "
-                "and the scope's clock pin, on the I/O tab",
-        .run = restart_run,
-    },
     {
         .key = "reserved", .type = BITBANG_SETTING_STR, .group = "I/O",
         .name = "Board's wired pins",

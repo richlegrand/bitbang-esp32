@@ -9,6 +9,7 @@
 #include "bitbang_identity.h"
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
+#include "esp_system.h"
 #include "esp_netif.h"
 #include "esp_wifi.h"
 #include <stdio.h>
@@ -266,6 +267,38 @@ static const char *uptime_get(void)
     return buf;
 }
 
+/* -- restart --
+ *
+ * For the settings that take effect only at one (.reboot), which every device
+ * can have, so the button is every device's rather than each app's. Answered
+ * first, then half a second for the answer to reach the browser, with every
+ * setting written out before the chip goes down. */
+
+static void restart_now(void *arg)
+{
+    (void) arg;
+    bitbang_settings_flush();
+    esp_restart();
+}
+
+static esp_err_t restart_run(char *err, size_t errlen)
+{
+    static esp_timer_handle_t t;
+    if (t == NULL) {
+        esp_timer_create_args_t a = { .callback = restart_now, .name = "bb_restart" };
+        if (esp_timer_create(&a, &t) != ESP_OK) {
+            snprintf(err, errlen, "no timer for it");
+            return ESP_FAIL;
+        }
+    }
+    ESP_LOGW("bitbang_settings", "restarting, as asked on the Device tab");
+    /* A second press before it fires is the same restart, not an error. */
+    if (!esp_timer_is_active(t)) {
+        esp_timer_start_once(t, 500 * 1000);
+    }
+    return ESP_OK;
+}
+
 /* One tab. Logging and Network were tabs of their own holding a single row
  * each, which is a tab bar describing how the code is organized rather than
  * anything a reader came for.
@@ -335,6 +368,13 @@ static const bitbang_setting_t BUILTINS[] = {
         .key = "device.mem_psram", .type = BITBANG_SETTING_STR, .group = "Device",
         .name = "PSRAM", .get_str = mem_psram_get,
         .readonly = true, .live = true,
+    },
+    {
+        .key = "device.restart", .type = BITBANG_SETTING_ACTION, .group = "Device",
+        .name = "Restart",
+        .confirm = "Restart the device now?",
+        .hint = "Applies the settings marked \"requires restart\"",
+        .run = restart_run,
     },
     {
         .key = "console.log_level", .type = BITBANG_SETTING_ENUM,

@@ -107,7 +107,7 @@ almost all of them.
 | `maxlen` | `int` | STR only. The longest accepted value, in bytes. 0 means no limit. |
 | `defval` | `const char *` | The default, written as text the way a caller would send it: `"12"`, `"true"`, `"VGA"`. NULL means "whatever this reads as at startup". See [Defaults](#defaults). |
 | `secret` | `bool` | STR only. The panel shows a password field, and export leaves the value out. |
-| `reboot` | `bool` | The change takes effect after a restart. The panel says "requires restart". Nothing is restarted for you. |
+| `reboot` | `bool` | The change takes effect after a restart. The panel says "requires restart". Nothing is restarted for you; the Device tab's Restart (`device.restart`) is there for it. |
 | `readonly` | `bool` | Not editable. A setting with no setter is readonly whatever this says. |
 | `ro_reason` | `const char *` | Why it is readonly. Shown beside the value, and returned as the error when someone tries to write it. |
 | `no_save` | `bool` | Do not keep this value across a reboot. See [Persistence](#persistence). |
@@ -663,9 +663,10 @@ program that drives the pins itself.
 | `device.uptime` | Uptime | Since boot: "42 s", "12 min", "3 h 12 min", "2 d 5 h". Live. |
 | `device.mem_internal` | Internal RAM | "N KB free of M KB". Live. |
 | `device.mem_psram` | PSRAM | The same, for PSRAM. Live. |
+| `device.restart` | Restart | An action, with a confirmation: writes out every setting (`bitbang_settings_flush`) and restarts half a second after answering. How a `reboot` setting takes effect. |
 | `console.log_level` | Log level | Drawn on the console, not here. |
 
-All of these but the log level are readonly. On the owned Wi-Fi path (no
+All of these but the log level and Restart are readonly. On the owned Wi-Fi path (no
 `cfg.netif`), the Wi-Fi component adds a Wi-Fi section to the same tab:
 Network and Password (staged STR rows, `no_save`), an Apply and reconnect
 action with a confirmation, and a Last change row that appears when an Apply

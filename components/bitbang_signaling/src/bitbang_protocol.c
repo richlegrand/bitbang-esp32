@@ -24,6 +24,7 @@
 #include "esp_log.h"
 #include "esp_heap_caps.h"
 #include "esp_random.h"
+#include "esp_system.h"
 #include "esp_websocket_client.h"
 #include "esp_crt_bundle.h"
 #include "cJSON.h"
@@ -89,6 +90,12 @@ static struct {
     /* Unjittered backoff, doubling per failed attempt. The wait actually
        handed to the client is drawn from it; see reconnect_backoff. */
     uint32_t reconnect_ms;
+
+    /* Set by the shutdown handler: the socket is being closed on purpose,
+       so its going down is neither news nor a reason to reconnect. */
+    volatile bool shutting_down;
+    /* The websocket client's own task, which can't close its client. */
+    TaskHandle_t  ws_task;
 } g;
 
 /* Widen the backoff and give the client the next jittered wait.
@@ -269,6 +276,7 @@ static void ws_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     (void) arg; (void) base;
     esp_websocket_event_data_t *e = data;
 
+    g.ws_task = xTaskGetCurrentTaskHandle();
     switch (id) {
     case WEBSOCKET_EVENT_CONNECTED:
         ESP_LOGI(TAG, "websocket up");
@@ -277,6 +285,9 @@ static void ws_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         break;
 
     case WEBSOCKET_EVENT_DISCONNECTED:
+        if (g.shutting_down) {
+            break;
+        }
         ESP_LOGW(TAG, "websocket down");
         g.rx_len = 0;
         /* Set before the client consults it: this runs on the websocket task
@@ -312,12 +323,55 @@ static void ws_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         break;
 
     case WEBSOCKET_EVENT_ERROR:
+        if (g.shutting_down) {
+            break;
+        }
         ESP_LOGE(TAG, "websocket error");
         break;
 
     default:
         break;
     }
+}
+
+/* Close the socket before esp_restart stops Wi-Fi.
+ *
+ * Otherwise a restart the app asked for -- the settings page's Restart
+ * button, an update -- ends with Wi-Fi stopping under an open TLS socket, and
+ * esp-tls, the transport and the websocket client each log the read that
+ * failed as an error: six red lines that look like a crash in the log of a
+ * restart that went fine. Closing first also tells the server at once that
+ * the device is going, rather than leaving it to notice by a missed ping.
+ *
+ * esp_restart runs the handlers last-registered first, and this one is
+ * registered after Wi-Fi's (bitbang_start comes after Wi-Fi is up), so it
+ * runs while the network is still there. The close is bounded: a server that
+ * doesn't answer the close frame within a second is cut off, as it would
+ * have been anyway. */
+#define BB_CLOSE_TIMEOUT pdMS_TO_TICKS(1000)
+
+static void protocol_shutdown(void)
+{
+    /* Not from an interrupt, before the scheduler, or from a handler of this
+     * socket's own events (an app restarting from a signaling callback):
+     * none of those can wait for the close, so they get the old way. */
+    if (g.ws == NULL || xPortInIsrContext() ||
+        xTaskGetSchedulerState() != taskSCHEDULER_RUNNING ||
+        xTaskGetCurrentTaskHandle() == g.ws_task) {
+        return;
+    }
+    g.shutting_down = true;
+    /* The client and its transport still warn about how the far end closed
+     * (data after the close frame, no clean TCP close), which on the way to
+     * a restart is no one's concern. Errors still show. */
+    esp_log_level_set("websocket_client", ESP_LOG_ERROR);
+    esp_log_level_set("transport_ws", ESP_LOG_ERROR);
+    if (esp_websocket_client_is_connected(g.ws)) {
+        esp_websocket_client_close(g.ws, BB_CLOSE_TIMEOUT);
+    } else {
+        esp_websocket_client_stop(g.ws);
+    }
+    ESP_LOGI(TAG, "closed for restart");
 }
 
 int bitbang_protocol_init(const bitbang_signaling_config_t *cfg,
@@ -386,6 +440,8 @@ int bitbang_protocol_init(const bitbang_signaling_config_t *cfg,
         return -1;
     }
     esp_websocket_register_events(g.ws, WEBSOCKET_EVENT_ANY, ws_event, NULL);
+    /* INVALID_STATE is a second init, already registered. */
+    esp_register_shutdown_handler(protocol_shutdown);
     ESP_LOGI(TAG, "%s", g.uri);
     return 0;
 }
@@ -409,6 +465,7 @@ void bitbang_protocol_disconnect(void)
 
 void bitbang_protocol_free(void)
 {
+    esp_unregister_shutdown_handler(protocol_shutdown);
     if (g.ws) {
         esp_websocket_client_destroy(g.ws);
     }
