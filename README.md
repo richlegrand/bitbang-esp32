@@ -10,7 +10,14 @@ Six steps from an ESP-IDF project to a device you can open from anywhere.
 You need ESP-IDF v5.5 or later, 4 MB of flash, and an ESP32 or ESP32-S3
 **with PSRAM**.
 
-1. **Add the component,** and let ESP-IDF download it:
+The original ESP32 and the S3 take the same steps. An ESP32 with PSRAM, such
+as a WROVER module or the ESP32-CAM, needs nothing extra: ESP-IDF's PSRAM
+defaults suit it. The S3 gets one more line in step 4, and its own tuning
+file comes along by itself in step 3.
+
+1. **Add the component,** and let ESP-IDF download it. A new project
+   targets the original ESP32; for an S3, run `idf.py set-target esp32s3`
+   first.
 
        idf.py add-dependency "richlegrand/bitbang^0.1.3"
        idf.py reconfigure
@@ -24,8 +31,9 @@ You need ESP-IDF v5.5 or later, 4 MB of flash, and an ESP32 or ESP32-S3
    On 8 MB of flash, take `ota_8mb.csv` instead.
 
 3. **Name the settings** in your top-level `CMakeLists.txt`, before
-   `project.cmake`. ESP-IDF picks up `sdkconfig.bitbang.esp32s3` by itself
-   on an S3:
+   `project.cmake`. On an S3, ESP-IDF picks up `sdkconfig.bitbang.esp32s3`
+   by itself; on the original ESP32 there's no such file, and none is
+   needed:
 
    ```cmake
    set(SDKCONFIG_DEFAULTS "sdkconfig.bitbang" "sdkconfig.defaults")
@@ -38,9 +46,12 @@ You need ESP-IDF v5.5 or later, 4 MB of flash, and an ESP32 or ESP32-S3
    CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
    CONFIG_PARTITION_TABLE_CUSTOM=y
    CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
-   # An ESP32-S3 with octal PSRAM (N8R8 modules, the S3-EYE, the XIAO) also needs:
-   # CONFIG_SPIRAM_MODE_OCT=y
    ```
+
+   With 8 MB of flash, say `CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y` instead (one
+   size line, not both), to go with `ota_8mb.csv`. An ESP32-S3 with octal
+   PSRAM (N8R8 modules, the S3-EYE, the XIAO) also needs
+   `CONFIG_SPIRAM_MODE_OCT=y`. The original ESP32 needs nothing more.
 
 5. **Call two functions.** `bitbang_init` brings up NVS, the device's
    identity and Wi-Fi; `bitbang_start` connects and serves your pages:
@@ -73,8 +84,9 @@ You need ESP-IDF v5.5 or later, 4 MB of flash, and an ESP32 or ESP32-S3
 
    The first time, the device has no network, so it opens an access point
    named `bitbang-` plus four characters. Join it from your phone, pick your
-   Wi-Fi, and the device prints its URL in a box (and a QR code, for good
-   measure). Open it from anywhere. (Ta-da!)
+   Wi-Fi, and the device saves it in NVS, so it's a one-time thing. Then it
+   prints its URL in a box (and a QR code, for good measure). Open it from
+   anywhere. (Ta-da!)
 
 The component's [README](components/bitbang/README.md) has the details
 behind each step, and [docs/api.md](docs/api.md) has everything else.
