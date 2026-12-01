@@ -2,7 +2,7 @@
 
 How much bigger bitBang makes a program, how much more RAM it uses, and how
 much CPU it takes while idle, with the numbers broken down by connected
-client. Measured on an ESP32-S3 by
+client, and what that buys. Measured on an ESP32-S3 by
 building the same program twice: once as ESP-IDF ships it, and once with
 bitBang added.
 
@@ -28,6 +28,74 @@ A bitBang image is 1.7 to 1.9 MB, so it needs 4 MB of flash and a partition
 table with larger app slots than ESP-IDF's defaults. bitBang needs PSRAM.
 Most of its working memory is there, which keeps internal RAM for what has
 to be internal: task stacks that write flash, DMA buffers, and Wi-Fi's own.
+
+## Is it worth it?
+
+The answer is different for a device you reach only on its own network and
+for one you reach from anywhere.
+
+**For local access only, it depends.** ESP-IDF's own web server already
+serves pages on the local network, at a fraction of the flash and RAM and
+with no PSRAM. What bitBang adds is what you would otherwise write around
+that server:
+
+- **A console.** If your device is somewhere on your local network with
+  only Wi-Fi, no USB, debugging it is difficult without one. bitBang's
+  console shows the device's log in a browser tab, from early in the boot,
+  and can take typed input. After a crash, the next boot keeps the crashed
+  boot's last output and saves it, so you can read why it crashed, even after
+  a power cycle. See [console.md](console.md).
+- **A settings page.** Declare a table of values in C and the browser
+  renders a page to view and change them, with persistence in NVS and a
+  Restart for the ones that apply at the next boot. See
+  [settings.md](settings.md).
+- **Firmware updates from the browser,** with rollback to the previous image
+  if the new one doesn't prove itself. See [ota.md](ota.md).
+- **A browser runtime that keeps the page connected.** When the device
+  restarts, the page says so, reloads itself, and picks up once the device is
+  back. When the network drops for a moment, it reconnects under the page you
+  are looking at instead of failing. And it checks that the device is the one
+  the URL names, by its key, before trusting it.
+- **An `https://` address** with a valid certificate. A page from
+  `http://192.168.x.x` is not a secure context, and browsers withhold some
+  features from it: WebCodecs, for one, which a page needs to decode an H.264
+  stream itself.
+
+And it's nice to have the option of secure remote access, should the
+device ever need it.
+
+**For remote access, it does what usually takes an IoT platform.** Reaching
+a device from anywhere usually means an account with a cloud service,
+credentials provisioned onto each device, and a broker that every message
+passes through. bitBang covers the same ground with no account:
+
+- **Reaching the device.** The device connects out to the signaling server,
+  so there is no port forwarding, dynamic DNS or VPN, and nothing on the
+  device's network listens for connections from outside.
+- **Deciding who gets in.** The access code in the URL lets a browser in, and
+  the device can require a PIN as well. The device checks both itself; no
+  account on someone else's server decides.
+- **A direct connection.** Once the signaling server has introduced them,
+  the browser and the device talk to each other over WebRTC. Usually the
+  path between them is direct. When the networks in between don't allow
+  that, a relay server forwards the traffic.
+- **Everything above, from anywhere.** The console, the settings page and
+  firmware updates work the same from the other side of the world, so a
+  device in the field can be debugged, reconfigured and updated without a
+  visit.
+
+An IoT platform puts a cloud service in the middle of every exchange; a
+direct connection leaves it out, and that has advantages:
+
+- **Lower latency.** Nothing makes a round trip through a data center. On the
+  same network, the traffic never leaves it.
+- **Security.** The connection is encrypted end to end, between the browser
+  and the device (DTLS). The signaling server sets it up but carries none of
+  it, and a relay, when one is needed, forwards packets it can't read. No
+  cloud keeps a copy of the device's data to leak.
+
+What it still depends on is the signaling server: while that is unreachable,
+a browser can't make a new connection to the device.
 
 ## How this was measured
 
