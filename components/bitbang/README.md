@@ -201,6 +201,8 @@ The guides ship in this component's `docs/` folder:
 - `docs/console.md`: the device console and its page
 - `docs/ota.md`: firmware updates, partitions, rollback and probation
 - `docs/streams.md`: media streams, with a camera as the worked example
+- `docs/bitbang_memory.md`: how much flash, internal RAM, PSRAM and CPU
+  bitBang adds, with no clients and per client
 
 They were written for building from the source tree, which adds the
 components with `bitbang.cmake`. From the registry, the steps above replace

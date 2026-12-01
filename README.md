@@ -32,6 +32,8 @@ Guides for writing firmware with the library, and the pages it serves:
   page, with the camera's video and audio as the worked example
 - [docs/settings.md](docs/settings.md): settings tables, persistence, the
   settings page and its HTTP interface
+- [docs/bitbang_memory.md](docs/bitbang_memory.md): how much flash, internal
+  RAM, PSRAM and CPU bitBang adds, with no clients and per client
 - [docs/console.md](docs/console.md): the device console, its backlog, input,
   and the console page
 - [docs/ota.md](docs/ota.md): firmware updates, partitions, rollback and
