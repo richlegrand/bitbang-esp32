@@ -45,7 +45,7 @@ jobs:
           fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # The fork, and the three of its submodules the components are built
       # from (usrsctp, libsrtp, libwebsockets). Its other two are the KVS
@@ -58,7 +58,7 @@ jobs:
             esp_port/components/libsrtp2/libsrtp \
             esp_port/components/libwebsockets/libwebsockets
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 
@@ -69,7 +69,7 @@ jobs:
       - name: Pack
         run: tools/registry/pack.sh out "${{ steps.v.outputs.version }}"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: components-${{ steps.v.outputs.version }}
           path: out/dist/*.tgz
