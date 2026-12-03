@@ -5,7 +5,19 @@
 # command for the ESP32 is in sdkconfig.generic). The board's wired pins
 # are a setting the web installer stores: reserved.
 #
-# This file is what waveforms changes, and so far that is nothing.
+# This file is what waveforms changes from those.
+
+# Updates over bitBang, from the device's own page (bitbang_ota). The
+# partition tables already have two app slots (partitions/ota_4mb.csv from
+# sdkconfig.generic; the installer writes ota_8mb on 8 MB boards), so this
+# costs a few KB of code. Rollback is what makes it safe -- an update that
+# boots but never reaches the network is undone -- and bitbang_ota refuses
+# to build without it (the camera example's sdkconfig.defaults has the
+# story). It lives in the boot loader, so a board gets it from a USB
+# install, not from an update over the air.
+CONFIG_BITBANG_OTA=y
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+CONFIG_APP_ROLLBACK_ENABLE=y
 
 # Wi-Fi credentials live in sdkconfig.defaults.local, which is not tracked.
 # Copy sdkconfig.defaults.local.example and fill it in.
