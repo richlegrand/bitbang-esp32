@@ -62,6 +62,7 @@ static volatile bool s_running;
 static uint32_t s_n;                    /* samples a buffer */
 static uint32_t s_ndesc;                /* buffers in the ring */
 static int64_t s_buf_us;                /* a buffer's time */
+static uint32_t s_period_us;            /* the clock's period while running */
 static int s_last;                      /* the buffer last filled */
 static int64_t s_last_at;
 static volatile uint32_t s_bufs, s_laps;
@@ -153,8 +154,9 @@ static void hw_data(int line, int gpio)
                                    I2S0I_DATA_IN0_IDX + line, false);
 }
 
-static void hw_start(void)
+static void hw_start(uint32_t period_us)
 {
+    (void) period_us;
     uint32_t bytes = s_n * IO_CAPTURE_BYTES_PER_SAMPLE;
     for (uint32_t i = 0; i < s_ndesc; i++) {
         s_desc[i] = (lldesc_t) {
@@ -236,7 +238,7 @@ static void hw_data(int line, int gpio)
                                    CAM_DATA_IN0_IDX + line, false);
 }
 
-static void hw_start(void)
+static void hw_start(uint32_t period_us)
 {
     uint32_t bytes = s_n * IO_CAPTURE_BYTES_PER_SAMPLE;
     for (uint32_t i = 0; i < s_ndesc; i++) {
@@ -255,10 +257,15 @@ static void hw_start(void)
     gdma_start(s_dma, (intptr_t) &s_desc[0]);
     LCD_CAM.cam_ctrl.cam_update = 1;
     LCD_CAM.cam_ctrl1.cam_start = 1;
-    /* A frame starts on a VSYNC edge. */
-    esp_rom_delay_us(10);
+    /* A frame starts on a VSYNC edge. The camera side samples VSYNC on its
+     * pixel clock -- here the sample clock -- through a filter
+     * (cam_vsync_filter_thres, 4), so the pulse has to last several sample
+     * periods, not microseconds: with a fixed 50 us pulse an S3-EYE at 558
+     * us a sample never got a byte to the DMA. Two periods for the start to
+     * take, eight low; at most 10 ms. */
+    esp_rom_delay_us(2 * period_us + 10);
     esp_rom_gpio_connect_in_signal(GPIO_MATRIX_CONST_ZERO_INPUT, CAM_V_SYNC_IDX, false);
-    esp_rom_delay_us(50);
+    esp_rom_delay_us(8 * period_us + 50);
     esp_rom_gpio_connect_in_signal(GPIO_MATRIX_CONST_ONE_INPUT, CAM_V_SYNC_IDX, false);
 }
 
@@ -347,7 +354,14 @@ void io_capture_stop(void)
     }
     s_running = false;
     hw_stop();
+    /* STOP_EMPTY stops at the next zero, up to a period from now. Wait it
+     * out: a new, shorter period set while the count is still past it
+     * leaves the timer counting up to its 16-bit wrap -- several ms of no
+     * clock -- and the start's VSYNC pulse, which LCD_CAM sees only on
+     * clock edges, falls in that gap and the capture never begins (seen on
+     * an S3-EYE going from 558 us a sample to 6). */
     mcpwm_timer_start_stop(s_timer, MCPWM_TIMER_STOP_EMPTY);
+    esp_rom_delay_us(s_period_us + 2);
     mcpwm_generator_set_force_level(s_gen, 0, true);
     for (int k = 0; k < IO_CAPTURE_PINS; k++) {
         hw_data(k, -1);
@@ -388,6 +402,7 @@ esp_err_t io_capture_start(uint32_t period_us, const int *gpios, int n,
     s_n = buf;
     s_ndesc = nd;
     s_buf_us = (int64_t) buf * period_us;
+    s_period_us = period_us;
     s_last = (int) nd - 1;              /* so buffer 0 is the first new one */
     s_last_at = esp_timer_get_time();
     s_running = true;
@@ -395,7 +410,7 @@ esp_err_t io_capture_start(uint32_t period_us, const int *gpios, int n,
     *ring_samples = buf * nd;
     mcpwm_generator_set_force_level(s_gen, -1, true);
     mcpwm_timer_start_stop(s_timer, MCPWM_TIMER_START_NO_STOP);
-    hw_start();
+    hw_start(period_us);
     ESP_LOGI(TAG, "%d pins every %u us: %u buffers of %u samples, %u in the ring",
              n, (unsigned) period_us, (unsigned) nd, (unsigned) buf, (unsigned) (buf * nd));
     return ESP_OK;
