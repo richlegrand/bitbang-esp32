@@ -5,7 +5,20 @@
 
 Give your ESP32 a URL and open it from any browser, anywhere. No port
 forwarding, no cloud account, no app to install. Under the hood it's
-WebRTC, by way of our fork of Espressif's port of the AWS KVS WebRTC SDK.
+WebRTC, by way of our fork of Espressif's port of the AWS KVS WebRTC SDK
+([how we got here](https://github.com/richlegrand/bitbang/blob/main/road-to-the-stack.md)).
+
+The ESP32 is a remarkable chip. For a few dollars you get two CPU cores,
+Wi-Fi, megabytes of PSRAM, hardware crypto, DMA engines that move data while
+the CPUs do something else, and a camera interface that can take in a video
+stream. In the typical ESP32 project, most of that silicon sits idle. One core
+blinks an LED, reads a sensor and serves a web page now and then, while the
+rest of the chip waits. 
+
+WebRTC is the same technology your browser uses for
+video calls: encrypted, peer to peer, and low latency. Running it takes advantage of the ESP32's capabilities. Both cores share the load, the crypto hardware secures every connection, PSRAM holds the buffers that keep video smooth, and DMA brings in pictures and sound without bothering the CPUs. The result is live
+video and audio (or what have you), encrypted in real time and sent over the
+internet, straight to your phone, computer, etc. from a board that costs about as much as a cheeseburger.
 
 ## Add bitBang to your project
 
