@@ -36,6 +36,30 @@ bool verify_code_equal(const char *got, const char *want)
     return mbedtls_ct_memcmp(got, want, n) == 0;
 }
 
+int verify_code_lookup(const char *got, const char *const *codes, int n)
+{
+    if (got == NULL) {
+        return -1;
+    }
+    size_t glen = strlen(got);
+    int found = -1;
+    for (int i = 0; i < n; i++) {
+        const char *c = codes[i];
+        if (c == NULL) {
+            continue;
+        }
+        /* The length is not the secret: every code is the same length, so a
+         * guess of another length matches none, and saying so early tells
+         * nothing a guesser didn't choose. */
+        size_t clen = strlen(c);
+        unsigned eq = clen == glen && mbedtls_ct_memcmp(got, c, clen) == 0;
+        /* Keep the match without a branch on it. */
+        unsigned m = 0u - eq;                       /* all ones on a match */
+        found = (int) ((m & (unsigned) i) | (~m & (unsigned) found));
+    }
+    return found;
+}
+
 static int hexval(char c)
 {
     if (c >= '0' && c <= '9') return c - '0';

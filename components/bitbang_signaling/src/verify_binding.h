@@ -26,6 +26,12 @@ typedef enum {
  * length is not the secret. */
 bool verify_code_equal(const char *got, const char *want);
 
+/* Which of `n` codes `got` is: its index, or -1 for none. Every code is
+ * compared all the way through whichever matches, so the time says neither
+ * how far a guess got nor which code it was near. A NULL entry never
+ * matches (a code not made yet). */
+int verify_code_lookup(const char *got, const char *const *codes, int n);
+
 /* The first `a=fingerprint:sha-256` line of an SDP, as its 32 bytes. Returns 0,
  * or -1 if there is none or it does not parse. */
 int verify_sdp_fingerprint(const char *sdp, uint8_t out[VERIFY_FINGERPRINT_LEN]);

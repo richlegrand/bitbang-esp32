@@ -212,6 +212,33 @@ static void test_the_code_compare(void)
     TEST_ASSERT_FALSE(verify_code_equal(NULL, "ABCDEFGHIJK"));
 }
 
+/* The owner code first and the share code second, as bb_code_role_t has them. */
+static const char *const CODES[] = { "OWNEROWNER0", "SHARESHARE1" };
+
+static void test_the_lookup_finds_each_code(void)
+{
+    TEST_ASSERT_EQUAL_INT(0, verify_code_lookup("OWNEROWNER0", CODES, 2));
+    TEST_ASSERT_EQUAL_INT(1, verify_code_lookup("SHARESHARE1", CODES, 2));
+}
+
+static void test_the_lookup_refuses_near_misses(void)
+{
+    TEST_ASSERT_EQUAL_INT(-1, verify_code_lookup("OWNEROWNER1", CODES, 2));   /* last char */
+    TEST_ASSERT_EQUAL_INT(-1, verify_code_lookup("XHARESHARE1", CODES, 2));   /* first char */
+    TEST_ASSERT_EQUAL_INT(-1, verify_code_lookup("OWNEROWNER", CODES, 2));    /* short */
+    TEST_ASSERT_EQUAL_INT(-1, verify_code_lookup("SHARESHARE1X", CODES, 2));  /* long */
+    TEST_ASSERT_EQUAL_INT(-1, verify_code_lookup("", CODES, 2));
+    TEST_ASSERT_EQUAL_INT(-1, verify_code_lookup(NULL, CODES, 2));
+}
+
+static void test_the_lookup_skips_a_code_not_made_yet(void)
+{
+    const char *const some[] = { NULL, "SHARESHARE1" };
+    TEST_ASSERT_EQUAL_INT(1, verify_code_lookup("SHARESHARE1", some, 2));
+    TEST_ASSERT_EQUAL_INT(-1, verify_code_lookup("OWNEROWNER0", some, 2));
+    TEST_ASSERT_EQUAL_INT(-1, verify_code_lookup("SHARESHARE1", some, 0));
+}
+
 void setUp(void) {}
 void tearDown(void) {}
 
@@ -233,5 +260,8 @@ void app_main(void)
     RUN_TEST(test_a_field_that_is_not_a_string_is_rejected);
     RUN_TEST(test_a_challenge_of_the_wrong_length_is_rejected);
     RUN_TEST(test_the_code_compare);
+    RUN_TEST(test_the_lookup_finds_each_code);
+    RUN_TEST(test_the_lookup_refuses_near_misses);
+    RUN_TEST(test_the_lookup_skips_a_code_not_made_yet);
     _exit(UNITY_END());
 }

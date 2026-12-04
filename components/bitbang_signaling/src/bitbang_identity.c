@@ -2,9 +2,17 @@
  * Identity: generate once, keep in NVS, derive everything else from the key.
  *
  * What is stored is the private key alone (PKCS#1 DER, which is what mbedtls
- * writes) plus the access code. The UID and the base64 public key are
+ * writes) plus two access codes. The UID and the base64 public key are
  * derived at load rather than stored, so there is one source of truth and no
  * way for a stored UID to disagree with the key it names.
+ *
+ * The codes (bitbang-docs device-access.md, *One link at a time*):
+ *   code   the share code -- the one device URLs have always carried, kept
+ *          under its old key so links already handed out keep working, and
+ *          so does older firmware flashed back on;
+ *   ocode  the owner code, made beside it: at first boot, or at the first
+ *          boot of a device that predates it.
+ * Their masks come from their roles (bitbang_access.h), not from NVS.
  */
 
 #include <string.h>
@@ -26,7 +34,8 @@ static const char *TAG = "bitbang_identity";
 
 #define NVS_NAMESPACE   "bitbang"
 #define NVS_KEY_PRIVATE "privkey"
-#define NVS_KEY_CODE    "code"
+#define NVS_KEY_CODE    "code"          /* the share code */
+#define NVS_KEY_OCODE   "ocode"         /* the owner code */
 
 #define RSA_BITS        2048
 #define RSA_EXPONENT    65537
@@ -45,7 +54,8 @@ static struct {
     mbedtls_entropy_context entropy;
     mbedtls_ctr_drbg_context drbg;
     char                    uid[23];        /* 22 + NUL */
-    char                    code[12];       /* 11 + NUL */
+    char                    code[12];       /* the share code: 11 + NUL */
+    char                    ocode[12];      /* the owner code */
     char                    public_b64[512];
 } g;
 
@@ -171,6 +181,40 @@ static esp_err_t generate_key(void)
     return ESP_OK;
 }
 
+static void new_code(char out[12])
+{
+    uint8_t raw[CODE_BYTES];
+    esp_fill_random(raw, sizeof(raw));
+    b64url_nopad(raw, sizeof(raw), out);
+}
+
+/* The owner code, made if the device has none: a new device, or one from
+ * before there was one. Kept apart from store(), so a device's key and
+ * share code are never rewritten to add it. */
+static esp_err_t load_owner_code(nvs_handle_t h)
+{
+    size_t len = sizeof(g.ocode);
+    esp_err_t err = nvs_get_str(h, NVS_KEY_OCODE, g.ocode, &len);
+    if (err == ESP_OK && strlen(g.ocode) == strlen(g.code)) {
+        return ESP_OK;
+    }
+    if (err != ESP_ERR_NVS_NOT_FOUND) {
+        ESP_LOGW(TAG, "owner code in nvs unreadable (%s); making a new one",
+                 err == ESP_OK ? "wrong length" : esp_err_to_name(err));
+    }
+    new_code(g.ocode);
+    err = nvs_set_str(h, NVS_KEY_OCODE, g.ocode);
+    if (err == ESP_OK) {
+        err = nvs_commit(h);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "storing the owner code: %s", esp_err_to_name(err));
+        return err;
+    }
+    ESP_LOGI(TAG, "owner code made");
+    return ESP_OK;
+}
+
 static esp_err_t store(nvs_handle_t h)
 {
     uint8_t der[PRIV_DER_MAX];
@@ -245,9 +289,9 @@ esp_err_t bitbang_identity_init(void)
         if (err != ESP_OK) {
             goto done;
         }
-        uint8_t raw[CODE_BYTES];
-        esp_fill_random(raw, sizeof(raw));
-        b64url_nopad(raw, sizeof(raw), g.code);
+        new_code(g.code);
+        /* A new identity gets a new owner code too, never one left over. */
+        nvs_erase_key(h, NVS_KEY_OCODE);
 
         err = store(h);
         if (err != ESP_OK) {
@@ -255,6 +299,11 @@ esp_err_t bitbang_identity_init(void)
             goto done;
         }
         ESP_LOGI(TAG, "identity generated and stored");
+    }
+
+    err = load_owner_code(h);
+    if (err != ESP_OK) {
+        goto done;
     }
 
     err = derive_public();
@@ -271,6 +320,16 @@ done:
 const char *bitbang_identity_uid(void)         { return g.ready ? g.uid : NULL; }
 const char *bitbang_identity_public_b64(void)  { return g.ready ? g.public_b64 : NULL; }
 const char *bitbang_identity_access_code(void) { return g.ready ? g.code : NULL; }
+const char *bitbang_identity_owner_code(void)  { return g.ready ? g.ocode : NULL; }
+
+const char *bitbang_identity_code(bb_code_role_t role)
+{
+    switch (role) {
+    case BB_CODE_OWNER: return bitbang_identity_owner_code();
+    case BB_CODE_SHARE: return bitbang_identity_access_code();
+    default:            return NULL;
+    }
+}
 
 int bitbang_identity_decrypt_oaep(const uint8_t *ciphertext, size_t ct_len,
                                   uint8_t *out, size_t out_cap)

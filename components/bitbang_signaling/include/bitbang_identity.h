@@ -20,6 +20,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "esp_err.h"
+#include "bitbang_access.h"
 
 /* Load the identity from NVS, generating and storing one if this is the
  * first boot. Call once, before anything else here.
@@ -36,10 +37,20 @@ esp_err_t bitbang_identity_init(void);
 const char *bitbang_identity_uid(void);
 const char *bitbang_identity_public_b64(void);
 
-/* The access code that appears after '#' in the device URL. Survives
- * reboots, so a link handed to someone keeps working -- including across
- * the reset that attaching a serial monitor causes. */
+/* The access code that appears after '#' in the device URL: the share code
+ * (bitbang-docs device-access.md). Survives reboots, so a link handed to
+ * someone keeps working -- including across the reset that attaching a
+ * serial monitor causes. */
 const char *bitbang_identity_access_code(void);
+
+/* The owner code: the admin link's. Made at first boot, or at the first boot
+ * of a device that predates it, and stable after. Never sent to the server,
+ * and never to be written into the console ring. */
+const char *bitbang_identity_owner_code(void);
+
+/* A code by its role (bitbang_access.h), for looking a presented code up
+ * against all of them. */
+const char *bitbang_identity_code(bb_code_role_t role);
 
 /* Decrypt a bidirectional-verify payload with the device private key.
  * Returns the plaintext length, or negative on failure. */

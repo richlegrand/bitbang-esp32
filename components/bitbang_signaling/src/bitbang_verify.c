@@ -279,13 +279,24 @@ int bitbang_verify_handle_answer(const char *answer_json, size_t len)
 
     /* The code is checked before anything else, and a mismatch says nothing
      * about the fingerprint -- a wrong code must not reveal how far it got.
-     * In constant time, so neither does how long the compare took. */
-    if (!cJSON_IsString(code) ||
-        !verify_code_equal(cJSON_GetStringValue(code), bitbang_identity_access_code())) {
+     * Against every code the device has, in constant time, so neither how
+     * long it took nor which code a guess was near says anything.
+     *
+     * Which code it was decides the session's mask (bitbang_access.h); until
+     * the doors check it, either code opens everything, as the one code did. */
+    const char *codes[BB_CODE_COUNT];
+    for (int i = 0; i < BB_CODE_COUNT; i++) {
+        codes[i] = bitbang_identity_code((bb_code_role_t) i);
+    }
+    int role = cJSON_IsString(code)
+        ? verify_code_lookup(cJSON_GetStringValue(code), codes, BB_CODE_COUNT) : -1;
+    if (role < 0) {
         ESP_LOGE(TAG, "bad access code");
         cJSON_Delete(req);
         goto done;
     }
+    ESP_LOGI(TAG, "%s came in on the %s link", cJSON_GetStringValue(cid),
+             role == BB_CODE_OWNER ? "owner" : "share");
 
     /* Then that the payload is this connection's: its form, its challenge,
      * and its fingerprint against the answer SDP's. */
