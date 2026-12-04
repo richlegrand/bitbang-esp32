@@ -179,6 +179,8 @@ static bool qr_at(const uint8_t *qr, int n, int x, int y)
     return x >= 0 && y >= 0 && x < n && y < n && qr[y * n + x];
 }
 
+/* A line at a time, to the serial port only (bitbang_console_serial_only):
+ * this draws the owner link, which never goes into the console's log. */
 static void print_qr_dark(const uint8_t *qr, int n)
 {
     static const char *const HALF[4] = {
@@ -188,23 +190,33 @@ static void print_qr_dark(const uint8_t *qr, int n)
         "\u2588",      /* both light: full block */
     };
     const int lo = -QR_BORDER, hi = n + QR_BORDER;     /* hi is exclusive */
+    /* Three bytes a module at most, and a newline. Version 10 is 57 modules,
+     * so this is under 200 bytes. */
+    char line[3 * (57 + 2 * QR_BORDER) + 2];
+    if (hi - lo > 57 + 2 * QR_BORDER) {
+        return;
+    }
 
     for (int y = lo; y < hi; y += 2) {
+        size_t len = 0;
         for (int x = lo; x < hi; x++) {
             /* Outside the symbol is the light quiet zone; past the bottom
              * edge is the terminal's own background. */
             bool top = !qr_at(qr, n, x, y);
             bool bot = (y + 1 < hi) && !qr_at(qr, n, x, y + 1);
-            fputs(HALF[(top ? 1 : 0) | (bot ? 2 : 0)], stdout);
+            const char *h = HALF[(top ? 1 : 0) | (bot ? 2 : 0)];
+            size_t hl = strlen(h);
+            memcpy(line + len, h, hl);
+            len += hl;
         }
-        fputc('\n', stdout);
+        line[len++] = '\n';
+        bitbang_console_serial_only(line, len);
     }
 }
 
-size_t bitbang_url(char *buf, size_t cap)
+static size_t url_with(const char *code, char *buf, size_t cap)
 {
     const char *uid = bitbang_identity_uid();
-    const char *code = bitbang_identity_access_code();
     if (uid == NULL || code == NULL) {
         if (cap > 0) {
             buf[0] = '\0';
@@ -213,6 +225,16 @@ size_t bitbang_url(char *buf, size_t cap)
     }
     int n = snprintf(buf, cap, "https://%s/%s#%s", CONFIG_BITBANG_SERVER, uid, code);
     return n < 0 ? 0 : (size_t) n;
+}
+
+size_t bitbang_url(char *buf, size_t cap)
+{
+    return url_with(bitbang_identity_access_code(), buf, cap);
+}
+
+size_t bitbang_owner_url(char *buf, size_t cap)
+{
+    return url_with(bitbang_identity_owner_code(), buf, cap);
 }
 
 /* The encoder hands its result to a display function, then frees it; this
@@ -237,13 +259,12 @@ static void qr_copy_out(esp_qrcode_handle_t code)
     s_qr_n = n;
 }
 
-uint8_t *bitbang_qr(int *size)
+static uint8_t *qr_of(const char *url, int *size)
 {
     uint8_t *qr = NULL;
     int n = 0;
-    char url[160];
 
-    if (s_qr_lock != NULL && bitbang_url(url, sizeof(url)) > 0) {
+    if (s_qr_lock != NULL && url[0] != '\0') {
         /* The component logs the text it encodes and the largest version it
          * was allowed, at INFO: the URL a second time, and a "Version 10"
          * that is not the version drawn. Pinned rather than set, so a log
@@ -273,58 +294,95 @@ uint8_t *bitbang_qr(int *size)
     return qr;
 }
 
-static void print_box(const char *url)
+uint8_t *bitbang_qr(int *size)
 {
-    char line[200];
-    snprintf(line, sizeof(line), "BitBang: open %s", url);
-    int w = (int) strlen(line);
-
-    printf("\n+");
-    for (int i = 0; i < w + 4; i++) {
-        putchar('-');
-    }
-    printf("+\n|  %s  |\n", line);
-    putchar('+');
-    for (int i = 0; i < w + 4; i++) {
-        putchar('-');
-    }
-    printf("+\n");
+    char url[160];
+    bitbang_url(url, sizeof(url));
+    return qr_of(url, size);
 }
 
-/* At each registration: the URL in a box (print_url), and as a QR code the
- * first time after a boot (print_qr). Every example used to print its own
- * copy, each a little different, as one log line among the boot's. printf, not
- * ESP_LOG: the log level does not hide it, and a log prefix on every line
- * would break the code apart.
+/* One line of the box: "|  text<pad>  |". */
+static void box_line(const char *text, int w)
+{
+    char line[224];
+    int n = snprintf(line, sizeof(line), "|  %-*s  |\n", w, text);
+    if (n > 0) {
+        bitbang_console_serial_only(line, (size_t) n < sizeof(line) ? (size_t) n
+                                                                    : sizeof(line) - 1);
+    }
+}
+
+static void box_rule(int w)
+{
+    char line[224];
+    int n = 0;
+    line[n++] = '+';
+    for (int i = 0; i < w + 4 && n < (int) sizeof(line) - 3; i++) {
+        line[n++] = '-';
+    }
+    line[n++] = '+';
+    line[n++] = '\n';
+    bitbang_console_serial_only(line, (size_t) n);
+}
+
+/* Both links, labeled, so nobody has to wonder which to keep and which to
+ * hand out. */
+static void print_box(const char *owner, const char *share)
+{
+    char o[208], s[208];       /* a 160-byte URL and its label */
+    snprintf(o, sizeof(o), "Owner link (yours, can change anything):  %s", owner);
+    snprintf(s, sizeof(s), "Share link (no admin, hand this out):     %s", share);
+    int w = (int) strlen(o);
+    if ((int) strlen(s) > w) {
+        w = (int) strlen(s);
+    }
+
+    bitbang_console_serial_only("\n", 1);
+    box_rule(w);
+    box_line(o, w);
+    box_line(s, w);
+    box_rule(w);
+}
+
+/* At each registration: both links in a box (print_url), and the owner link
+ * as a QR code the first time after a boot (print_qr). Every example used to
+ * print its own copy, each a little different, as one log line among the
+ * boot's. Not ESP_LOG: the log level does not hide it, and a log prefix on
+ * every line would break the code apart.
  *
- * No pairing code. Nothing verifies a second code yet, so printing one beside
- * the URL would offer a credential that does nothing. */
+ * To the serial port only, never into the console's log: a session that may
+ * read the console must not find the owner link there (device-access.md,
+ * *Printing the URLs*). At every registration rather than once, because the
+ * serial port is privileged anyway -- whoever is on it can reflash the board
+ * -- and an owner who missed the first boot has no other way back. */
 static void on_registered(void)
 {
     static bool qr_printed;
-    char url[160];
-    bitbang_url(url, sizeof(url));
+    char owner[160], share[160];
+    bitbang_owner_url(owner, sizeof(owner));
+    bitbang_url(share, sizeof(share));
 
     /* The installer, if it is the one that just gave this device its network,
-     * is waiting on the serial port for this URL. */
+     * is waiting on the serial port for the owner link. */
     bb_serial_registered();
 
     if (s_cfg.print_url) {
-        print_box(url);
+        print_box(owner, share);
     }
     bool qr_now = s_cfg.print_qr && !qr_printed;
     if (qr_now) {
         int n;
-        uint8_t *qr = bitbang_qr(&n);
+        uint8_t *qr = qr_of(owner, &n);
         if (qr != NULL) {
+            static const char HEAD[] = "Owner link, to scan:\n";
+            bitbang_console_serial_only(HEAD, sizeof(HEAD) - 1);
             print_qr_dark(qr, n);
             free(qr);
             qr_printed = true;
         }
     }
     if (s_cfg.print_url || qr_now) {
-        putchar('\n');
-        fflush(stdout);
+        bitbang_console_serial_only("\n", 1);
     }
 }
 

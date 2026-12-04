@@ -207,6 +207,92 @@ static bool challenge_take(const char *peer, uint8_t out[VERIFY_CHALLENGE_LEN])
     return found;
 }
 
+/*
+ * Each verified peer's permission mask, from the code its answer carried
+ * (device-access.md, *Authentication is separate from authorization*).
+ *
+ * Written when an answer is accepted, which is before the data channel opens
+ * and so before any door can be asked; forgotten when the peer is gone. Eight,
+ * against a cap of two sessions, for the same reason the verify slots have
+ * spares: an answer whose channel never opens leaves an entry no departure will
+ * clear. When all eight are in use the oldest goes, and a session that loses
+ * its entry that way is left with no access, never someone else's.
+ */
+#define ACCESS_SLOTS 8
+
+typedef struct {
+    bool     used;
+    int64_t  at;
+    char     peer[APP_WEBRTC_MAX_SIGNALING_CLIENT_ID_LEN + 1];
+    uint64_t mask;
+} peer_access_t;
+
+static peer_access_t s_access[ACCESS_SLOTS];
+
+static void access_forget(const char *peer)
+{
+    if (peer == NULL) {
+        return;
+    }
+    portENTER_CRITICAL(&s_pending_lock);
+    for (int i = 0; i < ACCESS_SLOTS; i++) {
+        if (s_access[i].used && strcmp(s_access[i].peer, peer) == 0) {
+            memset(&s_access[i], 0, sizeof(s_access[i]));
+        }
+    }
+    portEXIT_CRITICAL(&s_pending_lock);
+}
+
+static void access_put(const char *peer, uint64_t mask)
+{
+    static bool listening;
+    if (!listening) {
+        listening = bitbang_add_peer_gone_handler(access_forget) == ESP_OK;
+    }
+    portENTER_CRITICAL(&s_pending_lock);
+    peer_access_t *slot = NULL;
+    for (int i = 0; i < ACCESS_SLOTS && slot == NULL; i++) {
+        if (s_access[i].used && strcmp(s_access[i].peer, peer) == 0) {
+            slot = &s_access[i];
+        }
+    }
+    for (int i = 0; i < ACCESS_SLOTS && slot == NULL; i++) {
+        if (!s_access[i].used) {
+            slot = &s_access[i];
+        }
+    }
+    if (slot == NULL) {
+        slot = &s_access[0];
+        for (int i = 1; i < ACCESS_SLOTS; i++) {
+            if (s_access[i].at < slot->at) {
+                slot = &s_access[i];
+            }
+        }
+    }
+    slot->used = true;
+    slot->at = esp_timer_get_time();
+    strlcpy(slot->peer, peer, sizeof(slot->peer));
+    slot->mask = mask;
+    portEXIT_CRITICAL(&s_pending_lock);
+}
+
+uint64_t bitbang_access_mask(const char *peer_id)
+{
+    if (peer_id == NULL) {
+        return 0;
+    }
+    uint64_t mask = 0;
+    portENTER_CRITICAL(&s_pending_lock);
+    for (int i = 0; i < ACCESS_SLOTS; i++) {
+        if (s_access[i].used && strcmp(s_access[i].peer, peer_id) == 0) {
+            mask = s_access[i].mask;
+            break;
+        }
+    }
+    portEXIT_CRITICAL(&s_pending_lock);
+    return mask;
+}
+
 int bitbang_verify_handle_answer(const char *answer_json, size_t len)
 {
     int rc = -1;
@@ -282,8 +368,8 @@ int bitbang_verify_handle_answer(const char *answer_json, size_t len)
      * Against every code the device has, in constant time, so neither how
      * long it took nor which code a guess was near says anything.
      *
-     * Which code it was decides the session's mask (bitbang_access.h); until
-     * the doors check it, either code opens everything, as the one code did. */
+     * Which code it was decides the session's mask (bitbang_access.h), held
+     * once the answer is accepted in full, below. */
     const char *codes[BB_CODE_COUNT];
     for (int i = 0; i < BB_CODE_COUNT; i++) {
         codes[i] = bitbang_identity_code((bb_code_role_t) i);
@@ -338,6 +424,7 @@ int bitbang_verify_handle_answer(const char *answer_json, size_t len)
 
     /* Only now, with the answer accepted in full, does anything get held. */
     pending_put(cJSON_GetStringValue(cid), nbuf, n);
+    access_put(cJSON_GetStringValue(cid), bb_access_for_role(role));
 
     ESP_LOGI(TAG, "verify payload accepted (%u-byte nonce) for %s, code ok, %s",
              (unsigned) n, cJSON_GetStringValue(cid),
@@ -416,6 +503,7 @@ void bitbang_verify_reset(void)
     portENTER_CRITICAL(&s_pending_lock);
     memset(s_pending, 0, sizeof(s_pending));
     memset(s_challenge, 0, sizeof(s_challenge));
+    memset(s_access, 0, sizeof(s_access));
     portEXIT_CRITICAL(&s_pending_lock);
 }
 
@@ -679,9 +767,10 @@ static void *s_control_user;
  * silently left out. */
 #define MAX_EXTRA_CAPS 4
 static const char *s_extra_caps[MAX_EXTRA_CAPS];
+static uint64_t    s_extra_cap_need[MAX_EXTRA_CAPS];
 static int s_extra_cap_count;
 
-void bitbang_swsp_advertise(const char *cap)
+void bitbang_swsp_advertise(const char *cap, uint64_t need)
 {
     if (cap == NULL) {
         return;
@@ -696,6 +785,7 @@ void bitbang_swsp_advertise(const char *cap)
                  cap, MAX_EXTRA_CAPS);
         return;
     }
+    s_extra_cap_need[s_extra_cap_count] = need;
     s_extra_caps[s_extra_cap_count++] = cap;
 }
 
@@ -990,8 +1080,13 @@ static int send_ready(const char *peer_id, void *dc, int peer_version)
      * have concluded the device had none. */
     cJSON *caps = cJSON_CreateArray();
     cJSON_AddItemToArray(caps, cJSON_CreateString("http"));
+    /* Only what this session may open: the list is the registry's, the
+     * filter is per session. */
+    uint64_t mask = bitbang_access_mask(peer_id);
     for (int i = 0; i < s_extra_cap_count; i++) {
-        cJSON_AddItemToArray(caps, cJSON_CreateString(s_extra_caps[i]));
+        if (bb_access_has(mask, s_extra_cap_need[i])) {
+            cJSON_AddItemToArray(caps, cJSON_CreateString(s_extra_caps[i]));
+        }
     }
     cJSON_AddItemToObject(r, "caps", caps);
     /* "direct", not "target-prefix": the whole path belongs to this device.

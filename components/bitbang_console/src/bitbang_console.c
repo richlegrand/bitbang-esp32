@@ -266,6 +266,19 @@ void console_serial_write(const char *p, size_t n)
     }
 }
 
+void bitbang_console_serial_only(const char *text, size_t len)
+{
+    /* Whatever stdout holds goes first, so this lands after it, not inside
+     * a line still in the buffer. */
+    fflush(stdout);
+    if (s_out_fd >= 0) {
+        console_serial_write(text, len);
+    } else {
+        fwrite(text, 1, len, stdout);
+        fflush(stdout);
+    }
+}
+
 /* Into the ring, and on to the serial port. */
 static void emit_out(const char *p, size_t size)
 {
@@ -633,8 +646,8 @@ esp_err_t bitbang_console_init(void)
     }
     /* Only now, with a ring to serve from: a build with the console off, or
      * one that found no PSRAM for it, does not claim a stream type it would
-     * answer with nothing. */
-    bitbang_swsp_advertise("console");
+     * answer with nothing. And only to a session that may read it. */
+    bitbang_swsp_advertise("console", BB_ACCESS_CONSOLE);
     ESP_LOGI("bb_console", "capturing into a %u byte ring", (unsigned) s_cap);
 
 #if RING_BYTES > 0

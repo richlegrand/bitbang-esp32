@@ -26,7 +26,7 @@
 
 import { foldable, FOLD_CSS } from './panel-fold.js';
 import { drawer, DRAWER_CSS, DRAWER_BUTTONS, TERMINAL_SVG } from './panel-drawer.js';
-import { control, absorb, THEME_CSS, CONTROL_CSS } from './setting-control.js';
+import { control, absorb, access, may, THEME_CSS, CONTROL_CSS } from './setting-control.js';
 
 /* After the drawer's: as a drawer the log scrolls inside, as it does
    embedded, rather than the panel as a whole. */
@@ -234,8 +234,27 @@ function classForSGR(params, current) {
  *
  * Everything below lives in this function rather than at module scope, so two
  * consoles on one page keep their own socket, position and line buffer.
+ *
+ * Only for a session that may read the console (device-access.md): a share
+ * link gets no drawer and no icon for it, and the standalone page says whose
+ * it is, rather than a log that never connects.
  */
-export function mount(host, opts = {}) {
+export async function mount(host, opts = {}) {
+  if (!may(await access(), 'console')) {
+    for (const b of document.querySelectorAll('[data-bitbang-open="console"]')) b.hidden = true;
+    if (opts.title === false || opts.drawer === true) {
+      host.hidden = true;
+    } else {
+      host.textContent = 'The console is for the owner link. This link uses the '
+        + 'device without seeing its log.';
+      host.style.padding = '1rem';
+    }
+    return;
+  }
+  mountNow(host, opts);
+}
+
+function mountNow(host, opts) {
   const title = opts.title !== false;
   const asDrawer = opts.drawer === true;
   const collapsible = opts.collapsible === true && !asDrawer;
@@ -967,7 +986,10 @@ export function mount(host, opts = {}) {
  */
 function mountDeclared() {
   for (const el of document.querySelectorAll('[data-bitbang-page="console"]')) {
-    if (el.shadowRoot) continue;          /* already mounted */
+    /* Already mounted, or mounting: mount waits for the access answer before
+       it has a shadow root to show for it. */
+    if (el.shadowRoot || el.hasAttribute('data-bb-mounting')) continue;
+    el.setAttribute('data-bb-mounting', '');
     mount(el, {
       title:       false,
       collapsible: el.hasAttribute('data-bitbang-collapsible'),

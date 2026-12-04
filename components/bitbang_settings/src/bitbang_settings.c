@@ -265,6 +265,33 @@ static bitbang_setting_view_t view_of(const bitbang_setting_t *s)
     };
 }
 
+/* -- who may (bitbang-docs device-access.md) -- */
+
+static uint64_t access_of(const bitbang_setting_t *s)
+{
+    if (s->access) {
+        return s->access;
+    }
+    return s->guest && !s->config ? BB_ACCESS_SETTINGS : BB_ACCESS_SETTINGS_ADMIN;
+}
+
+static uint64_t see_of(const bitbang_setting_t *s)
+{
+    return s->see ? s->see : BB_ACCESS_SETTINGS_READ;
+}
+
+/* Whether a session holding `mask` gets this row in its declaration: not a
+ * row behind a bit it lacks, and not one it may not change. A control that
+ * can't be moved looks broken, and the page is what this link can do. A row
+ * nobody changes -- uptime, the address -- is information, and shown. */
+static bool row_shown(const bitbang_setting_t *s, uint64_t mask)
+{
+    if (!bb_access_has(mask, see_of(s))) {
+        return false;
+    }
+    return !bb_setting_writable(s) || bb_access_has(mask, access_of(s));
+}
+
 static cJSON *describe(const bitbang_setting_t *s)
 {
     cJSON *o = cJSON_CreateObject();
@@ -376,7 +403,7 @@ static cJSON *describe(const bitbang_setting_t *s)
  * content, and that page would never refetch again -- stale forever with
  * nothing to notice it. Read first and the error runs the other way, an older
  * number on newer content, costing one needless refetch. */
-static char *build_declaration(const char *group, uint32_t version)
+static char *build_declaration(const char *group, uint32_t version, uint64_t mask)
 {
     cJSON *doc = cJSON_CreateObject();
     if (doc == NULL) {
@@ -393,6 +420,9 @@ static char *build_declaration(const char *group, uint32_t version)
             const bitbang_setting_t *s = &s_tables[t].settings[i];
             if (group != NULL &&
                 (s->group == NULL || strcmp(s->group, group) != 0)) {
+                continue;
+            }
+            if (!row_shown(s, mask)) {
                 continue;
             }
             cJSON *e = describe(s);
@@ -496,6 +526,9 @@ static char *ok_value(int *status, const bitbang_setting_t *s)
             cJSON_AddBoolToObject(o, "busy", true);
             if (view.why != NULL) cJSON_AddStringToObject(o, "why", view.why);
         }
+    }
+    if (s->type == BITBANG_SETTING_ACTION && s->done != NULL) {
+        cJSON_AddStringToObject(o, "msg", s->done);
     }
 
     /* The version this write produced. Without it the writer's next poll sees
@@ -808,32 +841,43 @@ static esp_err_t reset_one(const bitbang_setting_t *s, char *err, size_t errlen)
     return rc;
 }
 
+static esp_err_t reset_rows(const char *group, uint64_t mask);
+
 esp_err_t bitbang_settings_reset(const char *key, const char *group)
 {
     char err[BITBANG_SETTINGS_ERR_MAX] = "";
 
-    if (key != NULL) {
-        const bitbang_setting_t *s = find(key);
-        if (s == NULL) {
-            return ESP_ERR_NOT_FOUND;
-        }
-        esp_err_t rc = reset_one(s, err, sizeof(err));
-        if (rc == ESP_OK) {
-            ESP_LOGI(TAG, "reset %s to %s", s->key, default_of(s));
-        }
-        return rc;
+    if (key == NULL) {
+        /* The app's own call: it is the device, and may do anything. */
+        return reset_rows(group, BB_ACCESS_ALL);
     }
+    const bitbang_setting_t *s = find(key);
+    if (s == NULL) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    esp_err_t rc = reset_one(s, err, sizeof(err));
+    if (rc == ESP_OK) {
+        ESP_LOGI(TAG, "reset %s to %s", s->key, default_of(s));
+    }
+    return rc;
+}
 
-    /* A group, or everything. One refusing is not a reason to leave the rest
-     * as they were, so failures are logged and the sweep continues -- the
-     * same stance import takes, and for the same reason: there is no rollback
-     * available once a setter has touched hardware. */
+/* A group, or everything, as far as `mask` may change. One refusing is not a
+ * reason to leave the rest as they were, so failures are logged and the sweep
+ * continues -- the same stance import takes, and for the same reason: there
+ * is no rollback available once a setter has touched hardware. */
+static esp_err_t reset_rows(const char *group, uint64_t mask)
+{
+    char err[BITBANG_SETTINGS_ERR_MAX] = "";
     int n = 0;
     for (size_t t = 0; t < s_table_count; t++) {
         for (size_t i = 0; i < s_tables[t].count; i++) {
             const bitbang_setting_t *s = &s_tables[t].settings[i];
             /* A fact about the board, not a preference: see `config`. */
             if (default_of(s) == NULL || s->config) {
+                continue;
+            }
+            if (!bb_access_has(mask, see_of(s)) || !bb_access_has(mask, access_of(s))) {
                 continue;
             }
             if (group != NULL &&
@@ -953,13 +997,23 @@ static int status_for(esp_err_t rc, const char *err)
     }
 }
 
-static char *apply(const cJSON *req, int *status)
+static char *apply(const cJSON *req, uint64_t mask, int *status)
 {
     const cJSON *k = cJSON_GetObjectItem(req, "k");
     if (!cJSON_IsString(k)) {
         return fail(status, 400, NULL, "no key");
     }
     const char *key = cJSON_GetStringValue(k);
+
+    /* A row this session can't see is answered as no row at all; one it can
+     * see but not change, plainly. */
+    const bitbang_setting_t *s = find(key);
+    if (s != NULL && !bb_access_has(mask, see_of(s))) {
+        return fail(status, 404, key, "no such setting");
+    }
+    if (s != NULL && !bb_access_has(mask, access_of(s))) {
+        return fail(status, 403, key, "The owner link can change this");
+    }
 
     char err[BITBANG_SETTINGS_ERR_MAX] = "";
     esp_err_t rc = bitbang_settings_set(key, cJSON_GetObjectItem(req, "v"),
@@ -1045,10 +1099,16 @@ static bool has_flag(const char *query, const char *name)
 }
 
 char *bitbang_settings_handle(const char *method, const char *query,
-                            const char *body, size_t body_len, int *status)
+                            const char *body, size_t body_len,
+                            uint64_t access, int *status)
 {
     char gbuf[48];
     const char *group = group_from_query(query, gbuf, sizeof(gbuf));
+
+    /* No settings.read, no settings page: not even its version. */
+    if (!bb_access_has(access, BB_ACCESS_SETTINGS_READ)) {
+        return fail(status, 403, NULL, "this link has no settings page");
+    }
 
     if (method != NULL && strcasecmp(method, "POST") == 0) {
         /* Reset takes no body: the whole request is "put these back". It
@@ -1056,10 +1116,15 @@ char *bitbang_settings_handle(const char *method, const char *query,
            tab just changed and the page has to redraw it anyway -- and that
            is a document the page already knows how to apply. */
         if (has_flag(query, "reset")) {
-            bitbang_settings_reset(NULL, group);
+            /* The owner's: it acts on the whole device, and a guest's press
+               would undo the owner's choices too. */
+            if (!bb_access_has(access, BB_ACCESS_SETTINGS_ADMIN)) {
+                return fail(status, 403, NULL, "The owner link can restore defaults");
+            }
+            reset_rows(group, access);
             /* After the reset, so the stamp is the version the reset produced
                rather than the one the caller was holding. */
-            char *doc = build_declaration(group, s_version);
+            char *doc = build_declaration(group, s_version, access);
             if (doc == NULL) {
                 *status = 500;
                 return NULL;
@@ -1077,6 +1142,10 @@ char *bitbang_settings_handle(const char *method, const char *query,
         }
 
         if (has_flag(query, "import")) {
+            if (!bb_access_has(access, BB_ACCESS_BACKUP)) {
+                cJSON_Delete(req);
+                return fail(status, 403, NULL, "The owner link can import settings");
+            }
             int applied = 0, skipped = 0;
             esp_err_t rc = bitbang_settings_import(req, &applied, &skipped);
             cJSON_Delete(req);
@@ -1090,7 +1159,7 @@ char *bitbang_settings_handle(const char *method, const char *query,
             return reply(status, 200, o);
         }
 
-        char *out = apply(req, status);
+        char *out = apply(req, access, status);
         cJSON_Delete(req);
         return out;
     }
@@ -1102,6 +1171,9 @@ char *bitbang_settings_handle(const char *method, const char *query,
     /* Values rather than the declaration. Readonly ones are in -- an export
        is a record as much as a restore point. */
     if (has_flag(query, "export")) {
+        if (!bb_access_has(access, BB_ACCESS_BACKUP)) {
+            return fail(status, 403, NULL, "The owner link can export settings");
+        }
         cJSON *o = bitbang_settings_export();
         if (o == NULL) {
             *status = 500;
@@ -1140,7 +1212,7 @@ char *bitbang_settings_handle(const char *method, const char *query,
         }
     }
 
-    char *doc = build_declaration(group, version);
+    char *doc = build_declaration(group, version, access);
     if (doc == NULL) {
         *status = 500;
         return NULL;

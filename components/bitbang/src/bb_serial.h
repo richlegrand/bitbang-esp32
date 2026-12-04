@@ -10,7 +10,7 @@
  * CONFIG_BITBANG_SERIAL_SETUP off. */
 void bb_serial_start(void);
 
-/* The device has registered and is reachable at bitbang_url(). Called from
- * bitbang.c on every registration; says the URL on the serial port once,
- * after a set over serial worked. */
+/* The device has registered and is reachable. Called from bitbang.c on every
+ * registration; says the owner link on the serial port once, after a set over
+ * serial worked. */
 void bb_serial_registered(void);

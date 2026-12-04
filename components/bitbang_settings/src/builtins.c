@@ -147,12 +147,11 @@ static esp_err_t log_level_set(const char *v, char *err, size_t errlen)
 
 static const char *server_get(void) { return CONFIG_BITBANG_SERVER; }
 
-/* The whole URL rather than the uid, because that is the thing anyone
- * actually wants to copy. Same form the boot log prints.
- *
- * Named "url" and not "identity" because there will eventually be more than
- * one -- a viewer's and an admin's -- and "the identity" would then name the
- * wrong idea. */
+/* The share link, whole, because that is the thing anyone actually wants to
+ * copy. Only an owner sees the row (BB_ACCESS_CODES): this is where the owner
+ * goes to let someone else in, and a guest has no use for a copy of their
+ * own link (device-access.md, *One link at a time*). The owner link is never
+ * on the page: the serial port and the installer have it. */
 static const char *url_get(void)
 {
     static char url[160];
@@ -311,7 +310,12 @@ static esp_err_t restart_run(char *err, size_t errlen)
 static const bitbang_setting_t BUILTINS[] = {
     {
         .key = "device.url", .type = BITBANG_SETTING_STR, .group = "Device",
-        .name = "URL", .get_str = url_get,
+        .name = "Shareable link, no admin", .get_str = url_get,
+        /* A copy button beside it: being copied is what the row is for. */
+        .render = "copy",
+        .hint = "Lets someone use the device without changing it: no settings, "
+                "console, restart or updates",
+        .see = BB_ACCESS_CODES,
         .readonly = true,
     },
     {
@@ -373,8 +377,12 @@ static const bitbang_setting_t BUILTINS[] = {
         .key = "device.restart", .type = BITBANG_SETTING_ACTION, .group = "Device",
         .name = "Restart",
         .confirm = "Restart the device now?",
+        .done = "restarting...",
         .hint = "Applies the settings marked \"requires restart\"",
         .run = restart_run,
+        /* Its own bit, so an app can make a link that may restart the board
+         * and not reflash it. */
+        .access = BB_ACCESS_RESTART,
     },
     {
         .key = "console.log_level", .type = BITBANG_SETTING_ENUM,

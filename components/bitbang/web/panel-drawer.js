@@ -11,8 +11,8 @@
  * the video, a scope that had measured its columns.
  *
  * A drawer moves nothing. It sits over the page's left edge, 320px, and the
- * page goes on under and beside it: not modal, nothing dimmed, Esc or the
- * button closes it. The button is the page's, anywhere:
+ * page goes on under and beside it: not modal, nothing dimmed, Esc, the
+ * button or a press outside it closes it. The button is the page's, anywhere:
  *
  *     <button data-bitbang-open="settings"></button>
  *
@@ -233,6 +233,20 @@ export function drawer({ host, root, name, label, edge = 'left', icon = GEAR_SVG
   addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && open && !pinned) set(false, false);
   });
+  /* A press anywhere else closes it too, unless pinned: pinned is the drawer
+     saying it wants to stay while the page is used. On pointerdown, so a
+     slider dragged out past the edge and let go there doesn't count, and in
+     the capture phase, so a page that stops its own clicks can't keep it
+     open. composedPath, because the press may be deep in the shadow root (an
+     ask()'s Yes). An opener is left to the click above, or this would close
+     it and that would open it again. */
+  addEventListener('pointerdown', (e) => {
+    if (!open || pinned) return;
+    const path = e.composedPath();
+    if (path.includes(host)) return;
+    if (path.some(el => el instanceof Element && el.matches(sel))) return;
+    set(false, false);
+  }, true);
 
   return { isOpen: () => open };
 }

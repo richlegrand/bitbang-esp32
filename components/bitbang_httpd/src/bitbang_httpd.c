@@ -349,6 +349,41 @@ static int write_request_body(esp_http_client_handle_t c, stream_t *s)
     }
 }
 
+/* -- who may -- (bitbang-docs device-access.md, *Enforcement*)
+ *
+ * Each door asks the session's mask for the bit it needs; none asks which
+ * code it came in on. True, with the 403 sent, when the session may not. */
+static bool refused(stream_t *s, uint64_t need, const char *what)
+{
+    if (bitbang_access_peer_has(s->peer_id, need)) {
+        return false;
+    }
+    ESP_LOGW(TAG, "stream %u: %s %s refused: not on this link",
+             (unsigned) s->stream, s->method, what);
+    send_error(s, 403, "bitbang: the owner link can do that, this one can't\n");
+    return true;
+}
+
+/* GET /__bitbang/access -- what this session may do, as names:
+ * {"access":"app,settings.read,camera,io"}. For a page deciding what to offer:
+ * the console's drawer, Export and Import. Anyone verified may ask, and the
+ * answer is only about themselves. */
+#define BITBANG_ACCESS_PATH "/__bitbang/access"
+
+static void reply_json(stream_t *s, int status, cJSON *body);
+
+static void serve_access(stream_t *s)
+{
+    char names[200];
+    bb_access_names(bitbang_access_mask(s->peer_id), names, sizeof(names));
+    cJSON *o = cJSON_CreateObject();
+    if (o != NULL) {
+        cJSON_AddStringToObject(o, "access", names);
+    }
+    reply_json(s, 200, o);
+    cJSON_Delete(o);
+}
+
 /* GET /__bitbang/console[?tail=N] -- the backlog, oldest first.
  *
  * Sent in chunks rather than assembled: the ring can be a megabyte and the
@@ -780,27 +815,48 @@ static bool serve_reserved(stream_t *s)
         return false;
     }
 
+    if (plen == strlen(BITBANG_ACCESS_PATH) &&
+        strncmp(path, BITBANG_ACCESS_PATH, plen) == 0) {
+        serve_access(s);
+        return true;
+    }
+
+    /* The crash is the log's, so it is the console's to show. */
     if (plen == strlen(BITBANG_CONSOLE_CRASH_PATH) &&
         strncmp(path, BITBANG_CONSOLE_CRASH_PATH, plen) == 0) {
-        serve_console_crash(s);
+        if (!refused(s, BB_ACCESS_CONSOLE, "console/crash")) {
+            serve_console_crash(s);
+        }
         return true;
     }
 
     if (plen == strlen(BITBANG_CONSOLE_PATH) &&
         strncmp(path, BITBANG_CONSOLE_PATH, plen) == 0) {
-        serve_console_backlog(s, q ? q + 1 : NULL);
+        if (!refused(s, BB_ACCESS_CONSOLE, "console")) {
+            serve_console_backlog(s, q ? q + 1 : NULL);
+        }
         return true;
     }
 
+    /* The status too: which slot, what version, is the owner's business. */
     if (plen == strlen(BITBANG_OTA_PATH) &&
         strncmp(path, BITBANG_OTA_PATH, plen) == 0) {
-        serve_ota(s);
+        if (!refused(s, BB_ACCESS_OTA, "ota")) {
+            serve_ota(s);
+        }
         return true;
     }
 
     if (plen != strlen(BITBANG_SETTINGS_PATH) ||
         strncmp(path, BITBANG_SETTINGS_PATH, plen) != 0) {
         send_error(s, 404, "bitbang: no such reserved path\n");
+        return true;
+    }
+
+    /* Without settings.read there is no settings page at all. What each row
+     * and each write needs past that is the settings module's to decide,
+     * row by row, from the mask. */
+    if (refused(s, BB_ACCESS_SETTINGS_READ, "settings")) {
         return true;
     }
 
@@ -816,7 +872,8 @@ static bool serve_reserved(stream_t *s)
 
     int status = 500;
     char *out = bitbang_settings_handle(s->method, q ? q + 1 : NULL,
-                                      (const char *) body, body_len, &status);
+                                      (const char *) body, body_len,
+                                      bitbang_access_mask(s->peer_id), &status);
     free(body);
 
     if (out == NULL) {
@@ -844,6 +901,14 @@ static void do_request(stream_t *s)
     char url[512];
 
     if (serve_reserved(s)) {
+        xSemaphoreTake(g.lock, portMAX_DELAY);
+        stream_free(s);
+        xSemaphoreGive(g.lock);
+        return;
+    }
+
+    /* Everything past here is the app's. */
+    if (refused(s, BB_ACCESS_APP, s->path ? s->path : "/")) {
         xSemaphoreTake(g.lock, portMAX_DELAY);
         stream_free(s);
         xSemaphoreGive(g.lock);

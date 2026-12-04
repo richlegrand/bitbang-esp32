@@ -267,7 +267,9 @@ static void console_pump(void *arg)
                                  (unsigned long long) v.first,
                                  (unsigned long long) v.live_at,
                                  (unsigned long long) v.cursor,
-                                 bitbang_console_input_enabled() ? "true" : "false",
+                                 bitbang_console_input_enabled() &&
+                                 bitbang_access_peer_has(v.peer, BB_ACCESS_CONSOLE_INPUT)
+                                     ? "true" : "false",
                                  (unsigned) bitbang_console_boot(), crash);
                 if (bitbang_swsp_send_frame(v.peer, v.dc, v.stream, SWSP_FLAG_SYN,
                                             s_frame, (size_t) m) == 0) {
@@ -339,6 +341,14 @@ int bitbang_console_stream_open(const char *peer_id, void *dc, uint32_t stream,
                                 const void *syn)
 {
     const cJSON *root = (const cJSON *) syn;
+
+    /* The log is the owner's: it holds whatever the firmware printed, and a
+     * share link uses the device without reading over its shoulder. */
+    if (!bitbang_access_peer_has(peer_id, BB_ACCESS_CONSOLE)) {
+        ESP_LOGW(TAG, "console stream refused: %s may not read the console",
+                 peer_id ? peer_id : "an unnamed peer");
+        return -1;
+    }
 
     if (s_lock == NULL) {
         s_lock = xSemaphoreCreateMutex();
@@ -463,7 +473,8 @@ bool bitbang_console_stream_frame(const char *peer_id, uint32_t stream,
      * off it is still claimed, so it is not mistaken for a request and
      * answered with a 404 -- and dropped, which is what the firmware chose. */
     if (ours && !(flags & SWSP_FLAG_FIN) && len > 1 &&
-        payload[0] == IN_TAG_STDIN && bitbang_console_input_enabled()) {
+        payload[0] == IN_TAG_STDIN && bitbang_console_input_enabled() &&
+        bitbang_access_peer_has(peer_id, BB_ACCESS_CONSOLE_INPUT)) {
         bitbang_console_input_push(payload + 1, len - 1);
     }
     return ours;

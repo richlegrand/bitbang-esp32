@@ -25,8 +25,10 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 #include "esp_err.h"
 #include "cJSON.h"
+#include "bitbang_access.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -165,6 +167,10 @@ typedef struct bitbang_setting {
      * the moment, so refine does not move it. */
     const char *hint;
     const char *confirm;        /* ACTION: the question to ask first */
+    const char *done;           /* ACTION: what the page says once it ran, in
+                                   place of "applied". Stays up, since an action
+                                   that wants words (a restart) is usually one
+                                   the page is about to lose its device to */
 
     long min, max, step;        /* INT. All zero means unbounded */
     const char *const *choices; /* ENUM, NULL-terminated */
@@ -191,6 +197,33 @@ typedef struct bitbang_setting {
      * A readonly setting and an ACTION still have no default, declared or
      * taken: there is nothing to write a value back through. */
     const char *defval;
+
+    /* An ordinary setting, which a guest -- the share link -- may change: a
+     * camera's brightness, a display's slideshow speed. Unmarked, a setting
+     * is privileged and only the owner link changes it, so a table that never
+     * thinks about access hands guests nothing (bitbang-docs
+     * device-access.md). Ignored on a `config` row, which describes the
+     * board and is always the owner's. */
+    bool guest;
+
+    /* Who may change it -- or run it, for an ACTION -- when it needs a bit of
+     * its own rather than one of the two settings bits: BB_ACCESS_RESTART,
+     * BB_ACCESS_WIFI, or one of the app's (32 and up). 0, which is almost
+     * always, means `guest` decides: BB_ACCESS_SETTINGS if set,
+     * BB_ACCESS_SETTINGS_ADMIN if not.
+     *
+     * A session that may not change a row doesn't see it at all: a control
+     * that can't be moved looks broken, and the page is what this link can
+     * do. Rows nobody can change -- uptime, the address -- are shown to
+     * every link that reads settings. */
+    uint64_t access;
+
+    /* Who may see it at all. 0 means BB_ACCESS_SETTINGS_READ, which every
+     * link has. For a row that is nobody else's business -- the share link
+     * itself (BB_ACCESS_CODES), the Wi-Fi it's configured for (BB_ACCESS_WIFI).
+     * A session without it gets no row, and a write to the key is answered as
+     * if there were no such key. */
+    uint64_t see;
 
     bool secret;                /* STR: shown masked; never exported */
     bool reboot;                /* takes effect after a restart */
@@ -657,9 +690,16 @@ esp_err_t bitbang_settings_import(const cJSON *doc, int *applied, int *skipped);
  * for the SWSP response path. A ten-byte body against two mechanisms.
  *
  * The version says nothing about a setting whose value moves on its own -- see
- * `live` on the declaration. */
+ * `live` on the declaration.
+ *
+ * `access` is the asking session's mask (bitbang_access.h). It decides which
+ * rows the declaration holds (`guest`, `access` and `see` on each), which
+ * writes are taken, and whether ?reset (BB_ACCESS_SETTINGS_ADMIN, and only
+ * the rows the session may change), ?export and ?import (BB_ACCESS_BACKUP)
+ * are. */
 char *bitbang_settings_handle(const char *method, const char *query,
-                            const char *body, size_t body_len, int *status);
+                            const char *body, size_t body_len,
+                            uint64_t access, int *status);
 
 #ifdef __cplusplus
 }

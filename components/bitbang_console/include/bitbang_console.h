@@ -124,6 +124,16 @@ bool bitbang_console_input_enabled(void);
 esp_err_t bitbang_console_serial_tap(const char *prefix,
                                      void (*fn)(char *line, void *user), void *user);
 
+/* Internal: for what only the serial port may see -- the owner link, and the
+ * setup protocol that carries it to the installer.
+ *
+ * Written to the serial port and never into the ring, so a viewer reading the
+ * console remotely never sees it (device-access.md, *Printing the URLs*). The
+ * serial port is privileged already: whoever is on it can reflash the board.
+ * Before capture starts, or with it off, stdout is the serial port, and this
+ * writes there. */
+void bitbang_console_serial_only(const char *text, size_t len);
+
 /* Internal: called by the console stream.
  *
  * Bytes a viewer typed, for the console stream to hand over. Never blocks: it

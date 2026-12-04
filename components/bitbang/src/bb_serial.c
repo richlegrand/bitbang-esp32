@@ -18,6 +18,10 @@
  *   bb< {"ev":"wifi","state":"joined","ssid":"home"}       or "failed", "reason"
  *   bb< {"ev":"server","state":"registered","url":"https://bitba.ng/..."}
  *
+ * The url in hello and server is the owner link (device-access.md, *One link
+ * at a time*), and every bb< line goes to the serial port only, never into
+ * the console's log.
+ *
  * A third way in, beside the captive portal and the settings page's Device
  * tab, and no Wi-Fi of its own: scanning, trying a network, checking the
  * server from it, storing it and falling back are bb_wifi.c's, exactly as the
@@ -55,14 +59,23 @@ static const char *TAG = "bb_serial";
 static volatile bool s_registered;      /* reachable at bitbang_url() */
 static volatile bool s_awaiting_url;    /* a set worked; say the URL when it's known */
 
-/* One event line. Printed whole, in one call, so a log line can't land inside
- * it: stdout is line-buffered. */
+/* One event line, written whole in one call so a log line can't land inside
+ * it. To the serial port only, never into the console's log: the events carry
+ * the owner link, and the setup protocol is the USB cable's business, not a
+ * remote viewer's (device-access.md, *Printing the URLs*). */
 static void emit(cJSON *o)
 {
     char *text = cJSON_PrintUnformatted(o);
     if (text != NULL) {
-        printf("bb< %s\n", text);
-        fflush(stdout);
+        size_t n = strlen(text);
+        char *line = malloc(n + 6);
+        if (line != NULL) {
+            memcpy(line, "bb< ", 4);
+            memcpy(line + 4, text, n);
+            line[n + 4] = '\n';
+            bitbang_console_serial_only(line, n + 5);
+            free(line);
+        }
         cJSON_free(text);
     }
     cJSON_Delete(o);
@@ -109,9 +122,12 @@ static void do_hello(void)
     cJSON_AddNumberToObject(o, "proto", 1);
     cJSON_AddStringToObject(o, "state", bb_wifi_provisioning() ? "provisioning"
                                         : s_registered ? "registered" : "connecting");
+    /* The owner link: whoever is on the USB cable is the owner, or could
+     * reflash the board and become one. This is how an installer that
+     * reconnects to a set-up board shows its owner the link again. */
     if (s_registered) {
         char url[160];
-        if (bitbang_url(url, sizeof(url)) > 0) {
+        if (bitbang_owner_url(url, sizeof(url)) > 0) {
             cJSON_AddStringToObject(o, "url", url);
         }
     }
@@ -297,7 +313,7 @@ void bb_serial_registered(void)
     }
     s_awaiting_url = false;
     char url[160];
-    if (bitbang_url(url, sizeof(url)) == 0) {
+    if (bitbang_owner_url(url, sizeof(url)) == 0) {
         return;
     }
     cJSON *o = cJSON_CreateObject();

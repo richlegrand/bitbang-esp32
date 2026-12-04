@@ -16,13 +16,13 @@ if("${IDF_TARGET}" STREQUAL "linux")
     idf_component_register(
         SRCS "src/bitbang_settings.c" "src/persist.c" "src/store_mem.c"
         INCLUDE_DIRS "include"
-        REQUIRES esp_timer json
+        REQUIRES bitbang_access esp_timer json
     )
 else()
     idf_component_register(
         SRCS "src/bitbang_settings.c" "src/persist.c" "src/builtins.c" "src/store_nvs.c"
         INCLUDE_DIRS "include"
-        REQUIRES bitbang_signaling esp_netif esp_timer esp_wifi json nvs_flash
+        REQUIRES bitbang_access bitbang_signaling esp_netif esp_timer esp_wifi json nvs_flash
     )
     # The settings page and panel, served by the device; not in host tests.
     # bitbang_embed_web is bitbang_httpd's (its project_include.cmake).

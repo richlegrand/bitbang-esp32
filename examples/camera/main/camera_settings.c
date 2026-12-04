@@ -536,38 +536,50 @@ static const bitbang_setting_t CAMERA[] = {
         .get_int = quality_get, .set_int = quality_set,
     },
 
-    /* -- Image -- */
+    /* -- Image --
+     *
+     * These, Exposure, Gain and White balance are the guest's too (`guest`):
+     * someone watching through the share link can make the picture look
+     * right. Resolution and Correction stay the owner's -- the first changes
+     * what every viewer's connection carries, the second is the sensor's
+     * plumbing. */
     {
         .key = "brightness", .type = BITBANG_SETTING_INT, .group = GROUP,
+        .guest = true,
         .section = "Image", .name = "Brightness", .render = "slider",
         .min = -2, .max = 2, .step = 1,
         .get_int = brightness_get, .set_int = brightness_set,
     },
     {
         .key = "contrast", .type = BITBANG_SETTING_INT, .group = GROUP,
+        .guest = true,
         .section = "Image", .name = "Contrast", .render = "slider",
         .min = -2, .max = 2, .step = 1,
         .get_int = contrast_get, .set_int = contrast_set,
     },
     {
         .key = "saturation", .type = BITBANG_SETTING_INT, .group = GROUP,
+        .guest = true,
         .section = "Image", .name = "Saturation", .render = "slider",
         .min = -2, .max = 2, .step = 1,
         .get_int = saturation_get, .set_int = saturation_set,
     },
     {
         .key = "special_effect", .type = BITBANG_SETTING_ENUM, .group = GROUP,
+        .guest = true,
         .section = "Image", .name = "Effect", .choices = EFFECTS,
         .get_str = special_effect_get, .set_str = special_effect_set,
     },
     {
         .key = "hmirror", .type = BITBANG_SETTING_BOOL, .group = GROUP,
+        .guest = true,
         .section = "Image", .name = "Mirror",
         .hint = "Flips the image left to right",
         .get_bool = hmirror_get, .set_bool = hmirror_set,
     },
     {
         .key = "vflip", .type = BITBANG_SETTING_BOOL, .group = GROUP,
+        .guest = true,
         .section = "Image", .name = "Flip",
         .hint = "Flips the image top to bottom",
         .get_bool = vflip_get, .set_bool = vflip_set,
@@ -576,6 +588,7 @@ static const bitbang_setting_t CAMERA[] = {
     /* -- Exposure -- */
     {
         .key = "aec", .type = BITBANG_SETTING_BOOL, .group = GROUP,
+        .guest = true,
         .section = "Exposure", .name = "Automatic exposure",
         .hint = "Lets the sensor choose the exposure. Turn it off to set "
                 "Exposure by hand",
@@ -583,6 +596,7 @@ static const bitbang_setting_t CAMERA[] = {
     },
     {
         .key = "aec2", .type = BITBANG_SETTING_BOOL, .group = GROUP,
+        .guest = true,
         .section = "Exposure", .name = "Night mode",
         .hint = "A second exposure algorithm that reaches longer exposures "
                 "in low light",
@@ -590,6 +604,7 @@ static const bitbang_setting_t CAMERA[] = {
     },
     {
         .key = "ae_level", .type = BITBANG_SETTING_INT, .group = GROUP,
+        .guest = true,
         .section = "Exposure", .name = "Exposure level", .render = "slider",
         .hint = "Biases the sensor's chosen exposure brighter or darker. Does "
                 "nothing while automatic exposure is off",
@@ -598,6 +613,7 @@ static const bitbang_setting_t CAMERA[] = {
     },
     {
         .key = "aec_value", .type = BITBANG_SETTING_INT, .group = GROUP,
+        .guest = true,
         .section = "Exposure", .name = "Exposure", .render = "slider",
         .hint = "Exposure held by hand. Longer is brighter and blurs movement "
                 "more. Turn Automatic gain off too, or it raises the gain to "
@@ -610,12 +626,14 @@ static const bitbang_setting_t CAMERA[] = {
     /* -- Gain -- */
     {
         .key = "agc", .type = BITBANG_SETTING_BOOL, .group = GROUP,
+        .guest = true,
         .section = "Gain", .name = "Automatic gain",
         .hint = "Lets the sensor choose the gain. Turn it off to set Gain by hand",
         .get_bool = agc_get, .set_bool = agc_set_and_tell,
     },
     {
         .key = "agc_gain", .type = BITBANG_SETTING_INT, .group = GROUP,
+        .guest = true,
         .section = "Gain", .name = "Gain", .render = "slider",
         .hint = "Amplification applied to the sensor's signal. More is brighter "
                 "and noisier",
@@ -625,6 +643,7 @@ static const bitbang_setting_t CAMERA[] = {
     },
     {
         .key = "gainceiling", .type = BITBANG_SETTING_ENUM, .group = GROUP,
+        .guest = true,
         .section = "Gain", .name = "Gain ceiling", .choices = CEILINGS,
         .hint = "How far automatic gain may go before it stops. Higher sees "
                 "better in the dark and looks grainier",
@@ -637,6 +656,7 @@ static const bitbang_setting_t CAMERA[] = {
        what the three were and why they are not three decisions. */
     {
         .key = "white_balance", .type = BITBANG_SETTING_ENUM, .group = GROUP,
+        .guest = true,
         /* "Source" rather than "White balance", which the heading above it
            already says. The heading stays even over one row: it is what makes
            this findable by the name everyone knows it by, and losing it would

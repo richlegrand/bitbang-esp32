@@ -130,6 +130,52 @@ static const bitbang_setting_t LATER[] = {
       .get_bool = low_get, .set_bool = low_set },
 };
 
+/* Who may: one row of each kind the access rules tell apart
+ * (device-access.md). "a.guest" is ordinary, a guest's to change; "a.owner"
+ * is privileged, as every unmarked row is; "a.go" an action behind its own
+ * bit; "a.secret" a secret; "a.link" a row only an owner sees; "a.status" a
+ * row nobody changes; "a.board" a config row marked guest, which stays the
+ * owner's anyway. */
+static long s_guest = 1, s_owner = 1, s_went = 0, s_board = 0;
+static long board_get(void) { return s_board; }
+static esp_err_t board_set(long v, char *e, size_t n) { (void) e; (void) n; s_board = v; return ESP_OK; }
+static const char *status_get(void) { return "fine"; }
+static char s_secret[16] = "hunter2";
+static long guest_get(void) { return s_guest; }
+static esp_err_t guest_set(long v, char *e, size_t n) { (void) e; (void) n; s_guest = v; return ESP_OK; }
+static long owner_get(void) { return s_owner; }
+static esp_err_t owner_set(long v, char *e, size_t n) { (void) e; (void) n; s_owner = v; return ESP_OK; }
+static esp_err_t go_run(char *e, size_t n) { (void) e; (void) n; s_went++; return ESP_OK; }
+static const char *secret_get(void) { return s_secret; }
+static esp_err_t secret_set(const char *v, char *e, size_t n)
+{
+    (void) e; (void) n;
+    snprintf(s_secret, sizeof(s_secret), "%s", v);
+    return ESP_OK;
+}
+static const char *link_get(void) { return "https://example/uid#share"; }
+
+static const bitbang_setting_t GUARDED[] = {
+    { .key = "a.guest", .type = BITBANG_SETTING_INT, .group = "A", .defval = "1",
+      .guest = true, .no_save = true,
+      .get_int = guest_get, .set_int = guest_set },
+    { .key = "a.status", .type = BITBANG_SETTING_STR, .group = "A",
+      .readonly = true, .get_str = status_get },
+    { .key = "a.board", .type = BITBANG_SETTING_INT, .group = "A",
+      .guest = true, .config = true, .no_save = true,
+      .get_int = board_get, .set_int = board_set },
+    { .key = "a.owner", .type = BITBANG_SETTING_INT, .group = "A", .defval = "1",
+      .no_save = true,
+      .get_int = owner_get, .set_int = owner_set },
+    { .key = "a.go", .type = BITBANG_SETTING_ACTION, .group = "A",
+      .access = BB_ACCESS_RESTART, .run = go_run },
+    { .key = "a.secret", .type = BITBANG_SETTING_STR, .group = "A", .maxlen = 15,
+      .secret = true, .no_save = true,
+      .get_str = secret_get, .set_str = secret_set },
+    { .key = "a.link", .type = BITBANG_SETTING_STR, .group = "A",
+      .see = BB_ACCESS_CODES, .readonly = true, .get_str = link_get },
+};
+
 /* What each preset returned, from app_main, where they have to run: before
  * LATER registers. */
 static esp_err_t s_preset_pin, s_preset_low, s_preset_fraction, s_preset_object;
@@ -164,16 +210,24 @@ bool bb_store_locate(const char *key, char ns[16], const char **nvs_key);
 
 /* -- helpers, so an assertion reads as the claim it is making -- */
 
-static cJSON *req(const char *method, const char *query, const char *body, int *status)
+/* As a session holding `mask` (bitbang_access.h). */
+static cJSON *req_as(uint64_t mask, const char *method, const char *query,
+                     const char *body, int *status)
 {
     int st = 0;
     char *out = bitbang_settings_handle(method, query, body, body ? strlen(body) : 0,
-                                        status ? status : &st);
+                                        mask, status ? status : &st);
     TEST_ASSERT_NOT_NULL_MESSAGE(out, "handler returned no body");
     cJSON *j = cJSON_Parse(out);
     free(out);
     TEST_ASSERT_NOT_NULL_MESSAGE(j, "handler returned something that is not JSON");
     return j;
+}
+
+/* As the owner, which is what every test but the access ones is about. */
+static cJSON *req(const char *method, const char *query, const char *body, int *status)
+{
+    return req_as(BB_ACCESS_ALL, method, query, body, status);
 }
 
 static cJSON *row_for(cJSON *doc, const char *key)
@@ -605,6 +659,112 @@ static void test_a_restore_keeps_a_config_setting(void)
     TEST_ASSERT_EQUAL_INT(-1, s_pin);
 }
 
+/* -- who may -- */
+
+/* the share link sees what it may change and what nobody changes, and
+ * nothing else; the owner sees every row */
+static void test_a_share_declaration_leaves_out_what_it_cannot_use(void)
+{
+    cJSON *doc = req_as(BB_ACCESS_SHARE, "GET", "g=A", NULL, NULL);
+    TEST_ASSERT_NOT_NULL(row_for(doc, "a.guest"));
+    TEST_ASSERT_NULL(cJSON_GetObjectItem(row_for(doc, "a.guest"), "ro"));
+    TEST_ASSERT_NOT_NULL(row_for(doc, "a.status"));
+    TEST_ASSERT_NULL(row_for(doc, "a.owner"));
+    TEST_ASSERT_NULL(row_for(doc, "a.board"));
+    TEST_ASSERT_NULL(row_for(doc, "a.go"));
+    TEST_ASSERT_NULL(row_for(doc, "a.secret"));
+    TEST_ASSERT_NULL(row_for(doc, "a.link"));
+    TEST_ASSERT_EQUAL_INT(2, cJSON_GetArraySize(cJSON_GetObjectItem(doc, "settings")));
+    cJSON_Delete(doc);
+
+    doc = req("GET", "g=A", NULL, NULL);
+    TEST_ASSERT_EQUAL_INT(7, cJSON_GetArraySize(cJSON_GetObjectItem(doc, "settings")));
+    TEST_ASSERT_NULL(cJSON_GetObjectItem(row_for(doc, "a.owner"), "ro"));
+    cJSON_Delete(doc);
+}
+
+/* a share write is taken only where the row's bit allows it; a row it can't
+ * see is answered as if there were none */
+static void test_a_share_write_is_refused_where_the_bit_is_missing(void)
+{
+    int st = 0;
+    cJSON *r = req_as(BB_ACCESS_SHARE, "POST", NULL, "{\"k\":\"a.owner\",\"v\":5}", &st);
+    TEST_ASSERT_EQUAL_INT(403, st);
+    TEST_ASSERT_EQUAL_INT(1, s_owner);
+    cJSON_Delete(r);
+
+    r = req_as(BB_ACCESS_SHARE, "POST", NULL, "{\"k\":\"a.go\"}", &st);
+    TEST_ASSERT_EQUAL_INT(403, st);
+    TEST_ASSERT_EQUAL_INT(0, s_went);
+    cJSON_Delete(r);
+
+    r = req_as(BB_ACCESS_SHARE, "POST", NULL, "{\"k\":\"a.board\",\"v\":3}", &st);
+    TEST_ASSERT_EQUAL_INT(403, st);
+    TEST_ASSERT_EQUAL_INT(0, s_board);
+    cJSON_Delete(r);
+
+    r = req_as(BB_ACCESS_SHARE, "POST", NULL, "{\"k\":\"a.link\",\"v\":\"x\"}", &st);
+    TEST_ASSERT_EQUAL_INT(404, st);
+    cJSON_Delete(r);
+
+    r = req_as(BB_ACCESS_SHARE, "POST", NULL, "{\"k\":\"a.guest\",\"v\":7}", &st);
+    TEST_ASSERT_EQUAL_INT(200, st);
+    TEST_ASSERT_EQUAL_INT(7, s_guest);
+    cJSON_Delete(r);
+
+    r = req("POST", NULL, "{\"k\":\"a.go\"}", &st);
+    TEST_ASSERT_EQUAL_INT(200, st);
+    TEST_ASSERT_EQUAL_INT(1, s_went);
+    cJSON_Delete(r);
+}
+
+/* export, import and restore defaults are the owner's, and a link with no
+ * settings.read gets no page at all */
+static void test_backup_and_restore_need_their_bits(void)
+{
+    int st = 0;
+    cJSON *r = req_as(BB_ACCESS_SHARE, "GET", "export", NULL, &st);
+    TEST_ASSERT_EQUAL_INT(403, st);
+    cJSON_Delete(r);
+
+    r = req_as(BB_ACCESS_SHARE, "POST", "import", "{}", &st);
+    TEST_ASSERT_EQUAL_INT(403, st);
+    cJSON_Delete(r);
+
+    s_owner = 9;
+    r = req_as(BB_ACCESS_SHARE, "POST", "reset&g=A", NULL, &st);
+    TEST_ASSERT_EQUAL_INT(403, st);
+    TEST_ASSERT_EQUAL_INT(9, s_owner);
+    cJSON_Delete(r);
+
+    /* Restore with the privileged bit but not the ordinary one: the row it
+     * may change goes back, the one behind the bit it lacks stays. */
+    s_guest = 7;
+    r = req_as(BB_ACCESS_SETTINGS_READ | BB_ACCESS_SETTINGS_ADMIN, "POST", "reset&g=A", NULL, &st);
+    TEST_ASSERT_EQUAL_INT(200, st);
+    TEST_ASSERT_EQUAL_INT(1, s_owner);
+    TEST_ASSERT_EQUAL_INT(7, s_guest);
+    cJSON_Delete(r);
+
+    r = req_as(BB_ACCESS_APP, "GET", NULL, NULL, &st);
+    TEST_ASSERT_EQUAL_INT(403, st);
+    cJSON_Delete(r);
+}
+
+/* the names a mask travels as */
+static void test_a_mask_travels_as_names(void)
+{
+    char buf[200];
+    bb_access_names(BB_ACCESS_SHARE, buf, sizeof(buf));
+    TEST_ASSERT_EQUAL_STRING("app,settings.read,settings,camera,io", buf);
+    size_t n = bb_access_names(BB_ACCESS_ALL, buf, 8);
+    TEST_ASSERT_EQUAL_STRING("app,set", buf);
+    TEST_ASSERT_TRUE(n >= 8);
+    TEST_ASSERT_EQUAL_UINT64(BB_ACCESS_ALL, bb_access_for_role(BB_CODE_OWNER));
+    TEST_ASSERT_EQUAL_UINT64(BB_ACCESS_SHARE, bb_access_for_role(BB_CODE_SHARE));
+    TEST_ASSERT_EQUAL_UINT64(0, bb_access_for_role(BB_CODE_COUNT));
+}
+
 void app_main(void)
 {
     /* AS_FOUND: these two declare defaults and the tests above assert on the
@@ -655,6 +815,8 @@ void app_main(void)
     cJSON_Delete(v);
     bitbang_settings_register_component(LATER, sizeof(LATER) / sizeof(LATER[0]),
                                         BITBANG_SETTINGS_INIT_AS_FOUND);
+    bitbang_settings_register_component(GUARDED, sizeof(GUARDED) / sizeof(GUARDED[0]),
+                                        BITBANG_SETTINGS_INIT_AS_FOUND);
 
     /* _exit rather than returning. On the linux target FreeRTOS supplies main
      * and runs this as a task, so returning leaves the scheduler spinning with
@@ -683,5 +845,9 @@ void app_main(void)
     RUN_TEST(test_a_preset_value_is_taken_up_at_registration);
     RUN_TEST(test_a_preset_is_refused_or_becomes_a_set);
     RUN_TEST(test_a_restore_keeps_a_config_setting);
+    RUN_TEST(test_a_share_declaration_leaves_out_what_it_cannot_use);
+    RUN_TEST(test_a_share_write_is_refused_where_the_bit_is_missing);
+    RUN_TEST(test_backup_and_restore_need_their_bits);
+    RUN_TEST(test_a_mask_travels_as_names);
     _exit(UNITY_END());
 }

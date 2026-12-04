@@ -168,18 +168,21 @@ typedef struct {
      * inside bitbang_init, which is where provisioning happens. */
     bitbang_net_cb_t on_net;
 
-    /* -- the device's URL, at each registration with the signaling server -- */
+    /* -- the device's links, at each registration with the signaling server -- */
 
-    /* Print it on the console in a box. printf, so no log level hides it.
+    /* Print both, owner and share, labeled, in a box on the serial port.
+     * Written to the port directly, never into the console's log, so a remote
+     * viewer never reads the owner link; and no log level hides it.
      * Default true. */
     bool print_url;
 
-    /* Print it as a QR code too, the first time after each boot, drawn for a
-     * dark terminal. Default: BITBANG_URL_QR in menuconfig (on).
+    /* Print the owner link as a QR code too, the first time after each boot,
+     * drawn for a dark terminal: the code to scan at the bench is the one for
+     * whoever is holding the board. Default: BITBANG_URL_QR in menuconfig
+     * (on).
      *
      * For a display or a label of the app's own, see bitbang_url and
-     * bitbang_qr. No pairing code here or there yet: nothing verifies a
-     * second code, so offering one would offer nothing. */
+     * bitbang_qr, which are the share link's. */
     bool print_qr;
 
     /* A PIN each browser session must give before anything is served, beside
@@ -274,18 +277,29 @@ esp_err_t bitbang_init(const bitbang_config_t *cfg);
 esp_err_t bitbang_start(void *local_server);
 
 /*
- * The device's URL, https://<server>/<uid>#<access code>, into buf. Returns
- * its length, as snprintf does, so a short buf is detectable. Valid from
- * bitbang_init on: the identity exists by then, though the device is only
- * reachable at it once on_state has reported CONNECTED.
+ * The device's share link, https://<server>/<uid>#<share code>, into buf.
+ * Returns its length, as snprintf does, so a short buf is detectable. Valid
+ * from bitbang_init on: the identity exists by then, though the device is
+ * only reachable at it once on_state has reported CONNECTED.
  *
- * The access code is in it, so whatever shows it grants access to the
- * device, as the printed URL does.
+ * The link to show on the device's own screen or label: it uses the device
+ * but can't change or maintain it -- no settings, console, restart or
+ * updates (bitbang-docs device-access.md). Whatever shows it still lets
+ * anyone who sees it in.
  */
 size_t bitbang_url(char *buf, size_t cap);
 
 /*
- * The same URL as a QR code, for an app to draw on a display or a label at
+ * The owner link, https://<server>/<uid>#<owner code>: everything the share
+ * link can do and all the rest, firmware updates included. The serial port
+ * prints it at each registration, and the installer shows it over USB. Treat
+ * it as a key, and think twice before putting it anywhere but the serial port:
+ * never into the console's log, which a remote viewer reads.
+ */
+size_t bitbang_owner_url(char *buf, size_t cap);
+
+/*
+ * The share link as a QR code, for an app to draw on a display or a label at
  * whatever scale suits it: a new array of size*size bytes, row by row, 1 where
  * a module is dark, which the caller frees. *size is set to the modules per
  * side, 33 for a URL of ours (so 1089 bytes, from PSRAM where there is some).
@@ -307,7 +321,7 @@ size_t bitbang_url(char *buf, size_t cap);
  */
 uint8_t *bitbang_qr(int *size);
 
-/* The device's uid, and the access code that goes after '#' in its URL.
+/* The device's uid, and the share code that goes after '#' in its share link.
  * Valid after bitbang_init. */
 const char *bitbang_uid(void);
 const char *bitbang_access_code(void);

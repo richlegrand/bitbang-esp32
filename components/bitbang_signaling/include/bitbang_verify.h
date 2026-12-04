@@ -2,6 +2,20 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "esp_err.h"
+#include "bitbang_access.h"
+
+/* What a session may do: its permission mask (bitbang_access.h), set at
+ * verify from the code it presented and held until the peer is gone. 0 for a
+ * peer this device hasn't verified, so a door that asks about a stranger
+ * finds it shut. Every door asks this, never which code it was. */
+uint64_t bitbang_access_mask(const char *peer_id);
+
+/* bb_access_has on this peer's mask. */
+static inline bool bitbang_access_peer_has(const char *peer_id, uint64_t need)
+{
+    return bb_access_has(bitbang_access_mask(peer_id), need);
+}
 
 /* A fresh challenge for an offer to `peer`, as standard base64 with padding
  * (24 characters and a NUL). It replaces any challenge held for that peer, so
@@ -37,8 +51,12 @@ void bitbang_verify_reset(void);
  * For a component that serves a stream type of its own -- the console -- and
  * may or may not be in the build or enabled, which this component cannot know.
  * Call it from that component's init, before any session; the string must
- * outlive the program, and a repeat is ignored. */
-void bitbang_swsp_advertise(const char *cap);
+ * outlive the program, and a repeat is ignored.
+ *
+ * `need` is the access a session must hold to be told about it
+ * (bitbang_access.h): a session without the console's bit never sees
+ * "console" in its caps, so its page doesn't offer one. 0 for everyone. */
+void bitbang_swsp_advertise(const char *cap, uint64_t need);
 
 /* The build of the browser files this device serves at /__bitbang__/, sent in
  * ready as "ui" (at most 64 of [A-Za-z0-9_-]). Its presence is what tells the

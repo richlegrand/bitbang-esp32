@@ -466,6 +466,15 @@ loadStatus().catch(e => {
           + 'build that has one.', 'err');
         return;
     }
+    if (e.status === 403) {
+        /* A share link: it uses the device, and updating it is the owner's
+           (device-access.md). */
+        $('update-head').classList.add('hide');
+        $('drop').classList.add('hide');
+        say('Updates are for the owner link. This link uses the device '
+          + 'without changing it.', 'warn');
+        return;
+    }
     say(e.status ? `The device answered ${e.status}.`
                  : 'Could not reach the device: ' + e.message, 'err');
 });

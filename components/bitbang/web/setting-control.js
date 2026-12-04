@@ -111,6 +111,13 @@ export const CONTROL_CSS = `
      because the reason this row exists is to be copied, and you cannot select
      what an ellipsis hid. */
   .ro { overflow-wrap:anywhere; }
+  /* The copy button beside a row rendered "copy": an icon, no box, and a
+     check mark for a moment once it has worked. */
+  button.copy { background:none; border:0; padding:.1rem; color:var(--dim);
+    cursor:pointer; flex:none; line-height:0; }
+  button.copy:hover, button.copy:focus-visible { color:var(--accent); }
+  button.copy.copied { color:var(--ok); }
+  button.copy svg { width:1.05em; height:1.05em; }
   .track { display:inline-flex; align-items:center; gap:.5rem; }
   .value { font-variant-numeric:tabular-nums; margin-left:.4rem; }
   /* The reserved line stops the row jumping when a write answers. Reserved only
@@ -157,6 +164,29 @@ function waiting(row, root, on) {
 
 /* Absent `n`, derive from the key: underscores to spaces, first letter up. */
 export const label = s => s.n || (s.k.replace(/_/g, ' ').replace(/^./, c => c.toUpperCase()));
+
+/* Two overlapping sheets: what "copy" looks like everywhere. */
+const COPY_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" '
+  + 'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+  + '<rect x="9" y="9" width="12" height="12" rx="2"/>'
+  + '<path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg>';
+
+/* What this session may do, from the device: a Set of names ("console",
+   "backup", ...), asked once per page (device-access.md). null when the device
+   predates the question, which means "assume everything" -- such a device
+   refuses nothing. */
+let accessAsked = null;
+export function access() {
+  accessAsked ??= fetch('/__bitbang/access')
+    .then((r) => (r.ok ? r.json() : null))
+    .then((j) => (j && typeof j.access === 'string'
+      ? new Set(j.access.split(',').filter(Boolean)) : null))
+    .catch(() => null);
+  return accessAsked;
+}
+
+/* Whether a session may: true when the device didn't say. */
+export const may = (set, name) => set === null || set.has(name);
 
 /* An aside beside a control: why it is disabled, why it is readonly, that it
    needs a restart, what is pending. Four of these were built a line at a time
@@ -284,8 +314,10 @@ export function control(s, ctx) {
            anything with. */
         say(j.error || ('HTTP ' + r.status), 'err');
       } else {
+        /* "applied" fades; the device's own words (an action's `done`, like
+           Restart's "restarting...") stay until something replaces them. */
         say(j.msg || 'applied', 'ok');
-        setTimeout(() => { if (state.textContent === (j.msg || 'applied')) say(''); }, 1500);
+        if (!j.msg) setTimeout(() => { if (state.textContent === 'applied') say(''); }, 1500);
         /* Display what came back, not what was sent: a setter may quantize.
            And write it into the declaration, not only into the control --
            switching tabs re-renders from that array, so a DOM-only update
@@ -359,6 +391,33 @@ export function control(s, ctx) {
        exists for. */
     show = () => { span.textContent = shown(); };
     ctl.appendChild(span);
+    /* "copy": a row whose point is to be copied -- the share link. A button
+       rather than asking someone to select 55 characters on a phone. */
+    if (s.r === 'copy') {
+      const b = document.createElement('button');
+      b.className = 'copy';
+      b.type = 'button';
+      b.title = 'Copy';
+      b.setAttribute('aria-label', 'Copy ' + label(s));
+      b.innerHTML = COPY_SVG;
+      b.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(String(s.v ?? ''));
+          b.classList.add('copied');
+          b.title = 'Copied';
+          setTimeout(() => { b.classList.remove('copied'); b.title = 'Copy'; }, 1500);
+        } catch (e) {
+          /* No clipboard (an insecure context, a refused permission): select
+             the text, so a long-press or Ctrl-C still gets it. */
+          const r = document.createRange();
+          r.selectNodeContents(span);
+          const sel = ctx.root.getSelection ? ctx.root.getSelection() : getSelection();
+          sel.removeAllRanges();
+          sel.addRange(r);
+        }
+      };
+      ctl.appendChild(b);
+    }
     if (typeof s.ro === 'string') {
       ctl.appendChild(note(s.ro));
     }

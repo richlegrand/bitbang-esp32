@@ -29,7 +29,7 @@
 
 import { foldable, FOLD_CSS } from './panel-fold.js';
 import { drawer, DRAWER_CSS, DRAWER_BUTTONS } from './panel-drawer.js';
-import { control, absorb, ask, THEME_CSS, CONTROL_CSS } from './setting-control.js';
+import { control, absorb, ask, access, may, THEME_CSS, CONTROL_CSS } from './setting-control.js';
 
 const STYLE = `
   /* :host, not :root. Inside a shadow root these declarations have to land on
@@ -536,6 +536,14 @@ export function mount(host, opts = {}) {
       e.target.value = '';
       if (f) importSettings(f);
     };
+    /* The owner's buttons, for the owner: export and import carry every
+       setting, and restoring needs the right to change them
+       (device-access.md). Hidden rather than refused on press. */
+    access().then((set) => {
+      root.getElementById('export').hidden = !may(set, 'backup');
+      root.getElementById('import').hidden = !may(set, 'backup');
+      root.getElementById('restore').hidden = !may(set, 'settings.admin');
+    });
   }
 
   /* Folds sideways: a column beside the video, which takes the width back.

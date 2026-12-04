@@ -1036,9 +1036,15 @@ static void result_refine(bitbang_setting_view_t *v)
     }
 }
 
+/* The owner's, seen and changed: which network a board is told to join, and
+ * how, is nobody else's business (BB_ACCESS_WIFI, device-access.md). What it
+ * is connected to now is on every link's Device tab (builtins.c). */
+#define WIFI_ONLY .access = BB_ACCESS_WIFI, .see = BB_ACCESS_WIFI
+
 static const bitbang_setting_t WIFI[] = {
     {
         .key = "wifi.ssid", .type = BITBANG_SETTING_STR, .group = "Device",
+        WIFI_ONLY,
         .section = "Wi-Fi", .name = "Network", .maxlen = BB_WIFI_SSID_MAX,
         .hint = "Takes effect when you Apply. A network that can't reach the "
                 "server is abandoned for this one.",
@@ -1048,21 +1054,24 @@ static const bitbang_setting_t WIFI[] = {
     },
     {
         .key = "wifi.pass", .type = BITBANG_SETTING_STR, .group = "Device",
+        WIFI_ONLY,
         .section = "Wi-Fi", .name = "Password", .maxlen = BB_WIFI_PASS_MAX,
         .secret = true, .no_save = true,
         .get_str = pass_get, .set_str = pass_set, .get_pending_str = pass_pending,
     },
     {
         .key = "wifi.apply", .type = BITBANG_SETTING_ACTION, .group = "Device",
+        WIFI_ONLY,
         .section = "Wi-Fi", .name = "Apply and reconnect",
         .hint = "With nothing changed, reconnects to the current network.",
-        .confirm = "Click OK to reconnect, to the new network if you changed it. "
+        .confirm = "Click Yes to reconnect, to the new network if you changed it. "
                    "If the device is unable to connect, it will reestablish "
                    "the existing connection after 30s.",
         .run = apply_run, .refine = apply_refine,
     },
     {
         .key = "wifi.result", .type = BITBANG_SETTING_STR, .group = "Device",
+        WIFI_ONLY,
         .section = "Wi-Fi", .name = "Last change",
         /* Set when an Apply fails, seconds after it was answered. */
         .readonly = true, .live = true,

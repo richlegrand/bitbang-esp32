@@ -75,6 +75,8 @@ static esp_err_t flash_set(long v, char *err, size_t n)
 static const bitbang_setting_t FLASH[] = {
     {
         .key = "camera.flash", .type = BITBANG_SETTING_INT, .group = "Camera",
+        /* A light to see by, for whoever is watching. */
+        .guest = true,
         .section = "Flash", .name = "Flash", .unit = "%", .render = "slider",
         .hint = "The board's white LED, as a light for the picture. Bright and "
                 "warm at full power",
