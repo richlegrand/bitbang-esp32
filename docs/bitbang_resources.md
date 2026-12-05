@@ -24,8 +24,16 @@ Related guides:
 | CPU, no clients | about 0.2% of one core |
 | CPU, per idle client | about 1% of one core |
 
-BitBang needs PSRAM. Most of its working memory is there, which keeps internal RAM for what has
-to be internal: task stacks that write flash, DMA buffers, and Wi-Fi's own.
+BitBang needs PSRAM. Most of its working memory is there, which keeps
+internal RAM for what has to be internal: task stacks that write flash, DMA
+buffers, and Wi-Fi's own.
+
+These are early numbers. BitBang's ESP32 port is fairly new, and there's
+plenty left to trim. The 0.8 MB a connecting client briefly takes is one
+oversized structure ([issue #1](https://github.com/richlegrand/bitbang-esp32/issues/1)),
+for example, and about 145 KB of the flash is strings, mostly log messages.
+Expect these
+numbers to shrink.
 
 ## Is it worth it?
 
@@ -143,7 +151,7 @@ one.
 
 With the two-slot table in the component's README (1.94 MB slots on 4 MB of
 flash), this image leaves 15% of a slot, about 295 KB, for the program's
-own growth. A program much larger than this one wants 8 MB of flash.
+own growth.
 
 ### Why so much flash?
 
