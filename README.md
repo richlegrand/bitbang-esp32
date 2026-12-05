@@ -4,6 +4,8 @@
 [![Component Registry](https://components.espressif.com/components/richlegrand/bitbang/badge.svg)](https://components.espressif.com/components/richlegrand/bitbang)
 ![License](https://img.shields.io/github/license/richlegrand/bitbang-esp32)
 
+This is part of the [bitBang](https://github.com/richlegrand/bitbang) project.
+
 > **Not released yet.** This code is pre-release: it works, but its APIs
 > and settings may still change before the first release.
 
