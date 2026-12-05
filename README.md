@@ -56,6 +56,26 @@ Open the owner link in any browser, anywhere. (Ta-da!) The other examples
 build the same way from their own directories; [Layout](#layout) lists them,
 and each has a README.
 
+## Wi-Fi that looks after itself
+
+BitBang handles the Wi-Fi for you, so your program doesn't have to.
+
+- **No network yet?** The board opens an access point with a captive portal.
+  Join it from your phone, pick a network, and you're done.
+- **A network that works is kept.** It's stored in NVS only after it reaches
+  the signaling server, so a mistyped password can't strand the board.
+- **Network gone?** If it stays down for a while (five minutes by default),
+  the portal opens again, even while your program keeps running. When the
+  old network comes back, the access point closes by itself.
+- **Moving the board?** The owner can change the network on the settings
+  page's Device tab. Apply tries the new one and falls back to the old one if
+  it can't get through.
+- **The web installer** sets the network over USB, so a freshly flashed board
+  comes up online.
+
+Got Ethernet or your own Wi-Fi code? Pass your own `netif` and bitBang leaves
+the network alone. [docs/api.md](docs/api.md#wi-fi) has the details.
+
 ## Add bitBang to your project
 
 Six steps from an ESP-IDF project to a device you can open from anywhere.
@@ -137,8 +157,8 @@ file comes along by itself in step 3.
    The first time, the device has no network, so it opens an access point
    named `bitbang-` plus four characters. Join it from your phone, pick your
    Wi-Fi, and the device saves it in NVS, so it's a one-time thing. Then it
-   prints its URL in a box (and a QR code, for good measure). Open it from
-   anywhere. (Ta-da!)
+   prints its owner and share links in a box (and a QR code, for good
+   measure). Open the owner link from anywhere. (Ta-da!)
 
 The component's [README](components/bitbang/README.md) has the details
 behind each step, and [docs/api.md](docs/api.md) has everything else.
