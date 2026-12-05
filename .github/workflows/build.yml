@@ -1,0 +1,81 @@
+# Build every example, for every chip and board it supports, and run the
+# verify host test. In Espressif's own ESP-IDF image, so the toolchain is the
+# one they ship for the version named here; moving to a newer IDF is changing
+# the two container tags below.
+#
+# What it can't catch: anything that needs a board, a network or a browser.
+# It does catch an example that stops compiling, a setting that breaks one
+# chip and not the other, and a regression in the challenge and fingerprint
+# check (components/bitbang_signaling/host_test).
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  example:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container: espressif/idf:v5.5.5
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: hello (ESP32),        dir: examples/hello,         args: -D IDF_TARGET=esp32 }
+          - { name: hello (ESP32-S3),     dir: examples/hello,         args: -D IDF_TARGET=esp32s3 }
+          - { name: waveforms (ESP32),    dir: examples/waveforms,     args: -D IDF_TARGET=esp32 }
+          - { name: waveforms (ESP32-S3), dir: examples/waveforms,     args: -D IDF_TARGET=esp32s3 }
+          - { name: camera (S3-EYE),      dir: examples/camera,        args: '' }
+          - { name: camera (ESP32-CAM),   dir: examples/camera,        args: -D IDF_TARGET=esp32 -D BITBANG_BOARD=esp32cam }
+          - { name: camera (XIAO),        dir: examples/camera,        args: -D BITBANG_BOARD=xiao_esp32s3_sense }
+          - { name: camera (S3-CAM),      dir: examples/camera,        args: -D BITBANG_BOARD=esp32s3_cam }
+          - { name: settings_tour,        dir: examples/settings_tour, args: '' }
+          - { name: file_server,          dir: examples/file_server,   args: '' }
+          - { name: repl,                 dir: examples/repl,          args: '' }
+          - { name: bitbang_bench,        dir: tools/bitbang_bench,    args: '' }
+    steps:
+      - uses: actions/checkout@v4
+      # The fork at its pinned commit, and of its own submodules only the
+      # three the ESP32 build uses; all shallow. About 150 MB, not 900.
+      - name: Submodules
+        shell: bash
+        run: |
+          git config --global --add safe.directory '*'
+          git submodule update --init --depth 1 third_party/kvs-webrtc-esp
+          git -C third_party/kvs-webrtc-esp submodule update --init --depth 1 \
+            esp_port/components/esp_usrsctp/usrsctp \
+            esp_port/components/libsrtp2/libsrtp \
+            esp_port/components/libwebsockets/libwebsockets
+      - name: Build
+        shell: bash
+        run: |
+          . "$IDF_PATH/export.sh" > /dev/null
+          idf.py -C "${{ matrix.dir }}" -B "$PWD/build-ci" \
+            -D SDKCONFIG="$PWD/build-ci/sdkconfig" ${{ matrix.args }} build
+
+  host-test:
+    name: verify host test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container: espressif/idf:v5.5.5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and run
+        shell: bash
+        working-directory: components/bitbang_signaling/host_test
+        run: |
+          . "$IDF_PATH/export.sh" > /dev/null
+          idf.py --preview set-target linux
+          idf.py build
+          ./build/bitbang_verify_host_test.elf
