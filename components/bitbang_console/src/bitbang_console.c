@@ -44,7 +44,7 @@
 /* Without it EXT_RAM_NOINIT_ATTR quietly falls back to internal RAM, and the
  * ring takes 64 KB of the pool that runs out first. sdkconfig.bitbang sets it;
  * a build folder configured before it did keeps the old value. */
-#error "The BitBang console needs CONFIG_SPIRAM_ALLOW_NOINIT_SEG_EXTERNAL_MEMORY=y (Component config > ESP PSRAM > Allow .noinit segment placed in external memory). sdkconfig.bitbang sets it; delete this build's sdkconfig to pick it up."
+#error "The bitBang console needs CONFIG_SPIRAM_ALLOW_NOINIT_SEG_EXTERNAL_MEMORY=y (Component config > ESP PSRAM > Allow .noinit segment placed in external memory). sdkconfig.bitbang sets it; delete this build's sdkconfig to pick it up."
 #endif
 #if CONSOLE_CRASH_BYTES > RING_BYTES
 #error "BITBANG_CONSOLE_CRASH_BYTES is a copy of the ring's tail, so it cannot be larger than BITBANG_CONSOLE_RING_BYTES"

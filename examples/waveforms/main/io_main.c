@@ -792,7 +792,7 @@ void app_main(void)
     }
 
     const esp_app_desc_t *desc = esp_app_get_description();
-    ESP_LOGI(TAG, "BitBang I/O %s", desc->version);
+    ESP_LOGI(TAG, "bitBang I/O %s", desc->version);
 
     bitbang_config_t cfg = BITBANG_CONFIG_DEFAULT();
     /* No LED switch: every pin is the page's, the LED's among them. */

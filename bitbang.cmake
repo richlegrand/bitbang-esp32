@@ -23,7 +23,7 @@ if(NOT EXISTS "${KVS_ESP_PORT}/components/app_webrtc")
         "git submodule update --init --recursive "
         "(or set KVS_ESP_PORT to another checkout's esp_port directory).")
 endif()
-message(STATUS "BitBang: KVS ESP port at ${KVS_ESP_PORT}")
+message(STATUS "bitBang: KVS ESP port at ${KVS_ESP_PORT}")
 
 # Only the KVS components BitBang uses; their manifests bring in what they in
 # turn depend on. The rest of the port (its media_stream encoders and camera,

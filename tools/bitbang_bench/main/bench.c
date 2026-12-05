@@ -442,7 +442,7 @@ static void bench_task(void *arg)
 }
 
 static const char BENCH_PAGE[] =
-    "<!doctype html><meta charset=utf-8><title>BitBang transport benchmark</title>"
+    "<!doctype html><meta charset=utf-8><title>bitBang transport benchmark</title>"
     "<style>body{font:14px/1.5 system-ui;margin:3rem auto;max-width:34rem}"
     "code{background:#eee;padding:.15rem .35rem;border-radius:3px}</style>"
     "<h1>Transport benchmark</h1>"

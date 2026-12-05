@@ -115,7 +115,7 @@ config BITBANG_URL_QR
     bool "Print a QR code of the device's URL when it registers"
     default y
     help
-        BitBang prints the device's URL in a box each time it registers with
+        bitBang prints the device's URL in a box each time it registers with
         the signaling server. With this on, the first registration after a
         boot also prints the URL as a QR code, for a phone to scan off the
         serial monitor. It is drawn for a dark terminal: light modules are the

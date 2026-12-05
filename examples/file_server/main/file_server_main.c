@@ -68,7 +68,7 @@ void app_main(void)
     for (int i = 0; i < 8; i++) {
         snprintf(build_id + i * 2, 3, "%02x", desc->app_elf_sha256[i]);
     }
-    ESP_LOGI(TAG, "BitBang file server, build %s", build_id);
+    ESP_LOGI(TAG, "bitBang file server, build %s", build_id);
 
     bitbang_config_t cfg = BITBANG_CONFIG_DEFAULT();
     cfg.on_state = on_state;

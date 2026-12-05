@@ -1,5 +1,8 @@
 # bitBang for the ESP32
 
+[![Component Registry](https://components.espressif.com/components/richlegrand/bitbang/badge.svg)](https://components.espressif.com/components/richlegrand/bitbang)
+![License](https://img.shields.io/github/license/richlegrand/bitbang-esp32)
+
 > **Not released yet.** This code is pre-release: it works, but its APIs
 > and settings may still change before the first release.
 
@@ -231,7 +234,7 @@ The boot banner's "Compile time" is stale: IDF only regenerates the app
 descriptor when its own source changes, so it can name an older build than
 the one running. The example logs its ELF hash instead:
 
-    I (815) hello: BitBang hello, build 577736eb783e3452
+    I (815) hello: bitBang hello, build 577736eb783e3452
 
 `idf.py build` prints the same value, so a flash that did not take is one
 line to spot rather than an hour.

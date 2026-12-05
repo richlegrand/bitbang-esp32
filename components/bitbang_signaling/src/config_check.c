@@ -15,30 +15,30 @@
 #include "sdkconfig.h"
 
 #if !CONFIG_SPIRAM
-#error "BitBang needs CONFIG_SPIRAM=y. List sdkconfig.bitbang first in SDKCONFIG_DEFAULTS (see bitbang.cmake) and delete sdkconfig."
+#error "bitBang needs CONFIG_SPIRAM=y. List sdkconfig.bitbang first in SDKCONFIG_DEFAULTS (see bitbang.cmake) and delete sdkconfig."
 #endif
 
 #if !CONFIG_MBEDTLS_CERTIFICATE_BUNDLE
-#error "BitBang needs CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y. List sdkconfig.bitbang first in SDKCONFIG_DEFAULTS (see bitbang.cmake) and delete sdkconfig."
+#error "bitBang needs CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y. List sdkconfig.bitbang first in SDKCONFIG_DEFAULTS (see bitbang.cmake) and delete sdkconfig."
 #endif
 
 #if !CONFIG_MBEDTLS_SSL_PROTO_DTLS
-#error "BitBang needs CONFIG_MBEDTLS_SSL_PROTO_DTLS=y. List sdkconfig.bitbang first in SDKCONFIG_DEFAULTS (see bitbang.cmake) and delete sdkconfig."
+#error "bitBang needs CONFIG_MBEDTLS_SSL_PROTO_DTLS=y. List sdkconfig.bitbang first in SDKCONFIG_DEFAULTS (see bitbang.cmake) and delete sdkconfig."
 #endif
 
 #if !CONFIG_MBEDTLS_SSL_DTLS_SRTP
-#error "BitBang needs CONFIG_MBEDTLS_SSL_DTLS_SRTP=y. List sdkconfig.bitbang first in SDKCONFIG_DEFAULTS (see bitbang.cmake) and delete sdkconfig."
+#error "bitBang needs CONFIG_MBEDTLS_SSL_DTLS_SRTP=y. List sdkconfig.bitbang first in SDKCONFIG_DEFAULTS (see bitbang.cmake) and delete sdkconfig."
 #endif
 
 #if !CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC
-#error "BitBang needs CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y. List sdkconfig.bitbang first in SDKCONFIG_DEFAULTS (see bitbang.cmake) and delete sdkconfig."
+#error "bitBang needs CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y. List sdkconfig.bitbang first in SDKCONFIG_DEFAULTS (see bitbang.cmake) and delete sdkconfig."
 #endif
 
 /* Everything BitBang serves goes over data channels. Without this the fork's
  * kvs_webrtc.c fails to compile, on functions it no longer declares, with
  * nothing pointing at the setting. */
 #if !CONFIG_ENABLE_DATA_CHANNEL
-#error "BitBang needs CONFIG_ENABLE_DATA_CHANNEL=y (KVS WebRTC Configuration in menuconfig). List sdkconfig.bitbang first in SDKCONFIG_DEFAULTS (see bitbang.cmake) and delete sdkconfig."
+#error "bitBang needs CONFIG_ENABLE_DATA_CHANNEL=y (KVS WebRTC Configuration in menuconfig). List sdkconfig.bitbang first in SDKCONFIG_DEFAULTS (see bitbang.cmake) and delete sdkconfig."
 #endif
 
 /* Nothing to link; the checks above are the point. */
