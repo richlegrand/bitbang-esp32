@@ -206,7 +206,7 @@ cost is the second slot's flash; the RAM it uses is negligible.
 Set `KVS_ESP_PORT` to another checkout's `esp_port` directory to build
 against that instead, for example while working on the fork.
 
-    . ~/ringtail/esp-idf-v5.5.5/export.sh
+    . <your esp-idf>/export.sh
     cd examples/hello
     cp sdkconfig.defaults.local.example sdkconfig.defaults.local   # then fill in wifi
     idf.py build flash monitor
