@@ -24,9 +24,7 @@ Related guides:
 | CPU, no clients | about 0.2% of one core |
 | CPU, per idle client | about 1% of one core |
 
-A bitBang image is 1.7 to 1.9 MB, so it needs 4 MB of flash and a partition
-table with larger app slots than ESP-IDF's defaults. bitBang needs PSRAM.
-Most of its working memory is there, which keeps internal RAM for what has
+BitBang needs PSRAM. Most of its working memory is there, which keeps internal RAM for what has
 to be internal: task stacks that write flash, DMA buffers, and Wi-Fi's own.
 
 ## Is it worth it?
@@ -40,7 +38,7 @@ with no PSRAM. What bitBang adds is what you would otherwise write around
 that server:
 
 - **A console.** If your device is somewhere on your local network with
-  only Wi-Fi, no USB, debugging it is difficult without one. bitBang's
+  only Wi-Fi, no USB, debugging it is difficult without one. BitBang's
   console shows the device's log in a browser tab, from early in the boot,
   and can take typed input. After a crash, the next boot keeps the crashed
   boot's last output and saves it, so you can read why it crashed, even after
@@ -67,7 +65,7 @@ device ever need it.
 **For remote access, it does what usually takes an IoT platform.** Reaching
 a device from anywhere usually means an account with a cloud service,
 credentials provisioned onto each device, and a broker that every message
-passes through. bitBang covers the same ground with no account:
+passes through. BitBang covers the same ground with no account:
 
 - **Reaching the device.** The device connects out to the signaling server,
   so there is no port forwarding, dynamic DNS or VPN, and nothing on the
@@ -104,7 +102,7 @@ The program is ESP-IDF's file server example
 ESP32-S3:
 
 - **Stock:** the example as ESP-IDF ships it.
-- **bitBang:** `examples/file_server` in this repo, which is the same example
+- **BitBang:** `examples/file_server` in this repo, which is the same example
   with bitBang added, built against bitBang 0.1.3 from the component
   registry.
 
@@ -145,8 +143,28 @@ one.
 
 With the two-slot table in the component's README (1.94 MB slots on 4 MB of
 flash), this image leaves 15% of a slot, about 295 KB, for the program's
-own growth. A
-program much larger than this one wants 8 MB of flash.
+own growth. A program much larger than this one wants 8 MB of flash.
+
+### Why so much flash?
+
+Mostly the WebRTC stack, and none of it is optional. WebRTC isn't one
+protocol, it's a stack of them: ICE, STUN and TURN to find a way through the
+routers, DTLS for the handshake, SCTP to carry the data channels, SRTP for
+media, and SDP to describe it all. A browser won't talk to the device until
+every one of them works, so there's no leaving out the parts a program
+doesn't think it needs. Add mbedTLS, which both the DTLS handshake and the
+connection to the signaling server use, and that's about 560 KB of the
+948. The ESP32 is up to the task: two cores, megabytes of PSRAM, and
+hardware for AES, SHA and the big-number math behind RSA, so the encryption
+doesn't have to be done the slow way. It's almost as if it were *designed*
+for this.
+
+For perspective: in the late '90s, I remember thinking 100 KB of extra
+firmware was a steep price for putting a TCP/IP stack on a microcontroller.
+It was worth it then: the chip could talk to the internet. This is the same
+trade, one layer up: the chip can talk to a browser, anywhere, encrypted.
+And these days 4 MB of flash comes standard on a board that costs about as
+much as a cheeseburger.
 
 ## RAM
 
@@ -204,7 +222,7 @@ of PSRAM: the WebRTC session's ICE, DTLS and SCTP state, and its buffers.
 **The low marks.** "Free minus low" is the deepest a heap has dipped below
 where it runs. At boot that dip is the same in both builds, about 32 KB of
 internal RAM and 12 KB of PSRAM: ESP-IDF's Wi-Fi driver, while it associates.
-bitBang adds no dip of its own while idle; the identity, the signaling
+BitBang adds no dip of its own while idle; the identity, the signaling
 server's TLS handshake and registration don't deepen it.
 
 The one dip bitBang adds is in PSRAM, while a client connects: about 0.8 MB
@@ -255,7 +273,7 @@ does anything of its own. A program with large internal buffers, such as a
 camera's DMA buffer, or many internal task stacks, takes from there.
 
 PSRAM, roughly: 0.4 MB for bitBang, plus 0.47 MB per client, plus 0.8 MB
-while one more is connecting. bitBang serves up to three clients at once by
+while one more is connecting. BitBang serves up to three clients at once by
 default (`CONFIG_KVS_MAX_CONCURRENT_STREAMS` is 4: a reconnecting browser
 needs a slot before its old session is reclaimed). That comes to about
 2.6 MB, which fits a board with 4 MB of PSRAM with room to spare, and is
