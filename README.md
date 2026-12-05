@@ -24,6 +24,36 @@ video calls: encrypted, peer to peer, and low latency. Running it takes advantag
 video and audio (or what have you), encrypted in real time and sent over the
 internet, straight to your phone, computer, etc. from a board that costs about as much as a cheeseburger.
 
+## Quick start
+
+Build an example and put it on your board. You need
+[ESP-IDF v5.5](https://docs.espressif.com/projects/esp-idf/en/v5.5/esp32s3/get-started/)
+or later, and an ESP32-S3 or ESP32 board with PSRAM, plugged in over USB.
+
+    git clone --recursive https://github.com/richlegrand/bitbang-esp32.git
+    cd bitbang-esp32/examples/hello
+    . <your esp-idf>/export.sh
+    idf.py build flash monitor
+
+That builds for the ESP32-S3 (with octal PSRAM, the usual kind). For the
+original ESP32, make the last line
+
+    idf.py -B build-esp32 -D SDKCONFIG=$PWD/sdkconfig.board-esp32 -D IDF_TARGET=esp32 build flash monitor
+
+The first time it boots, the board has no Wi-Fi network to join, so it opens
+an access point named `bitbang-` plus four characters. Join it from your
+phone, pick your network, and the board remembers it. Then the monitor
+prints two links in a box, along with a QR code:
+
+    +---------------------------------------------------------------------------------+
+    |  Owner link (yours, can change anything):  https://bitba.ng/<uid>#<owner code>  |
+    |  Share link (no admin, hand this out):     https://bitba.ng/<uid>#<share code>  |
+    +---------------------------------------------------------------------------------+
+
+Open the owner link in any browser, anywhere. (Ta-da!) The other examples
+build the same way from their own directories; [Layout](#layout) lists them,
+and each has a README.
+
 ## Add bitBang to your project
 
 Six steps from an ESP-IDF project to a device you can open from anywhere.
