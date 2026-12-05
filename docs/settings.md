@@ -1,7 +1,7 @@
 # Settings
 
 Every bitBang device has a settings page. Your firmware declares a table of
-settings, each with a getter and a setter. BitBang renders the table in the
+settings, each with a getter and a setter. bitBang renders the table in the
 browser, checks every value against it, saves what is written to flash, and
 puts it back at the next boot. You write no HTML and no JSON, and nothing on
 the page has to be kept in step with the firmware.
@@ -333,7 +333,7 @@ esp_err_t bitbang_settings_register_component(const bitbang_setting_t *settings,
                                               bitbang_settings_init_t init);
 ```
 
-Applications use `bitbang_settings_register`. BitBang's own components use
+Applications use `bitbang_settings_register`. bitBang's own components use
 `bitbang_settings_register_component`, whose keys are `<protocol>.<key>`.
 Registering an undotted key as a component, or a dotted key as an
 application, logs an error, but the setting is still registered.
@@ -424,7 +424,7 @@ Tabs appear in the order of their first row in the registered tables, and
 tables in registration order. Rows within a tab keep the table's order. Nothing
 is sorted.
 
-BitBang's own tables (the Device tab, and the Wi-Fi rows on it) are registered
+bitBang's own tables (the Device tab, and the Wi-Fi rows on it) are registered
 inside `bitbang_start`. A table registered before `bitbang_start`, as all the
 examples do, therefore comes before the Device tab.
 
@@ -606,7 +606,7 @@ a known state, reset first and then import.
 
 ## Log level and log pins
 
-BitBang's built-in table has one writable setting: `console.log_level`, an
+bitBang's built-in table has one writable setting: `console.log_level`, an
 ENUM with the choices `none`, `error`, `warn`, `info`, `debug` and `verbose`.
 Its default is the build's `CONFIG_LOG_DEFAULT_LEVEL`. It belongs to the
 Device group but has `panel = "console"`, so it is drawn on the console, not
@@ -635,7 +635,7 @@ esp_err_t bitbang_settings_log_pin(const char *tag, int ceiling);
 - The tag string is kept by reference, so pass a string literal or other
   string that lives forever.
 
-BitBang pins `kvs_webrtc` to warn in `bitbang_start` (unless
+bitBang pins `kvs_webrtc` to warn in `bitbang_start` (unless
 `CONFIG_BITBANG_KVS_DEBUG_LOG` is set), because it logs two lines per
 data-channel message. It also pins `QRCODE` to warn when it draws the QR code.
 To get the `kvs_webrtc` lines back:

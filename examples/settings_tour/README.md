@@ -144,7 +144,7 @@ to re-read the other rows.
 
 None has a default, so this tab has no Restore defaults button.
 
-BitBang's own settings (address, Wi-Fi, memory, log level) are on a Device
+bitBang's own settings (address, Wi-Fi, memory, log level) are on a Device
 tab ahead of these.
 
 ## Reading a setting from elsewhere

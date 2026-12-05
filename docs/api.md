@@ -1,4 +1,4 @@
-# BitBang for ESP32: the core API
+# bitBang for ESP32: the core API
 
 This guide covers adding bitBang to an ESP-IDF project, starting it, and
 configuring it. It targets ESP-IDF v5.5 and mainly the ESP32-S3.
@@ -12,7 +12,7 @@ Related guides:
 
 ## What bitBang does
 
-BitBang makes an ESP32 reachable from a browser anywhere, at
+bitBang makes an ESP32 reachable from a browser anywhere, at
 `https://<server>/<uid>#<access code>`. The browser and the device talk over
 WebRTC data channels, set up through the bitBang signaling server. Your
 firmware keeps an ordinary `esp_http_server`, and bitBang carries browser
@@ -55,7 +55,7 @@ file.
   variable to use another checkout's `esp_port` directory.
 - Stops with a fatal error if the port is missing. In bitbang-esp32, run
   `git submodule update --init --recursive`.
-- Appends to `EXTRA_COMPONENT_DIRS`: BitBang's `components/` directory, and
+- Appends to `EXTRA_COMPONENT_DIRS`: bitBang's `components/` directory, and
   only three KVS components, `app_webrtc`, `kvs_webrtc` and `kvs_utils`.
 - Sets `BITBANG_SDKCONFIG_DEFAULTS` to `sdkconfig.bitbang`.
 
@@ -333,7 +333,7 @@ Fields not listed are zero or NULL.
 
 | Field | Default | What it does |
 |---|---|---|
-| `netif` | NULL | NULL: BitBang owns Wi-Fi (see [Wi-Fi](#wi-fi)). Non-NULL: a network is already up and bitBang touches nothing: no `esp_netif_init`, no `esp_wifi_start`, no waiting. Works for Ethernet or your own provisioning. Scan policy is then yours. |
+| `netif` | NULL | NULL: bitBang owns Wi-Fi (see [Wi-Fi](#wi-fi)). Non-NULL: a network is already up and bitBang touches nothing: no `esp_netif_init`, no `esp_wifi_start`, no waiting. Works for Ethernet or your own provisioning. Scan policy is then yours. |
 | `ap_ssid` | NULL | Owned path only. The provisioning access point's name. NULL is `bitbang-` plus the first four characters of the uid. |
 | `ap_password` | NULL | Owned path only. 8 to 63 characters for WPA2-PSK, or NULL (or empty) for an open access point. Checked in `bitbang_init`. |
 | `ap_after_ms` | 0 | Owned path only. How long the network may be missing, at boot or after a drop, before the access point opens. 0 is five minutes. |
@@ -551,7 +551,7 @@ of it applies, and the Wi-Fi settings rows are not registered.
 1. Calls `esp_netif_init`, creates the default event loop and the default
    station and access point netifs, and initializes Wi-Fi.
 2. Sets Wi-Fi storage to RAM, so ESP-IDF keeps no copy of credentials in its
-   own NVS namespace. BitBang stores them in the `bb_wifi` NVS namespace.
+   own NVS namespace. bitBang stores them in the `bb_wifi` NVS namespace.
 3. Loads the stored network.
 4. Starts the station with `WIFI_ALL_CHANNEL_SCAN` and
    `WIFI_CONNECT_AP_BY_SIGNAL`, so it joins the strongest access point for
