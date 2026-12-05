@@ -154,15 +154,16 @@ media, and SDP to describe it all. A browser won't talk to the device until
 every one of them works, so there's no leaving out the parts a program
 doesn't think it needs. Add mbedTLS, which both the DTLS handshake and the
 connection to the signaling server use, and that's about 560 KB of the
-948. The ESP32 is up to the task: two cores, megabytes of PSRAM, and
+948. The ESP32 is up to the task, with two cores, megabytes of PSRAM, and
 hardware for AES, SHA and the big-number math behind RSA, so the encryption
 doesn't have to be done the slow way. It's almost as if it were *designed*
 for this.
 
-For perspective: in the late '90s, I remember thinking 100 KB of extra
+For perspective, in the late '90s I remember thinking 100 KB of extra
 firmware was a steep price for putting a TCP/IP stack on a microcontroller.
-It was worth it then: the chip could talk to the internet. This is the same
-trade, one layer up: the chip can talk to a browser, anywhere, encrypted.
+It was worth it then -- the chip could talk to the internet. This is the same
+trade one layer up, and now the chip can talk to a browser, anywhere,
+encrypted.
 And these days 4 MB of flash comes standard on a board that costs about as
 much as a cheeseburger.
 
