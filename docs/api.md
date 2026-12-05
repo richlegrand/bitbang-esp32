@@ -196,8 +196,8 @@ After `bitbang_init` the network stack is up, so this is where you:
 - Register streams with `bitbang_stream_register` ([streams.md](streams.md)).
 - Register settings with `bitbang_settings_register` ([settings.md](settings.md)).
 
-`bitbang_url()`, `bitbang_qr()`, `bitbang_uid()` and `bitbang_access_code()`
-are valid from here on.
+`bitbang_url()`, `bitbang_owner_url()`, `bitbang_qr()`, `bitbang_uid()` and
+`bitbang_access_code()` are valid from here on.
 
 ### bitbang_start(void *local_server)
 
@@ -213,7 +213,7 @@ Returns `ESP_ERR_INVALID_STATE` before `bitbang_init`. In order, it:
 3. Initializes the KVS WebRTC app with bitBang signaling and data channels
    only (no audio or video capture). With `BITBANG_KVS_DEBUG_LOG`, it then
    raises the KVS log level to DEBUG.
-4. Installs its own state observer, which prints the URL at registration and
+4. Installs its own state observer, which prints the links at registration and
    passes every state change on to your `on_state`, and your `on_message`.
 5. Starts the console, if `cfg.console`.
 6. Registers the built-in settings, if `cfg.settings`, and on the owned path
@@ -226,7 +226,7 @@ Returns `ESP_ERR_INVALID_STATE` before `bitbang_init`. In order, it:
 
 It returns once that task is created. The device is reachable when
 `on_state` reports `BITBANG_STATE_CONNECTED`. At that point the library
-prints the URL (see [The device URL](#the-device-url)).
+prints its links (see [The device's links](#the-devices-links)).
 
 ### The hello example
 
@@ -399,15 +399,15 @@ The server host and protocol version are Kconfig settings, not config fields
 
 `on_state` and `on_message` observe; they do not replace the library's
 handlers. They are called after the library's own. The library's state
-observer prints the URL on `CONNECTED` and then calls yours. Both are
+observer prints the links on `CONNECTED` and then calls yours. Both are
 installed inside `bitbang_start`, so they see nothing from before it.
 
-### The URL on the console
+### The links on the serial port
 
 | Field | Default | What it does |
 |---|---|---|
-| `print_url` | true | At each registration, print the URL in a box with `printf`, so no log level hides it. |
-| `print_qr` | `CONFIG_BITBANG_URL_QR` (on) | Also print it as a QR code, the first registration after each boot. Drawn for a dark terminal. |
+| `print_url` | true | At each registration, print the owner and share links in a box, to the serial port only, so no log level hides it and the console page never shows it. |
+| `print_qr` | `CONFIG_BITBANG_URL_QR` (on) | Also print the owner link as a QR code, the first registration after each boot. Drawn for a dark terminal. |
 
 ### PIN
 
@@ -639,41 +639,54 @@ default network a phone hotspot that is off, watch the access point open,
 then turn the hotspot on and watch it close. A device built with this never
 keeps a network across a reboot.
 
-## The device URL
+## The device's links
 
-The URL is `https://<server>/<uid>#<access code>`. `<server>` is
-`CONFIG_BITBANG_SERVER`. The access code after `#` is what grants access, so
-anything that shows the URL or its QR code is the device's key.
+A device has two links, both `https://<server>/<uid>#<code>`, where
+`<server>` is `CONFIG_BITBANG_SERVER`. The code after `#` is what grants
+access, and it decides how much:
 
-### On the console
+- The **owner link** can do anything: settings, the console, restart,
+  firmware updates. It's yours. Keep it on the serial port.
+- The **share link** uses the device but can't change or maintain it. It's
+  the one to hand out, print on a label, or show on the device's screen.
 
-With `print_url` on, each registration prints a box with `printf`:
+Either one lets in whoever has it, so anything that shows a link or its QR
+code is a key.
+
+### On the serial port
+
+With `print_url` on, each registration prints both, in a box:
 
 ```
-+---------------------------------------------------------+
-|  BitBang: open https://bitba.ng/<uid>#<code>            |
-+---------------------------------------------------------+
++---------------------------------------------------------------------------------+
+|  Owner link (yours, can change anything):  https://bitba.ng/<uid>#<owner code>  |
+|  Share link (no admin, hand this out):     https://bitba.ng/<uid>#<share code>  |
++---------------------------------------------------------------------------------+
 ```
 
 With `print_qr` on, the first registration after each boot also prints the
-URL as a QR code, drawn for a dark terminal. Both also land in the console
-page's backlog. No pairing code is printed.
+owner link as a QR code, drawn for a dark terminal: the one to scan is the
+one for whoever is holding the board. Both are written to the serial port
+directly: no log level hides them, and they never land in the console page's
+backlog, where a remote session could read them. No pairing code is printed.
 
 ### From your code
 
 ```c
-size_t   bitbang_url(char *buf, size_t cap);
-uint8_t *bitbang_qr(int *size);
+size_t   bitbang_url(char *buf, size_t cap);        /* the share link */
+size_t   bitbang_owner_url(char *buf, size_t cap);  /* the owner link */
+uint8_t *bitbang_qr(int *size);                     /* the share link's */
 const char *bitbang_uid(void);
-const char *bitbang_access_code(void);
+const char *bitbang_access_code(void);              /* the share code */
 ```
 
-All four are valid after `bitbang_init`. The device is reachable at the URL
-only once `on_state` reports `CONNECTED`.
+All five are valid after `bitbang_init`. The device is reachable at its
+links only once `on_state` reports `CONNECTED`.
 
-`bitbang_url` writes the URL into `buf` and returns its length as `snprintf`
-does, so a short buffer is detectable. Before `bitbang_init` it writes an
-empty string and returns 0.
+`bitbang_url` writes the share link into `buf` and returns its length as
+`snprintf` does, so a short buffer is detectable. Before `bitbang_init` it
+writes an empty string and returns 0. `bitbang_owner_url` does the same with
+the owner link; think twice before putting that anywhere but the serial port.
 
 ```c
 char url[160];
@@ -682,7 +695,7 @@ if (bitbang_url(url, sizeof url) < sizeof url) {
 }
 ```
 
-`bitbang_qr` encodes the URL as a QR code and returns a new array of
+`bitbang_qr` encodes the share link as a QR code and returns a new array of
 `size * size` bytes, row by row, 1 for a dark module. The caller frees it.
 For a bitBang URL, `size` is 33. It allocates from PSRAM when it can. It
 returns NULL with `*size` 0 before `bitbang_init`, if encoding fails, or if
@@ -700,7 +713,8 @@ if (qr != NULL) {
 }
 ```
 
-`bitbang_uid` and `bitbang_access_code` return the two parts separately.
+`bitbang_uid` and `bitbang_access_code` return the share link's two parts
+separately. The owner code comes only inside `bitbang_owner_url`.
 
 ## menuconfig
 
@@ -709,13 +723,13 @@ It is defined in `components/bitbang/Kconfig.projbuild`, which sources the
 `Kconfig.in` files of the signaling, console and OTA components.
 
 ```
-BitBang
+bitBang
   Wi-Fi
   PIN
   Signaling
   Console
   Updates
-  [*] Print a QR code of the device's URL when it registers
+  [*] Print a QR code of the owner link when it registers
   Diagnostics
 ```
 

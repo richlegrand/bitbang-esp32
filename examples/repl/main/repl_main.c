@@ -95,9 +95,11 @@ static int cmd_log(int argc, char **argv)
     return 0;
 }
 
-/* Where this device is. The library prints it in a box when the device
- * registers; this prints it again. No pairing code: nothing verifies a second
- * code yet, so printing one would offer a credential that does nothing. */
+/* The share link, the one to hand out. The library prints it in a box when
+ * the device registers; this prints it again. Not the owner link: this goes
+ * into the console's log, and the owner link never does. No pairing code:
+ * nothing verifies a second code yet, so printing one would offer a
+ * credential that does nothing. */
 static int cmd_url(int argc, char **argv)
 {
     (void) argc;
@@ -117,7 +119,7 @@ static int cmd_echo(int argc, char **argv)
 }
 
 /* Fine in an example. Remember who can type, though: anyone with this device's
- * access code. A command that erases or reconfigures something belongs behind
+ * owner link. A command that erases or reconfigures something belongs behind
  * more than that. */
 static int cmd_restart(int argc, char **argv)
 {

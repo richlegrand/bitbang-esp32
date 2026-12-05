@@ -59,18 +59,21 @@ boot log says `chip revision: v3.x`, add the `esp32_rev3` overlay for about
 
 ## Opening it
 
-The monitor prints the device's URL in a box once it registers,
+The monitor prints the device's two links in a box once it registers,
 
-    +---------------------------------------------------------+
-    |  BitBang: open https://bitba.ng/<uid>#<code>            |
-    +---------------------------------------------------------+
+    +---------------------------------------------------------------------------------+
+    |  Owner link (yours, can change anything):  https://bitba.ng/<uid>#<owner code>  |
+    |  Share link (no admin, hand this out):     https://bitba.ng/<uid>#<share code>  |
+    +---------------------------------------------------------------------------------+
 
-followed, the first time after each boot, by the same URL as a QR code to
+followed, the first time after each boot, by the owner link as a QR code to
 scan with a phone (drawn for a dark terminal; turn it off with "Print a QR
-code of the device's URL" under bitBang in menuconfig).
+code of the owner link" under bitBang in menuconfig).
 
-The access code after `#` is what grants access, so share the URL only with
-people who should see the camera.
+The code after `#` is what grants access. The owner link can change anything,
+firmware updates included, so keep it to yourself. The share link watches the
+camera but can't change or maintain it, so it's the one to hand out, to people
+who should see the camera.
 
 The page (`main/web/index.html`) is a few tags and no rendering code of its
 own:

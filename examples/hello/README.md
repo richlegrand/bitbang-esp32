@@ -32,18 +32,21 @@ network on the page that opens, and the device remembers it.
 
 ## Opening it
 
-The monitor prints the device's URL in a box once it registers,
+The monitor prints the device's two links in a box once it registers,
 
-    +---------------------------------------------------------+
-    |  BitBang: open https://bitba.ng/<uid>#<code>            |
-    +---------------------------------------------------------+
+    +---------------------------------------------------------------------------------+
+    |  Owner link (yours, can change anything):  https://bitba.ng/<uid>#<owner code>  |
+    |  Share link (no admin, hand this out):     https://bitba.ng/<uid>#<share code>  |
+    +---------------------------------------------------------------------------------+
 
-followed, the first time after each boot, by the same URL as a QR code to
+followed, the first time after each boot, by the owner link as a QR code to
 scan with a phone (drawn for a dark terminal; turn it off with "Print a QR
-code of the device's URL" under bitBang in menuconfig).
+code of the owner link" under bitBang in menuconfig).
 
-Open the URL anywhere. The access code after `#` is what grants access, so
-share the URL only with people who should have the device.
+Open either one anywhere. The code after `#` is what grants access. The owner
+link can change anything, firmware updates included, so keep it to yourself.
+The share link uses the device but can't change or maintain it, so it's the
+one to hand out, to people who should have the device.
 
 The page has a Settings link. The settings page has a Hello tab with the free
 memory, beside bitBang's own Device tab (address, Wi-Fi, memory, log level, and
