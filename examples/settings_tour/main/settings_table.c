@@ -396,14 +396,22 @@ static long uptime_get(void) { return (long) (esp_timer_get_time() / 1000000); }
  * Keys are what gets saved, so changing one loses its saved value. They are at
  * most 15 characters, NVS's limit, and contain no dot, which is reserved for
  * BitBang's own settings.
+ *
+ * Who may change what: a row is the owner link's unless it says `guest`.
+ * Here the guest's are the ones a visitor can see land on the device page --
+ * Enabled, Label, Alignment -- and Beep. A link that may not change a row
+ * doesn't see it at all, so the share link's page is those four, plus the
+ * Readonly tab, which every link sees. Open both links side by side to
+ * compare.
  */
 static const bitbang_setting_t TABLE[] = {
     /* -- Basics -- */
     {
         .key = "enabled", .type = BITBANG_SETTING_BOOL, .group = "Basics",
-        .name = "Enabled", .defval = "true",
+        .name = "Enabled", .defval = "true", .guest = true,
         .hint = "A bool: a getter and a setter. No section, so it sits above"
-                " the headings. Dims the device page when off.",
+                " the headings. Dims the device page when off. guest = true:"
+                " the share link may change it too.",
         .get_bool = enabled_get, .set_bool = enabled_set,
     },
     {
@@ -436,9 +444,9 @@ static const bitbang_setting_t TABLE[] = {
     {
         .key = "label", .type = BITBANG_SETTING_STR, .group = "Basics",
         .section = "Limits",
-        .name = "Label", .maxlen = 31, .defval = "tour",
+        .name = "Label", .maxlen = 31, .defval = "tour", .guest = true,
         .hint = "A string with maxlen = 31. The setter refuses spaces with its"
-                " own message. The device page's heading.",
+                " own message. The device page's heading. guest = true.",
         .get_str = label_get, .set_str = label_set,
     },
 
@@ -480,9 +488,9 @@ static const bitbang_setting_t TABLE[] = {
     {
         .key = "alignment", .type = BITBANG_SETTING_ENUM, .group = "Choices",
         .name = "Alignment", .choices = ALIGNMENTS, .render = "radio",
-        .defval = "left",
+        .defval = "left", .guest = true,
         .hint = "The same type with render = radio. Aligns the device page's"
-                " heading.",
+                " heading. guest = true.",
         .get_str = alignment_get, .set_str = alignment_set,
     },
     {
@@ -510,9 +518,10 @@ static const bitbang_setting_t TABLE[] = {
     },
     {
         .key = "beep", .type = BITBANG_SETTING_ACTION, .group = "Guarded",
-        .name = "Beep",
+        .name = "Beep", .guest = true,
         .hint = "An action: a button that calls run(). Logs a line on the"
-                " serial console.",
+                " serial console. guest = true, so the share link may press"
+                " it.",
         .run = beep_run,
     },
     {

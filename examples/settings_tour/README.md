@@ -27,14 +27,24 @@ network on the page that opens, and the device remembers it.
 
 ## Opening it
 
-The device prints its URL in a box when it registers, with a QR code of it
-the first time after each boot, then a second URL for the standalone settings
-page:
+The device prints its owner and share links in a box when it registers, with
+a QR code of the owner link the first time after each boot, then a reminder
+of where the standalone settings page is:
 
-    +---------------------------------------------------------+
-    |  BitBang: open https://bitba.ng/<uid>#<code>            |
-    +---------------------------------------------------------+
-    I (7865) settings_tour:   settings:  https://bitba.ng/<uid>#<code>/*settings
+    +---------------------------------------------------------------------------------+
+    |  Owner link (yours, can change anything):  https://bitba.ng/<uid>#<owner code>  |
+    |  Share link (no admin, hand this out):     https://bitba.ng/<uid>#<share code>  |
+    +---------------------------------------------------------------------------------+
+    I (7865) settings_tour:   settings:  the owner link, plus /*settings
+
+Take the tour with the owner link, which sees and changes everything. Then
+open the share link beside it, for what a guest gets. A setting is the
+owner's unless its row says `.guest = true`, and a link doesn't see a row it
+can't change, so the share link's page is short: Enabled, Label and
+Alignment, the three that change the device page's heading, plus Beep and the
+Readonly tab. Change the label from the share link, then reload the owner's
+page: the heading is the guest's now. (`guest` in `bitbang_settings.h` has
+the details.)
 
 The page (`main/web/index.html`) has the settings panel as a foldable left
 column, mounted by one attribute, as in `camera`:

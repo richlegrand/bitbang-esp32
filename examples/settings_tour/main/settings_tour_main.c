@@ -32,11 +32,12 @@ static void on_state(bitbang_state_t state, void *user)
         break;
 
     case BITBANG_STATE_CONNECTED: {
-        /* The URL is the library's to print, in a box. */
+        /* The links are the library's to print, in a box. Not the settings
+           page's link with them: every row in this tour is the owner's to
+           change, and the owner link never goes into the log, where the
+           console page would show it. */
         ESP_LOGI(TAG, "signaling: registered");
-        /* The same device, straight to its settings page. */
-        ESP_LOGI(TAG, "  settings:  https://%s/%s#%s/*settings",
-                 CONFIG_BITBANG_SERVER, bitbang_uid(), bitbang_access_code());
+        ESP_LOGI(TAG, "  settings:  the owner link, plus /*settings");
         break;
     }
     case BITBANG_STATE_DISCONNECTED:
