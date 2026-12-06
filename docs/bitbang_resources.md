@@ -19,7 +19,7 @@ Related guides:
 | Internal RAM, no clients | about 80 KB less free |
 | Internal RAM, per connected client | about 6 KB |
 | PSRAM, no clients | about 0.4 MB |
-| PSRAM, per connected client | about 0.47 MB |
+| PSRAM, per connected client | about 0.24 MB |
 | PSRAM, briefly while a client connects | about 0.8 MB more |
 | CPU, no clients | about 0.2% of one core |
 | CPU, per idle client | about 1% of one core |
@@ -29,11 +29,11 @@ internal RAM for what has to be internal: task stacks that write flash, DMA
 buffers, and Wi-Fi's own.
 
 These are early numbers. BitBang's ESP32 port is fairly new, and there's
-plenty left to trim. The 0.8 MB a connecting client briefly takes is one
-oversized structure ([issue #1](https://github.com/richlegrand/bitbang-esp32/issues/1)),
+plenty left to trim. Each client's PSRAM has already been halved once, from
+about 0.47 MB. The 0.8 MB a connecting client briefly takes is one oversized
+structure ([issue #1](https://github.com/richlegrand/bitbang-esp32/issues/1)),
 for example, and about 145 KB of the flash is strings, mostly log messages.
-Expect these
-numbers to shrink.
+Expect these numbers to shrink.
 
 ## Is it worth it?
 
@@ -114,8 +114,9 @@ ESP32-S3:
 
 - **Stock:** the example as ESP-IDF ships it.
 - **BitBang:** `examples/file_server` in this repo, which is the same example
-  with bitBang added, built against bitBang 0.1.3 from the component
-  registry.
+  with bitBang added. The flash and CPU numbers are from bitBang 0.1.3, from
+  the component registry. The RAM numbers are from this repository's source,
+  after the per-client trims that came after 0.1.3.
 
 Both builds use exactly the same ESP-IDF settings: `sdkconfig.bitbang` and
 `sdkconfig.bitbang.esp32s3` (240 MHz, `-O2`, a 1 ms tick, 32 KB instruction
@@ -200,19 +201,19 @@ free since boot.
 
 | | Stock | bitBang, 0 clients | 1 client | 2 clients |
 |---|---|---|---|---|
-| Heap after boot | 341,587 | 309,627 | 309,627 | 309,627 |
-| Free | 201,819 | 122,783 | 116,827 | 111,539 |
-| Low | 169,492 | 90,208 | 83,312 | 77,964 |
-| Free minus low | 32,327 | 32,575 | 33,515 | 33,575 |
+| Heap after boot | 341,587 | 307,251 | 307,251 | 307,251 |
+| Free | 201,819 | 120,427 | 114,647 | 109,535 |
+| Low | 169,492 | 87,832 | 81,140 | 75,940 |
+| Free minus low | 32,327 | 32,595 | 33,507 | 33,595 |
 
 ### PSRAM
 
 | | Stock | bitBang, 0 clients | 1 client | 2 clients |
 |---|---|---|---|---|
 | Heap after boot | 8,388,608 | 8,322,736 | 8,322,736 | 8,322,736 |
-| Free | 8,301,988 | 7,922,240 | 7,442,240 | 6,983,156 |
-| Low | 8,290,424 | 7,909,976 | 6,661,404 | 6,188,252 |
-| Free minus low | 11,564 | 12,264 | 780,836 | 794,904 |
+| Free | 8,301,988 | 7,922,016 | 7,676,356 | 7,451,964 |
+| Low | 8,290,424 | 7,910,028 | 6,896,336 | 6,658,880 |
+| Free minus low | 11,564 | 11,988 | 780,020 | 793,084 |
 
 The stock server's numbers are the same with clients: it serves one request
 at a time from one task, and uploading, downloading and three simultaneous
@@ -220,7 +221,7 @@ download loops moved its low mark by under 4 KB.
 
 ### What the numbers say
 
-**With no clients**, bitBang leaves 79 KB less internal RAM free. 32 KB of it
+**With no clients**, bitBang leaves 81 KB less internal RAM free. 34 KB of it
 is static RAM, which is why the heap starts smaller, and 47 KB is in use:
 the signaling connection, bitBang's tasks and their state. PSRAM has 380 KB
 less free: 64 KB is the console's buffer, which keeps the log of a boot that
@@ -228,8 +229,11 @@ crashed. Most of the rest is the stacks of bitBang's tasks that never write
 flash, which it puts in PSRAM on purpose, and the signaling connection's TLS
 buffers.
 
-**Each connected client** costs about 6 KB of internal RAM and 460 to 480 KB
-of PSRAM: the WebRTC session's ICE, DTLS and SCTP state, and its buffers.
+**Each connected client** costs about 6 KB of internal RAM and 220 to 245 KB
+of PSRAM: the WebRTC session's ICE, DTLS and SCTP state, its buffers, and the
+stacks of the threads it adds. It was about twice that until the KVS port
+stopped giving every session an audio path, which a data-only session never
+uses, and a 64 KB receive buffer for packets of about 1.2 KB.
 
 **The low marks.** "Free minus low" is the deepest a heap has dipped below
 where it runs. At boot that dip is the same in both builds, about 32 KB of
@@ -284,11 +288,11 @@ Internal RAM is the one to watch. On the ESP32-S3-EYE, two clients leave
 does anything of its own. A program with large internal buffers, such as a
 camera's DMA buffer, or many internal task stacks, takes from there.
 
-PSRAM, roughly: 0.4 MB for bitBang, plus 0.47 MB per client, plus 0.8 MB
+PSRAM, roughly: 0.4 MB for bitBang, plus 0.24 MB per client, plus 0.8 MB
 while one more is connecting. BitBang serves up to three clients at once by
 default (`CONFIG_KVS_MAX_CONCURRENT_STREAMS` is 4: a reconnecting browser
 needs a slot before its old session is reclaimed). That comes to about
-2.6 MB, which fits a board with 4 MB of PSRAM with room to spare, and is
+1.9 MB, which fits a board with 4 MB of PSRAM with room to spare, and is
 small beside the 8 MB of most ESP32-S3 boards.
 
 Media streams use more. A camera's frames, and the buffers that carry them,
