@@ -396,12 +396,6 @@ int bitbang_verify_handle_answer(const char *answer_json, size_t len)
         cJSON_Delete(req);
         goto done;
     }
-    if (bind == BINDING_REPLAYABLE) {
-        /* Accepted for now, so connectors that predate the challenge still
-         * connect; a later release refuses it. */
-        ESP_LOGW(TAG, "%s answered without the challenge (an older connector); "
-                      "its payload is replayable", cJSON_GetStringValue(cid));
-    }
 
     if (!cJSON_IsString(nonce)) {
         ESP_LOGE(TAG, "verify payload has no nonce");

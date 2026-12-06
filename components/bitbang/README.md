@@ -29,7 +29,7 @@ our build of the KVS WebRTC SDK's ESP-IDF port.
 
 ## Adding it to a project
 
-    idf.py add-dependency "richlegrand/bitbang^0.1.1"
+    idf.py add-dependency "richlegrand/bitbang^0.1.3"
 
 Then, in your main component's `CMakeLists.txt`:
 
@@ -165,15 +165,18 @@ CONFIG_BITBANG_WIFI_SSID="your network"
 CONFIG_BITBANG_WIFI_PASSWORD="its password"
 ```
 
-## The URL
+## The links
 
-Once connected, the device prints its URL to the console in a box, and after
-each boot a QR code of it, for a phone to scan. The URL holds the device's access
-code; anyone who has it can open the device, so treat it like a password.
-For a second factor, set a PIN (bitBang > PIN in menuconfig).
+Once connected, the device prints two links to the console in a box, and after
+each boot a QR code of the owner link, for a phone to scan. The **owner link**
+can do anything, settings and firmware updates included, so keep it to
+yourself. The **share link** uses the device but can't change it; it's the one
+to hand out. Anyone who has a link can open the device, so treat both like
+passwords. For a second factor, set a PIN (bitBang > PIN in menuconfig).
+[docs/api.md](../../docs/api.md#the-devices-links) has the details.
 
 The device's identity, an RSA key generated on first boot, lives in NVS.
-Erasing NVS gives the device a new URL.
+Erasing NVS gives the device new links.
 
 ## Updates from the browser
 

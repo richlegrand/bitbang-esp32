@@ -16,8 +16,6 @@
 
 typedef enum {
     BINDING_OK,          /* the challenge form, bound to this connection */
-    BINDING_REPLAYABLE,  /* the older form, accepted: anyone holding it can
-                            use it again */
     BINDING_REJECT,
 } binding_result_t;
 

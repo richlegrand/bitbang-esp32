@@ -9,15 +9,15 @@
  * peer whose certificate does not match the SDP (PeerConnection.c,
  * dtlsSessionVerifyRemoteCertificateFingerprint).
  *
- * Two forms (bitbang-docs, handoff-2026-11-10-device-challenge.md):
+ * The form (bitbang-docs, handoff-2026-11-10-device-challenge.md):
  *
  *   {fp, nonce, code, challenge}  fp is the fingerprint's 32 bytes in base64,
  *                                 not the 95 characters SDP writes, because
  *                                 RSA-2048 OAEP takes at most 190 bytes
- *   {fingerprint, nonce, code}    the older form, fingerprint as SDP writes it,
- *                                 from connectors that predate the challenge
  *
- * A payload mixing the two is rejected, not guessed at.
+ * Connectors that predate the challenge (bitbang CLI 0.5.3 and earlier) sent
+ * {fingerprint, nonce, code}, which isn't tied to a connection, so whoever
+ * captured one could send it again. It's refused, as is anything else.
  */
 
 #include <string.h>
@@ -157,25 +157,24 @@ binding_result_t verify_check_binding(const cJSON *req, const char *answer_sdp,
         return BINDING_REJECT;
     }
 
-    /* The form: one or the other, whole. */
-    bool new_form = has_fp && has_challenge && !has_fingerprint;
-    bool old_form = has_fingerprint && !has_fp && !has_challenge;
-    if (!new_form && !old_form) {
-        *why = "payload mixes the challenge and older forms";
+    if (has_fingerprint && !has_fp && !has_challenge) {
+        *why = "payload answers no challenge (an older connector; update it)";
+        return BINDING_REJECT;
+    }
+    if (!has_fp || !has_challenge || has_fingerprint) {
+        *why = "payload is not the challenge form";
         return BINDING_REJECT;
     }
 
-    if (new_form) {
-        if (issued == NULL) {
-            *why = "payload names a challenge, but this peer's offer carried none";
-            return BINDING_REJECT;
-        }
-        uint8_t got[VERIFY_CHALLENGE_LEN];
-        if (!b64_exact(challenge, got, sizeof(got)) ||
-            mbedtls_ct_memcmp(got, issued, sizeof(got)) != 0) {
-            *why = "challenge is not this connection's";
-            return BINDING_REJECT;
-        }
+    if (issued == NULL) {
+        *why = "payload names a challenge, but this peer's offer carried none";
+        return BINDING_REJECT;
+    }
+    uint8_t got[VERIFY_CHALLENGE_LEN];
+    if (!b64_exact(challenge, got, sizeof(got)) ||
+        mbedtls_ct_memcmp(got, issued, sizeof(got)) != 0) {
+        *why = "challenge is not this connection's";
+        return BINDING_REJECT;
     }
 
     uint8_t want[VERIFY_FINGERPRINT_LEN];
@@ -185,13 +184,11 @@ binding_result_t verify_check_binding(const cJSON *req, const char *answer_sdp,
     }
 
     uint8_t claimed[VERIFY_FINGERPRINT_LEN];
-    bool parsed = new_form
-        ? b64_exact(fp, claimed, sizeof(claimed))
-        : parse_fp_hex(fingerprint, fingerprint + strlen(fingerprint), claimed) == 0;
-    if (!parsed || mbedtls_ct_memcmp(claimed, want, sizeof(want)) != 0) {
+    if (!b64_exact(fp, claimed, sizeof(claimed)) ||
+        mbedtls_ct_memcmp(claimed, want, sizeof(want)) != 0) {
         *why = "DTLS fingerprint is not the answer SDP's -- possible rogue relay";
         return BINDING_REJECT;
     }
 
-    return new_form ? BINDING_OK : BINDING_REPLAYABLE;
+    return BINDING_OK;
 }

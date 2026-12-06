@@ -126,32 +126,16 @@ static void test_mixed_forms_are_rejected(void)
     TEST_ASSERT_EQUAL(BINDING_REJECT, check("{\"nonce\":\"AA==\",\"code\":\"x\"}", s_sdp, s_issued));
 }
 
-static void test_the_older_form_is_accepted_as_replayable(void)
+static void test_the_older_form_is_rejected(void)
 {
     set_vector_state();
+    /* The pre-challenge form, even with the right fingerprint: it isn't tied to
+     * this connection, so a captured one could be sent again. */
     const char *p =
         "{\"fingerprint\":\"AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:"
         "AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB\",\"nonce\":\"AA==\",\"code\":\"x\"}";
-    TEST_ASSERT_EQUAL(BINDING_REPLAYABLE, check(p, s_sdp, s_issued));
-    /* with or without an issued challenge: an older connector ignores it */
-    TEST_ASSERT_EQUAL(BINDING_REPLAYABLE, check(p, s_sdp, NULL));
-    /* case is not significant in hex */
-    const char *lower =
-        "{\"fingerprint\":\"ab:ab:ab:ab:ab:ab:ab:ab:ab:ab:ab:ab:ab:ab:ab:ab:"
-        "ab:ab:ab:ab:ab:ab:ab:ab:ab:ab:ab:ab:ab:ab:ab:ab\",\"nonce\":\"AA==\",\"code\":\"x\"}";
-    TEST_ASSERT_EQUAL(BINDING_REPLAYABLE, check(lower, s_sdp, s_issued));
-}
-
-static void test_the_older_form_with_another_fingerprint_is_rejected(void)
-{
-    set_vector_state();
-    const char *p =
-        "{\"fingerprint\":\"AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:"
-        "AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AC\",\"nonce\":\"AA==\",\"code\":\"x\"}";
     TEST_ASSERT_EQUAL(BINDING_REJECT, check(p, s_sdp, s_issued));
-    /* and a truncated one */
-    TEST_ASSERT_EQUAL(BINDING_REJECT, check(
-        "{\"fingerprint\":\"AB:AB\",\"nonce\":\"AA==\",\"code\":\"x\"}", s_sdp, s_issued));
+    TEST_ASSERT_EQUAL(BINDING_REJECT, check(p, s_sdp, NULL));
 }
 
 static void test_an_answer_without_a_sha256_fingerprint_is_rejected(void)
@@ -253,8 +237,7 @@ void app_main(void)
     RUN_TEST(test_any_byte_of_the_fingerprint_changed_is_rejected);
     RUN_TEST(test_a_challenge_with_none_issued_is_rejected);
     RUN_TEST(test_mixed_forms_are_rejected);
-    RUN_TEST(test_the_older_form_is_accepted_as_replayable);
-    RUN_TEST(test_the_older_form_with_another_fingerprint_is_rejected);
+    RUN_TEST(test_the_older_form_is_rejected);
     RUN_TEST(test_an_answer_without_a_sha256_fingerprint_is_rejected);
     RUN_TEST(test_the_sdp_fingerprint_parses_with_lf_and_any_case);
     RUN_TEST(test_a_field_that_is_not_a_string_is_rejected);

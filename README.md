@@ -303,5 +303,5 @@ Each offer carries a fresh challenge, and verify accepts a payload only if it
 names that challenge and the answer SDP's DTLS fingerprint
 (`components/bitbang_signaling/src/verify_binding.c`, tested on the host in
 `components/bitbang_signaling/host_test`). The older payload, from connectors
-that predate the challenge, is still accepted and logged as replayable; a
-later release refuses it.
+that predate the challenge (bitbang CLI 0.5.3 and earlier), is refused, since
+whoever captured one could send it again.
