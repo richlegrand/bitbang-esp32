@@ -19,7 +19,7 @@ Related guides:
 | Internal RAM, no clients | about 80 KB less free |
 | Internal RAM, per connected client | about 6 KB |
 | PSRAM, no clients | about 0.4 MB |
-| PSRAM, per connected client | about 0.24 MB |
+| PSRAM, per connected client | about 240 KB |
 | PSRAM, briefly while a client connects | about 0.8 MB more |
 | CPU, no clients | about 0.2% of one core |
 | CPU, per idle client | about 1% of one core |
@@ -30,7 +30,7 @@ buffers, and Wi-Fi's own.
 
 These are early numbers. BitBang's ESP32 port is fairly new, and there's
 plenty left to trim. Each client's PSRAM has already been halved once, from
-about 0.47 MB. The 0.8 MB a connecting client briefly takes is one oversized
+about 470 KB. The 0.8 MB a connecting client briefly takes is one oversized
 structure ([issue #1](https://github.com/richlegrand/bitbang-esp32/issues/1)),
 for example, and about 145 KB of the flash is strings, mostly log messages.
 Expect these numbers to shrink.
@@ -288,7 +288,7 @@ Internal RAM is the one to watch. On the ESP32-S3-EYE, two clients leave
 does anything of its own. A program with large internal buffers, such as a
 camera's DMA buffer, or many internal task stacks, takes from there.
 
-PSRAM, roughly: 0.4 MB for bitBang, plus 0.24 MB per client, plus 0.8 MB
+PSRAM, roughly: 0.4 MB for bitBang, plus 240 KB per client, plus 0.8 MB
 while one more is connecting. BitBang serves up to three clients at once by
 default (`CONFIG_KVS_MAX_CONCURRENT_STREAMS` is 4: a reconnecting browser
 needs a slot before its old session is reclaimed). That comes to about
