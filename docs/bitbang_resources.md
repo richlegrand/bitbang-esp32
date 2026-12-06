@@ -62,6 +62,9 @@ that server:
   back. When the network drops for a moment, it reconnects under the page you
   are looking at instead of failing. And it checks that the device is the one
   the URL names, by its key, before trusting it.
+- **Wi-Fi handling** that makes sure the device is never left unreachable,
+  with a captive portal for picking a network, a fallback when a new one
+  doesn't work, and so on. See [api.md](api.md#wi-fi).
 - **An `https://` address** with a valid certificate. A page from
   `http://192.168.x.x` is not a secure context, and browsers withhold some
   features from it: WebCodecs, for one, which a page needs to decode an H.264
