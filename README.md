@@ -2,7 +2,7 @@
 
 [![Build](https://github.com/richlegrand/bitbang-esp32/actions/workflows/build.yml/badge.svg)](https://github.com/richlegrand/bitbang-esp32/actions/workflows/build.yml)
 [![Component Registry](https://components.espressif.com/components/richlegrand/bitbang/badge.svg)](https://components.espressif.com/components/richlegrand/bitbang)
-![License](https://img.shields.io/github/license/richlegrand/bitbang-esp32)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 This is part of the [bitBang](https://github.com/richlegrand/bitbang) project.
 
