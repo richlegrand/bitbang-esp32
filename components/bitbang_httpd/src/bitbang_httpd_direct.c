@@ -252,7 +252,7 @@ static void emit_head(direct_t *d)
         bitbang_swsp_send_frame(d->peer, d->dc, d->stream, SWSP_FLAG_SYN, s, strlen(s));
         cJSON_free(s);
     }
-    ESP_LOGI(TAG, "stream %u: status %d, %s", (unsigned) d->stream, status,
+    ESP_LOGD(TAG, "stream %u: status %d, %s", (unsigned) d->stream, status,
              d->chunked ? "chunked" : (d->body_left >= 0 ? "content-length" : "to-eof"));
     d->state = d->chunked ? R_CHUNK_LEN : R_BODY;
 
@@ -322,7 +322,7 @@ static void out_write(direct_t *d, const char *buf, size_t len)
 static void finish(direct_t *d)
 {
     out_flush(d);
-    ESP_LOGI(TAG, "stream %u: %u body bytes in %u frames | direct %.1f ms end to end",
+    ESP_LOGD(TAG, "stream %u: %u body bytes in %u frames | direct %.1f ms end to end",
              (unsigned) d->stream, (unsigned) d->body_sent, (unsigned) d->frames,
              (esp_timer_get_time() - d->t0) / 1000.0);
     bitbang_swsp_send_frame(d->peer, d->dc, d->stream, SWSP_FLAG_FIN, "", 0);

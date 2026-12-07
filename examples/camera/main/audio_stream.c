@@ -288,7 +288,7 @@ static bool dump_samples(const int16_t *s, size_t n)
     }
     /* Arbitrary values are the healthy answer. All multiples of 256 means the
      * samples are in the wrong half of their word. */
-    ESP_LOGW(TAG, "first samples: %s", line);
+    ESP_LOGD(TAG, "first samples: %s", line);
     return true;
 }
 
@@ -486,7 +486,7 @@ static void audio_capture_task(void *arg)
          * overflowed into the I2S descriptors without faulting, and the only
          * symptom was reads timing out -- so the number that would have named
          * it immediately is worth printing. */
-        ESP_LOGW(TAG, "%u samples at %.0f Hz: peak %d, rms %.0f (%.1f dBFS), "
+        ESP_LOGD(TAG, "%u samples at %.0f Hz: peak %d, rms %.0f (%.1f dBFS), "
                       "min %d, max %d, mean %.1f, %u%% repeats, %u jumps | %u sent, %u failed, "
                       "%u queue-dropped, send avg %.1f ms worst %u ms "
                       "[lock %u ms, transport %.1f ms avg / %u ms worst over %u], "
@@ -529,7 +529,7 @@ static void audio_capture_task(void *arg)
             static bool said;
             if (!said) {
                 said = true;
-                ESP_LOGW(TAG, "slot rms: kept %.0f, other %.0f",
+                ESP_LOGD(TAG, "slot rms: kept %.0f, other %.0f",
                          sqrt((double) slot_sq[0] / slot_n),
                          sqrt((double) slot_sq[1] / slot_n));
             }
@@ -697,7 +697,7 @@ esp_err_t audio_stream_start(void)
         ESP_LOGW(TAG, "PDM microphone on clk %d, din %d: %d Hz mono, u-law",
                  s_board.mic_clk, s_board.mic_din, SAMPLE_RATE);
     } else {
-        ESP_LOGW(TAG, "microphone on bclk %d, ws %d, din %d: %d Hz stereo in, "
+        ESP_LOGI(TAG, "microphone on bclk %d, ws %d, din %d: %d Hz stereo in, "
                       "%d Hz mono out, u-law",
                  s_board.mic_clk, s_board.mic_ws, s_board.mic_din,
                  CAPTURE_RATE, SAMPLE_RATE);

@@ -221,7 +221,13 @@ Returns `ESP_ERR_INVALID_STATE` before `bitbang_init`. In order, it:
 7. On the owned path, hands `local_server` to the Wi-Fi code, for the portal
    that may open after boot.
 8. Starts the HTTP bridge, in a mode chosen from `local_server` and
-   `cfg.bridge` (see [Serving pages](#serving-pages)).
+   `cfg.bridge` (see [Serving pages](#serving-pages)). When it injects into
+   `local_server`, it also registers a `/favicon.ico` handler there that
+   answers "204 No Content", so a browser's favicon request isn't a 404 on
+   every page load. Your own favicon wins if you register it before
+   `bitbang_start`, as you would any page. To add one afterwards, call
+   `httpd_unregister_uri(server, "/favicon.ico")` first. A
+   `<link rel="icon">` in your page needs neither.
 9. Starts the WebRTC run task, which connects to signaling.
 
 It returns once that task is created. The device is reachable when

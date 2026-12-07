@@ -153,7 +153,7 @@ static void offer_task_fn(void *arg)
             /* app_webrtc has no handler for TRIGGER_OFFER -- it exists only
              * for split mode, where one chip tells another to offer. The
              * public entry point is app_webrtc_trigger_offer. */
-            ESP_LOGI(TAG, "offering to %s", msg.peer_client_id);
+            ESP_LOGD(TAG, "offering to %s", msg.peer_client_id);
             int orc = app_webrtc_trigger_offer(msg.peer_client_id);
             if (orc != 0) {
                 ESP_LOGE(TAG, "trigger_offer failed: %d", orc);
@@ -182,7 +182,7 @@ static void offer_task_fn(void *arg)
         free(msg.payload);
         free(w.json);
 
-        ESP_LOGI(TAG, "signaling task stack: %u of %u bytes unused",
+        ESP_LOGD(TAG, "signaling task stack: %u of %u bytes unused",
                  (unsigned) uxTaskGetStackHighWaterMark(NULL),
                  (unsigned) BB_OFFER_STACK);
     }
@@ -239,13 +239,12 @@ static void on_dc_message(uint64_t custom, void *dc, const char *peer_id,
                           bool is_binary, uint8_t *msg, uint32_t len)
 {
     (void) custom; (void) dc; (void) peer_id; (void) is_binary;
-    /* Nothing consumes SWSP yet. Log the header so the first frames the
-     * browser sends are visible: stream id, flags, length. */
+    /* Every frame's header, at DEBUG: stream id, flags, length. */
     if (len >= 8) {
         uint32_t sid = msg[0] | (msg[1] << 8) | (msg[2] << 16) | ((uint32_t) msg[3] << 24);
         uint16_t flags = msg[4] | (msg[5] << 8);
         uint16_t plen  = msg[6] | (msg[7] << 8);
-        ESP_LOGI(TAG, "swsp in: stream=%u flags=0x%04x len=%u (%u bytes total)",
+        ESP_LOGD(TAG, "swsp in: stream=%u flags=0x%04x len=%u (%u bytes total)",
                  (unsigned) sid, flags, plen, (unsigned) len);
         if (sid == 0) {
             bitbang_swsp_handle_control(peer_id, dc, msg, len);
@@ -546,7 +545,7 @@ static WEBRTC_STATUS bbSetRoleType(void *pClient, webrtc_channel_role_type_t rol
     if (role != WEBRTC_CHANNEL_ROLE_TYPE_VIEWER) {
         /* The device generates the offer, which is the viewer's job in this
          * SDK. Answering instead would leave both ends waiting. */
-        ESP_LOGW(TAG, "forcing VIEWER; a bitBang device offers");
+        ESP_LOGD(TAG, "forcing VIEWER; a bitBang device offers");
         role = WEBRTC_CHANNEL_ROLE_TYPE_VIEWER;
     }
     g.role = role;

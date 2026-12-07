@@ -420,7 +420,7 @@ int bitbang_verify_handle_answer(const char *answer_json, size_t len)
     pending_put(cJSON_GetStringValue(cid), nbuf, n);
     access_put(cJSON_GetStringValue(cid), bb_access_for_role(role));
 
-    ESP_LOGI(TAG, "verify payload accepted (%u-byte nonce) for %s, code ok, %s",
+    ESP_LOGD(TAG, "verify payload accepted (%u-byte nonce) for %s, code ok, %s",
              (unsigned) n, cJSON_GetStringValue(cid),
              bind == BINDING_OK ? "challenge and fingerprint ok" : "fingerprint ok");
     rc = 0;
@@ -487,7 +487,7 @@ int bitbang_verify_send_reply(const char *peer_id, void *data_channel)
         ESP_LOGE(TAG, "sending verify reply failed: %d", (int) st);
         return -1;
     }
-    ESP_LOGI(TAG, "verify_nonce_hash sent to %s (%u bytes)",
+    ESP_LOGD(TAG, "verify_nonce_hash sent to %s (%u bytes)",
              peer_id, (unsigned) (SWSP_HEADER + plen));
     return 0;
 }
@@ -658,7 +658,7 @@ static void bb_sender_task(void *arg)
             /* swsp, not transport: this counts one channel, and the busier one
              * is invisible here. A near-idle line beside video at 290 KB/s is
              * the control channel resting, not the link. */
-            ESP_LOGI(TAG, "swsp: %u frames, %.1f KB/s, %.2f ms/frame in send, %.1f%% busy",
+            ESP_LOGD(TAG, "swsp: %u frames, %.1f KB/s, %.2f ms/frame in send, %.1f%% busy",
                      (unsigned) win_n,
                      win_bytes / 1024.0 / (span / 1e6),
                      win_us / 1000.0 / win_n,
@@ -670,7 +670,7 @@ static void bb_sender_task(void *arg)
 
         static uint32_t n;
         if ((++n % 64) == 0) {
-            ESP_LOGI(TAG, "sender stack: %u of %u bytes unused",
+            ESP_LOGD(TAG, "sender stack: %u of %u bytes unused",
                      (unsigned) uxTaskGetStackHighWaterMark(NULL),
                      (unsigned) BB_SEND_STACK);
         }
@@ -1107,7 +1107,7 @@ static int send_ready(const char *peer_id, void *dc, int peer_version)
     int rc = bitbang_swsp_send_frame(peer_id, dc, 0,
                                      SWSP_FLAG_SYN | SWSP_FLAG_FIN,
                                      out, strlen(out));
-    ESP_LOGI(TAG, "ready sent (peer v%d, negotiated v%d): %s",
+    ESP_LOGD(TAG, "ready sent (peer v%d, negotiated v%d): %s",
              peer_version, negotiated, out);
     cJSON_free(out);
     return rc;

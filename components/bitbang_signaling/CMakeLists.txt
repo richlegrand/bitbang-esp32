@@ -10,3 +10,6 @@ idf_component_register(
     PRIV_INCLUDE_DIRS "src"  # bitbang_conversion.h stays internal
     REQUIRES bitbang_access app_webrtc esp_websocket_client esp-tls json mbedtls esp_hw_support nvs_flash esp_timer
 )
+
+# Debug messages compiled in, off until the log level is raised at runtime.
+target_compile_definitions(${COMPONENT_LIB} PRIVATE LOG_LOCAL_LEVEL=ESP_LOG_DEBUG)

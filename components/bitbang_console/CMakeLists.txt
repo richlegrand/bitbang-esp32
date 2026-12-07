@@ -7,3 +7,6 @@ idf_component_register(
 
 # The component's browser files, served by the device (bitbang_httpd/project_include.cmake).
 bitbang_embed_web(bitbang_console)
+
+# Debug messages compiled in, off until the log level is raised at runtime.
+target_compile_definitions(${COMPONENT_LIB} PRIVATE LOG_LOCAL_LEVEL=ESP_LOG_DEBUG)

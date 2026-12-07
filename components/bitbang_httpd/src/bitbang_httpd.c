@@ -384,6 +384,7 @@ static void serve_access(stream_t *s)
     cJSON_Delete(o);
 }
 
+#if CONFIG_BITBANG_CONSOLE
 /* GET /__bitbang/console[?tail=N] -- the backlog, oldest first.
  *
  * Sent in chunks rather than assembled: the ring can be a megabyte and the
@@ -441,6 +442,7 @@ static void serve_console_backlog(stream_t *s, const char *query)
     ESP_LOGI(TAG, "stream %u: console backlog, %u bytes to seq %llu",
              (unsigned) s->stream, (unsigned) total, (unsigned long long) head);
 }
+#endif /* CONFIG_BITBANG_CONSOLE */
 
 /* GET or POST /__bitbang/console/crash -- the saved crash.
  *
@@ -467,6 +469,7 @@ static void reply_json(stream_t *s, int status, cJSON *body)
     cJSON_free(out);
 }
 
+#if CONFIG_BITBANG_CONSOLE
 static void serve_console_crash(stream_t *s)
 {
     bitbang_console_crash_t c;
@@ -522,6 +525,7 @@ static void serve_console_crash(stream_t *s)
     reply_json(s, 200, out);
     cJSON_Delete(out);
 }
+#endif /* CONFIG_BITBANG_CONSOLE */
 
 /* GET /__bitbang/ota -- what is running, and where an update would go.
  *
@@ -735,7 +739,7 @@ static void serve_web(stream_t *s, const char *name, size_t name_len,
         send_body(s, (const char *) gz, gz_len);
     }
     bitbang_swsp_send_frame(s->peer_id, s->dc, s->stream, SWSP_FLAG_FIN, "", 0);
-    ESP_LOGI(TAG, "stream %u: %s %.*s -> %d, %u bytes gzipped",
+    ESP_LOGD(TAG, "stream %u: %s %.*s -> %d, %u bytes gzipped",
              (unsigned) s->stream, s->method, (int) name_len, name,
              fresh ? 304 : 200, fresh ? 0u : (unsigned) gz_len);
 }
@@ -821,6 +825,7 @@ static bool serve_reserved(stream_t *s)
         return true;
     }
 
+#if CONFIG_BITBANG_CONSOLE
     /* The crash is the log's, so it is the console's to show. */
     if (plen == strlen(BITBANG_CONSOLE_CRASH_PATH) &&
         strncmp(path, BITBANG_CONSOLE_CRASH_PATH, plen) == 0) {
@@ -837,6 +842,7 @@ static bool serve_reserved(stream_t *s)
         }
         return true;
     }
+#endif
 
     /* The status too: which slot, what version, is the owner's business. */
     if (plen == strlen(BITBANG_OTA_PATH) &&
@@ -889,7 +895,7 @@ static bool serve_reserved(stream_t *s)
         bitbang_swsp_send_frame(s->peer_id, s->dc, s->stream,
                                 SWSP_FLAG_FIN, "", 0);
     }
-    ESP_LOGI(TAG, "stream %u: %s %s -> %d, %u bytes",
+    ESP_LOGD(TAG, "stream %u: %s %s -> %d, %u bytes",
              (unsigned) s->stream, s->method, path, status,
              (unsigned) strlen(out));
     free(out);
@@ -1067,7 +1073,7 @@ static void do_request(stream_t *s)
     }
     free(buf);
     bitbang_swsp_send_frame(s->peer_id, s->dc, s->stream, SWSP_FLAG_FIN, "", 0);
-    ESP_LOGI(TAG, "stream %u: %s %s -> %d | loopback %.1f ms end to end",
+    ESP_LOGD(TAG, "stream %u: %s %s -> %d | loopback %.1f ms end to end",
              (unsigned) s->stream, s->method ? s->method : "GET",
              s->path ? s->path : "/", status,
              (esp_timer_get_time() - s->t0) / 1000.0);
@@ -1119,7 +1125,7 @@ static void worker_task(void *arg)
             uint32_t busy = ++s_workers_busy;
             if (busy > s_workers_busy_peak) {
                 s_workers_busy_peak = busy;
-                ESP_LOGW(TAG, "workers busy at once: %u of %u",
+                ESP_LOGD(TAG, "workers busy at once: %u of %u",
                          (unsigned) busy, (unsigned) g.cfg.workers);
             }
 
@@ -1129,8 +1135,14 @@ static void worker_task(void *arg)
             uint32_t headroom = uxTaskGetStackHighWaterMark(NULL);
             if (headroom < s_worker_stack_min) {
                 s_worker_stack_min = headroom;
-                ESP_LOGW(TAG, "worker stack: %u of %u bytes free at worst",
-                         (unsigned) headroom, (unsigned) g.cfg.worker_stack);
+                /* A warning only when it's close to overflowing. */
+                if (headroom < 1024) {
+                    ESP_LOGW(TAG, "worker stack: %u of %u bytes free at worst",
+                             (unsigned) headroom, (unsigned) g.cfg.worker_stack);
+                } else {
+                    ESP_LOGD(TAG, "worker stack: %u of %u bytes free at worst",
+                             (unsigned) headroom, (unsigned) g.cfg.worker_stack);
+                }
             }
         }
     }
@@ -1156,7 +1168,11 @@ static int on_syn(const char *peer_id, void *dc, uint32_t stream,
     const cJSON *ty = cJSON_GetObjectItem(req, "type");
     if (cJSON_IsString(ty) &&
         strcmp(cJSON_GetStringValue(ty), "console") == 0) {
+#if CONFIG_BITBANG_CONSOLE
         int rc = bitbang_console_stream_open(peer_id, dc, stream, req);
+#else
+        int rc = 1;     /* declined, as the console declines one it can't take */
+#endif
         cJSON_Delete(req);
         return rc;
     }
@@ -1197,7 +1213,7 @@ static int on_syn(const char *peer_id, void *dc, uint32_t stream,
     }
     cJSON_Delete(req);
 
-    ESP_LOGI(TAG, "stream %u: %s %s contentLength=%d body=%s",
+    ESP_LOGD(TAG, "stream %u: %s %s contentLength=%d body=%s",
              (unsigned) stream, s->method, s->path, s->content_length,
              (flags & SWSP_FLAG_FIN) ? "none" : "expected");
 
@@ -1238,9 +1254,11 @@ int bitbang_httpd_on_frame(const char *peer_id, void *dc, uint32_t stream,
      * belongs to a request that has gone away. A viewer's FIN has to reach the
      * console or its slot leaks -- the same mistake the camera's viewer table
      * made when frames stopped flowing through the path that reclaimed it. */
+#if CONFIG_BITBANG_CONSOLE
     if (bitbang_console_stream_frame(peer_id, stream, flags, payload, len)) {
         return 0;
     }
+#endif
 
     xSemaphoreTake(g.lock, portMAX_DELAY);
     stream_t *s = stream_find(peer_id ? peer_id : "", stream);

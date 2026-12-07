@@ -373,7 +373,7 @@ static void camera_task(void *arg)
                 /* The stack's low-water mark rides along: this task logs
                    through the console's capture hook, and the driver logs on
                    it from inside fb_get, so its margin is worth seeing. */
-                ESP_LOGW(TAG, "camera: %u captured, %u displaced, fb_get wait avg %.0f ms worst %.0f ms, "
+                ESP_LOGD(TAG, "camera: %u captured, %u displaced, fb_get wait avg %.0f ms worst %.0f ms, "
                          "stack %u of %u free",
                          (unsigned) n, (unsigned) dropped,
                          sum_wait / 1000.0 / n, worst_wait / 1000.0,
@@ -462,7 +462,7 @@ static void video_task(void *arg)
                 s5_t0 = now;
             } else if (now - s5_t0 >= 5000000) {
                 double secs = (now - s5_t0) / 1e6;
-                ESP_LOGI(TAG, "video 5s: %.1f fps, %.0f KB/s, %.1f KB/frame",
+                ESP_LOGD(TAG, "video 5s: %.1f fps, %.0f KB/s, %.1f KB/frame",
                          s5_frames / secs, s5_bytes / 1024.0 / secs,
                          s5_frames ? s5_bytes / 1024.0 / s5_frames : 0.0);
                 s5_t0 = now;

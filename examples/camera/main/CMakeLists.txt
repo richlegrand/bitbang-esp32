@@ -6,3 +6,6 @@ idf_component_register(
              nvs_flash esp_wifi esp_netif esp_event esp_app_format
              esp_http_server esp32-camera esp_timer esp_driver_i2s esp_driver_ledc
 )
+
+# Debug messages compiled in, off until the log level is raised at runtime.
+target_compile_definitions(${COMPONENT_LIB} PRIVATE LOG_LOCAL_LEVEL=ESP_LOG_DEBUG)

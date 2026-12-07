@@ -30,6 +30,7 @@
 #include "freertos/semphr.h"
 #include "esp_log.h"
 #include "esp_heap_caps.h"
+#include "esp_http_server.h"
 #include "nvs_flash.h"
 #include "bootloader_random.h"
 #include "qrcode.h"
@@ -463,6 +464,35 @@ static esp_err_t declare_channels(void)
     return bitbang_add_peer_gone_handler(bitbang_stream_on_peer_gone);
 }
 
+/* A browser asks every page's server for /favicon.ico. An app without one
+ * would answer 404, and ESP-IDF's error path then logs three warnings per page
+ * load -- one of them a failed setsockopt, since a request over the link
+ * isn't on a TCP socket. So bitBang answers it with "no content", unless the
+ * app registered its own first, which then wins (ESP-IDF refuses the second
+ * handler for a URI). An app that adds its own after bitbang_start unregisters
+ * this one first: httpd_unregister_uri(server, "/favicon.ico"). */
+static esp_err_t favicon_none(httpd_req_t *req)
+{
+    httpd_resp_set_status(req, "204 No Content");
+    return httpd_resp_send(req, NULL, 0);
+}
+
+static void answer_favicon(httpd_handle_t server)
+{
+    static const httpd_uri_t uri = {
+        .uri = "/favicon.ico", .method = HTTP_GET, .handler = favicon_none,
+    };
+    esp_err_t err = httpd_register_uri_handler(server, &uri);
+    if (err == ESP_OK) {
+        ESP_LOGD(TAG, "answering /favicon.ico with 204; register your own before"
+                      " bitbang_start to serve an icon");
+    } else if (err == ESP_ERR_HTTPD_HANDLER_EXISTS) {
+        ESP_LOGD(TAG, "the app serves its own /favicon.ico");
+    } else {
+        ESP_LOGD(TAG, "no /favicon.ico handler added: %s", esp_err_to_name(err));
+    }
+}
+
 /* -- start -- */
 
 esp_err_t bitbang_start(void *local_server)
@@ -525,13 +555,17 @@ esp_err_t bitbang_start(void *local_server)
                                   s_cfg.observer_user);
 
     /* Before anything else worth reading is logged, so the backlog starts at
-     * the top of the boot rather than wherever init happened to reach. */
+     * the top of the boot rather than wherever init happened to reach.
+     * With BITBANG_CONSOLE off nothing here refers to the console, so the
+     * linker leaves out its code and its page along with its buffer. */
+#if CONFIG_BITBANG_CONSOLE
     if (s_cfg.console) {
         err = bitbang_console_init();
         if (err != ESP_OK) {
             return err;
         }
     }
+#endif
 
     /* Before the bridge starts, so a request arriving immediately after has
      * something to describe. Builtins first, which is what puts BitBang's own
@@ -584,7 +618,9 @@ esp_err_t bitbang_start(void *local_server)
         { bitbang_web_find,          bitbang_web_build,          true },
         { bitbang_stream_web_find,   bitbang_stream_web_build,   true },
         { bitbang_settings_web_find, bitbang_settings_web_build, s_cfg.settings },
+#if CONFIG_BITBANG_CONSOLE
         { bitbang_console_web_find,  bitbang_console_web_build,  s_cfg.console },
+#endif
         { bitbang_ota_web_find,      bitbang_ota_web_build,      true },
     };
     for (size_t i = 0; i < sizeof(web) / sizeof(web[0]); i++) {
@@ -608,6 +644,7 @@ esp_err_t bitbang_start(void *local_server)
     } else if (local_server != NULL && !FORCE_LOOPBACK) {
         hc.mode   = BITBANG_HTTPD_DIRECT;
         hc.server = local_server;
+        answer_favicon((httpd_handle_t) local_server);
     } else {
         if (local_server != NULL) {
             ESP_LOGW(TAG, "BITBANG_HTTPD_LOOPBACK: bridging over %s:%u, not"

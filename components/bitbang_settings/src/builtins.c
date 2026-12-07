@@ -392,8 +392,14 @@ static const bitbang_setting_t BUILTINS[] = {
          * the Device tab. With it gone from there the tab is all readonly, so
          * the page offers no "Restore defaults" on it -- it offers one only
          * where there is something to restore. The group stays, because a
-         * reset or an export still finds it by group. */
+         * reset or an export still finds it by group. Without the console
+         * built in there is no such panel, so it goes back to the Device tab,
+         * where it still sets what the serial port shows. */
+#if CONFIG_BITBANG_CONSOLE
         .panel = "console",
+#else
+        .panel = NULL,
+#endif
         /* The only builtin with a default, because it is the only one here that
          * can be written -- a readonly value has nothing to go back to. */
         .defval = LOG_DEFAULT_NAME,

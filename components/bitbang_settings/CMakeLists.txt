@@ -28,3 +28,6 @@ else()
     # bitbang_embed_web is bitbang_httpd's (its project_include.cmake).
     bitbang_embed_web(bitbang_settings)
 endif()
+
+# Debug messages compiled in, off until the log level is raised at runtime.
+target_compile_definitions(${COMPONENT_LIB} PRIVATE LOG_LOCAL_LEVEL=ESP_LOG_DEBUG)
