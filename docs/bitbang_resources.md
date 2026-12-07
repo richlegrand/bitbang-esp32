@@ -126,6 +126,11 @@ partition table. So the differences below are bitBang's, not tuning's.
 Without the same settings the comparison is skewed: ESP-IDF's default cache
 sizes alone change how much internal RAM is left.
 
+These measurements were made with the whole build at `-O2`. bitBang's settings
+have since moved to `-Os` with the packet path at `-O2` (see
+[Getting flash back](#getting-flash-back)), which makes the bitBang build about
+80 KB smaller than the flash numbers below.
+
 ESP-IDF v5.5.5. The device and the browser were on the same network, so each
 connection was direct.
 
@@ -156,6 +161,41 @@ one.
 With the two-slot table in the component's README (1.94 MB slots on 4 MB of
 flash), this image leaves 15% of a slot, about 295 KB, for the program's
 own growth.
+
+### Getting flash back
+
+**Already in bitBang's settings: optimized for size, with the packet path at
+`-O2`.** `sdkconfig.bitbang` compiles for size (`-Os`), and bitBang puts the
+code every packet goes through back at `-O2`: lwIP, mbedTLS, the KVS SDK and
+the stream sender. Measured against an all-`-O2` build:
+
+| | All `-O2` | bitBang's default | All `-Os` |
+|---|---|---|---|
+| file_server, ESP32-S3 | 1,735,120 | 1,655,840 (−79 KB) | 1,607,840 (−124 KB) |
+| camera, ESP32-CAM | 1,878,176 | 1,789,184 (−89 KB) | 1,737,536 (−141 KB) |
+| camera, ESP32-CAM: video | 232 KB/s | 234 KB/s | 225 KB/s |
+| camera, ESP32-CAM: internal RAM free | 66,727 | 72,127 (+5.4 KB) | 72,127 |
+
+The video numbers are one viewer streaming for two minutes, in the same
+session. All `-Os` cost the ESP32 about 3% of its throughput; on the S3 it cost
+nothing measurable, since the Wi-Fi link was the limit there. To go back to
+all `-O2`, set `CONFIG_COMPILER_OPTIMIZATION_PERF=y` in your
+`sdkconfig.defaults`.
+
+Two more menuconfig settings give back the most, measured on this example:
+
+- **The common certificate bundle, about 50 KB.** ESP-IDF includes the root
+  certificates of every public certificate authority by default. Its smaller
+  "common" bundle (Component config > mbedTLS > Certificate Bundle > Default
+  certificate bundle options, `CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_CMN`)
+  still covers `bitba.ng`, whose certificate chains to ISRG Root X2. If you
+  run your own signaling server, check that its certificate authority is in
+  the common list too.
+- **No console, about 28 KB, plus 64 KB of PSRAM.** With `BITBANG_CONSOLE` off
+  (bitBang > Console), the console's code, its page and its buffer all leave
+  the build. The serial port still gets the log and the links, and the log
+  level control moves to the Device tab. What you give up is reading the log
+  in a browser, including the log of a boot that crashed.
 
 ### Why so much flash?
 

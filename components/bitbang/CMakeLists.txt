@@ -21,3 +21,28 @@ bitbang_embed_web(bitbang)
 
 # Debug messages compiled in, off until the log level is raised at runtime.
 target_compile_definitions(${COMPONENT_LIB} PRIVATE LOG_LOCAL_LEVEL=ESP_LOG_DEBUG)
+
+# The packet path at -O2 when the build is for size (sdkconfig.bitbang). Run
+# at the end of configuration, since some of these components' targets don't
+# exist yet when this file is processed. The later -O on the command line
+# wins. usrsctp itself stays at -Os: measured, that cost nothing.
+function(bitbang_packet_path_o2)
+    foreach(comp lwip kvs_webrtc esp_usrsctp bitbang_stream)
+        idf_component_get_property(lib ${comp} COMPONENT_LIB)
+        if(lib AND TARGET ${lib})
+            target_compile_options(${lib} PRIVATE -O2)
+        endif()
+    endforeach()
+    foreach(t mbedtls mbedcrypto mbedx509)
+        if(TARGET ${t})
+            target_compile_options(${t} PRIVATE -O2)
+        endif()
+    endforeach()
+endfunction()
+if(CONFIG_COMPILER_OPTIMIZATION_SIZE)
+    if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.19)
+        cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL bitbang_packet_path_o2)
+    else()
+        message(STATUS "bitBang: CMake ${CMAKE_VERSION} can't defer; the packet path stays at -Os")
+    endif()
+endif()
