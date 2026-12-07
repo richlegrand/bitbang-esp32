@@ -15,7 +15,7 @@ Related guides:
 
 | | What bitBang adds |
 |---|---|
-| Flash (the app image) | about 950 KB |
+| Flash (the app image) | about 870 KB |
 | Internal RAM, no clients | about 80 KB less free |
 | Internal RAM, per connected client | about 6 KB |
 | PSRAM, no clients | about 0.4 MB |
@@ -114,9 +114,7 @@ ESP32-S3:
 
 - **Stock:** the example as ESP-IDF ships it.
 - **BitBang:** `examples/file_server` in this repo, which is the same example
-  with bitBang added. The flash and CPU numbers are from bitBang 0.1.3, from
-  the component registry. The RAM numbers are from this repository's source,
-  after the per-client trims that came after 0.1.3.
+  with bitBang added, built from this repository's source.
 
 Both builds use exactly the same ESP-IDF settings: `sdkconfig.bitbang` and
 `sdkconfig.bitbang.esp32s3` (240 MHz, `-O2`, a 1 ms tick, 32 KB instruction
@@ -126,10 +124,10 @@ partition table. So the differences below are bitBang's, not tuning's.
 Without the same settings the comparison is skewed: ESP-IDF's default cache
 sizes alone change how much internal RAM is left.
 
-These measurements were made with the whole build at `-O2`. bitBang's settings
-have since moved to `-Os` with the packet path at `-O2` (see
-[Getting flash back](#getting-flash-back)), which makes the bitBang build about
-80 KB smaller than the flash numbers below.
+The flash numbers include two choices bitBang makes for its own stack:
+usrsctp compiled for size, and ESP-IDF's common certificate bundle (see
+[Getting flash back](#getting-flash-back)). The RAM and CPU numbers were
+measured before those two changes; neither changes RAM or CPU measurably.
 
 ESP-IDF v5.5.5. The device and the browser were on the same network, so each
 connection was direct.
@@ -140,58 +138,54 @@ From `idf.py size`:
 
 | | Stock | bitBang | Added |
 |---|---|---|---|
-| App image | 758,320 | 1,729,344 | 971,024 (948 KB) |
-| Code (`.text`) | 569,796 | 1,227,568 | 657,772 |
-| Read-only data (`.rodata`) | 90,576 | 393,024 | 302,448 |
+| App image | 758,912 | 1,651,280 | 892,368 (871 KB) |
+| Code (`.text`) | 564,064 | 1,197,648 | 633,584 |
+| Read-only data (`.rodata`) | 90,304 | 344,872 | 254,568 |
 
-Where the 948 KB goes, from `idf.py size-components`:
+Where the 871 KB goes, from `idf.py size-components` (flash only):
 
 | What | Added | Main parts |
 |---|---|---|
-| WebRTC transport (the KVS port) | about 420 KB | usrsctp, which carries the data channels, 243 KB; the KVS SDK 133 KB; libsrtp 24 KB |
+| WebRTC transport (the KVS port) | about 415 KB | usrsctp, which carries the data channels, 227 KB; the KVS SDK 137 KB; libsrtp 25 KB |
+| bitBang's own components | about 150 KB | including the browser pages they serve: settings, console, streams, updates |
 | String literals | about 145 KB | mostly log messages, across the whole stack |
-| TLS and crypto | about 140 KB | mbedTLS, with its 69 KB CA certificate bundle. The stock server serves plain HTTP on the local network and has no TLS |
-| bitBang's own components | about 135 KB | of which 79 KB is the browser pages they serve: settings, console, streams, updates |
-| C library | about 44 KB | more of `printf` and its relatives |
+| TLS and crypto | about 110 KB | mbedTLS, with the common CA certificate bundle. The stock server serves plain HTTP on the local network and has no TLS |
+| C library | about 45 KB | more of `printf` and its relatives |
+| Networking extras | about 40 KB | more of lwIP, the HTTP and WebSocket clients, the QR code |
 
 `idf.py size-components` lists the string literals under `esp_app_format`,
 because the linker merges every string into the first input section that has
-one.
+one. Which section that is can differ between two builds, so the string row is
+approximate.
 
 With the two-slot table in the component's README (1.94 MB slots on 4 MB of
-flash), this image leaves 15% of a slot, about 295 KB, for the program's
+flash), this image leaves 19% of a slot, about 370 KB, for the program's
 own growth.
 
 ### Getting flash back
 
-**Already in bitBang's settings: optimized for size, with the packet path at
-`-O2`.** `sdkconfig.bitbang` compiles for size (`-Os`), and bitBang puts the
-code every packet goes through back at `-O2`: lwIP, mbedTLS, the KVS SDK and
-the stream sender. Measured against an all-`-O2` build:
+**Already done, about 84 KB.** bitBang makes two choices for its own stack
+that cost nothing measurable:
 
-| | All `-O2` | bitBang's default | All `-Os` |
-|---|---|---|---|
-| file_server, ESP32-S3 | 1,735,120 | 1,655,840 (−79 KB) | 1,607,840 (−124 KB) |
-| camera, ESP32-CAM | 1,878,176 | 1,789,184 (−89 KB) | 1,737,536 (−141 KB) |
-| camera, ESP32-CAM: video | 232 KB/s | 234 KB/s | 225 KB/s |
-| camera, ESP32-CAM: internal RAM free | 66,727 | 72,127 (+5.4 KB) | 72,127 |
+- **usrsctp compiled for size,** about 34 KB. Its CMakeLists sets `-Os` on the
+  library whatever the rest of the build uses. Measured on an ESP32-CAM, one
+  viewer, two minutes: no less video throughput than at `-O2`.
+- **The common certificate bundle,** about 50 KB. ESP-IDF's full bundle has
+  about 150 root certificates; the common one has the 40-odd authorities that
+  issue nearly every certificate on the web. `bitba.ng`'s chain ends at ISRG
+  Root X2, which is in it. A self-hosted signaling server with a certificate
+  authority outside it, or an app making its own HTTPS calls to one, sets
+  `CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_FULL=y`.
 
-The video numbers are one viewer streaming for two minutes, in the same
-session. All `-Os` cost the ESP32 about 3% of its throughput; on the S3 it cost
-nothing measurable, since the Wi-Fi link was the limit there. To go back to
-all `-O2`, set `CONFIG_COMPILER_OPTIMIZATION_PERF=y` in your
-`sdkconfig.defaults`.
+**Your choice, if you need more:**
 
-Two more menuconfig settings give back the most, measured on this example:
-
-- **The common certificate bundle, about 50 KB.** ESP-IDF includes the root
-  certificates of every public certificate authority by default. Its smaller
-  "common" bundle (Component config > mbedTLS > Certificate Bundle > Default
-  certificate bundle options, `CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_CMN`)
-  still covers `bitba.ng`, whose certificate chains to ISRG Root X2. If you
-  run your own signaling server, check that its certificate authority is in
-  the common list too.
-- **No console, about 28 KB, plus 64 KB of PSRAM.** With `BITBANG_CONSOLE` off
+- **Compile everything for size,** about 130–140 KB more:
+  `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` in your `sdkconfig.defaults`. It also
+  leaves about 5 KB more internal RAM free. Measured on the camera, one
+  viewer: on the S3 it cost nothing (the Wi-Fi link was the limit), on the
+  ESP32-CAM about 3% of the video throughput. That cost came from the
+  packet path -- lwIP, mbedTLS and the KVS SDK -- not from usrsctp.
+- **No console,** about 28 KB, plus 64 KB of PSRAM. With `BITBANG_CONSOLE` off
   (bitBang > Console), the console's code, its page and its buffer all leave
   the build. The serial port still gets the log and the links, and the log
   level control moves to the Device tab. What you give up is reading the log
@@ -205,8 +199,8 @@ routers, DTLS for the handshake, SCTP to carry the data channels, SRTP for
 media, and SDP to describe it all. A browser won't talk to the device until
 every one of them works, so there's no leaving out the parts a program
 doesn't think it needs. Add mbedTLS, which both the DTLS handshake and the
-connection to the signaling server use, and that's about 560 KB of the
-948. The ESP32 is up to the task, with two cores, megabytes of PSRAM, and
+connection to the signaling server use, and that's about 525 KB of the
+871. The ESP32 is up to the task, with two cores, megabytes of PSRAM, and
 hardware for AES, SHA and the big-number math behind RSA, so the encryption
 doesn't have to be done the slow way. It's almost as if it were *designed*
 for this.

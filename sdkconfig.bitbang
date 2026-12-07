@@ -28,8 +28,13 @@ CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0
 # needed anyway.
 CONFIG_SPIRAM_ALLOW_NOINIT_SEG_EXTERNAL_MEMORY=y
 
-# wss:// against a public CA.
+# wss:// against a public CA. The common bundle (about 40 CAs that issue
+# nearly every certificate on the web) rather than the full one (about 150),
+# for about 50 KB less flash. bitba.ng's chain ends at ISRG Root X2, which is
+# in it. A self-hosted server with a CA outside it, or an app making its own
+# HTTPS calls to one, sets CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_FULL.
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_CMN=y
 CONFIG_ESP_TLS_INSECURE=n
 
 # The KVS SDK's DTLS layer needs these; without DTLS_SRTP its Dtls_mbedtls.c
@@ -71,16 +76,12 @@ CONFIG_LWIP_MAX_SOCKETS=24
 # DTLS.
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
 
-# Optimized for size, with the packet path at -O2, and no assertions. The
-# default build is optimize-for-debugging with assertion level 2, which puts
-# checks through mbedTLS, usrsctp and lwIP -- precisely the hot path.
-#
-# -Os is set here; lwIP, mbedTLS, the KVS SDK, the usrsctp glue and
-# bitbang_stream go back to -O2 from the components' CMakeLists (only when
-# this is -Os). Measured on an ESP32-CAM against all -O2: the same video
-# throughput, 89 KB less flash and 5 KB more internal RAM. All -Os saved
-# 141 KB but streamed about 3% slower on the ESP32 (docs/bitbang_resources.md).
-CONFIG_COMPILER_OPTIMIZATION_SIZE=y
+# -O2 rather than -Og, and no assertions. The default build is
+# optimize-for-debugging with assertion level 2, which puts checks through
+# mbedTLS, usrsctp and lwIP -- precisely the hot path. (usrsctp itself is
+# compiled for size by its own CMakeLists, at no measured cost. An app short of
+# flash can set CONFIG_COMPILER_OPTIMIZATION_SIZE: see bitbang_resources.md.)
+CONFIG_COMPILER_OPTIMIZATION_PERF=y
 CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_DISABLE=y
 
 # A 1 ms tick rather than 10. Worth about 2%. Every timed wait in the path
