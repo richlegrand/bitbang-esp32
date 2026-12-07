@@ -305,3 +305,10 @@ names that challenge and the answer SDP's DTLS fingerprint
 `components/bitbang_signaling/host_test`). The older payload, from connectors
 that predate the challenge (bitbang CLI 0.5.3 and earlier), is refused, since
 whoever captured one could send it again.
+
+## License
+
+MIT. Third-party libraries retain their own licenses. These include Amazon's
+KVS WebRTC SDK (Apache 2.0), and usrsctp and libsrtp (both BSD 3-Clause).
+[The component's README](components/bitbang/README.md#license) has the full
+list.
