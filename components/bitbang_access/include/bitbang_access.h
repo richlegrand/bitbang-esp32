@@ -28,7 +28,7 @@ extern "C" {
 #define BB_ACCESS_RESTART        (1ull << 5)   /* restarting the device */
 #define BB_ACCESS_OTA            (1ull << 6)   /* firmware upload */
 #define BB_ACCESS_WIFI           (1ull << 7)   /* Wi-Fi credentials and apply */
-#define BB_ACCESS_BACKUP         (1ull << 8)   /* export and import, secrets included */
+#define BB_ACCESS_BACKUP         (1ull << 8)   /* export and import (an export never carries secrets) */
 #define BB_ACCESS_CODES          (1ull << 9)   /* who gets in: the share link, the PIN */
 #define BB_ACCESS_RESET          (1ull << 10)  /* factory reset, when there is one */
 #define BB_ACCESS_SETTINGS_ADMIN (1ull << 11)  /* changing the privileged settings: every row not marked .guest */

@@ -508,7 +508,7 @@ static esp_err_t aec_set_and_tell(bool v, char *err, size_t errlen)
  * the control someone is looking for is where they expect it.
  *
  * Two rows declare a default: framesize and quality, the two camera_init
- * chooses rather than inherits. The other twenty-two declare none, which means
+ * chooses rather than inherits. The other twenty declare none, which means
  * "whatever this reads as at startup" -- bitbang_settings_register takes that
  * down, and this table does not have to state a sensor's power-on values or
  * have an opinion about them.

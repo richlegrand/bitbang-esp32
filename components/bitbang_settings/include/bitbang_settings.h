@@ -437,9 +437,10 @@ esp_err_t bitbang_settings_register_component(const bitbang_setting_t *settings,
  * Applied immediately, and re-applied after every later change. */
 esp_err_t bitbang_settings_log_pin(const char *tag, int ceiling);
 
-/* Internal: called by bitbang_init.
+/* Internal: called once by bitbang_start, when cfg.settings is on.
  *
- * BitBang's own: log level, identity, signaling server. Called once at init. */
+ * BitBang's own rows, on the Device tab: the share link, address, network
+ * and signal, signaling server, uptime, memory, Restart and the log level. */
 esp_err_t bitbang_settings_register_builtins(void);
 
 /* -- reading and writing a setting from code -- */

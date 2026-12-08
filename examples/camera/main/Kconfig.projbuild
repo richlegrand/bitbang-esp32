@@ -93,7 +93,8 @@ config BITBANG_AUDIO_STREAM
         A listener has to subscribe before anything is sent, so declaring the
         channel costs a channel per session and nothing else.
 
-        Needs a board whose microphone pins are declared in board_config.h:
-        so far the ESP32-S3-EYE (I2S) and the XIAO ESP32S3 Sense (PDM).
+        ESP32-S3 only (on the original ESP32 the camera driver uses I2S0),
+        and needs a board whose microphone is declared in board.c: so far
+        the ESP32-S3-EYE (I2S) and the XIAO ESP32S3 Sense (PDM).
 
 endmenu

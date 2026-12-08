@@ -10,50 +10,40 @@ This is part of the [bitBang](https://github.com/richlegrand/bitbang) project.
 > and settings may still change before the first release.
 
 Give your ESP32 a URL and open it from any browser, anywhere. No port
-forwarding, no cloud account, no app to install. Under the hood it's WebRTC,
-by way of our fork of Espressif's port of the AWS KVS WebRTC SDK
-([how we got here](https://github.com/richlegrand/bitbang/blob/main/road-to-the-stack.md)).
+forwarding, no cloud account, no app to install.
 
-**Just want to try it?** The [web installer](https://bitba.ng/setup/) puts a
-ready-made example on your board from Chrome or Edge, with nothing to install.
+**Give it a try (2 minutes).** Check out the [web installer](https://bitba.ng/setup/).
 
 ## What you get
 
-- **Your web pages, from anywhere.** Register handlers on `esp_http_server`
-  as you always have, and hand the server to bitBang. Your pages come over
-  the link, encrypted end to end. [Serving pages](docs/api.md#serving-pages)
-- **Two links.** The owner link can do anything; the share link uses the
-  device and changes only the settings you mark for guests, so it's the one
-  to hand out. A PIN can be
-  added as a second factor. [The device's links](docs/api.md#the-devices-links)
-- **A settings page,** without writing any HTML. Declare a table of settings,
-  each with a getter and a setter, and bitBang draws the page, checks every
-  value and saves it across reboots. A built-in Device tab shows the network,
-  signal, memory and uptime, and has a restart button.
-  [settings.md](docs/settings.md)
-- **A console in the browser.** The device's log, including what was logged
-  before you connected, and the last words of a boot that crashed. It can
-  take typed input too, which makes it a serial terminal you can reach from
-  anywhere. [console.md](docs/console.md)
-- **Firmware updates from the browser,** over the same link, with rollback if
-  the new image doesn't come up. Off until you turn it on.
-  [ota.md](docs/ota.md)
-- **Live video and audio.** Send a camera feed or a microphone to every
-  browser that's watching. The camera example does both.
+- **Access your device with a browser from anywhere.** That's what
+  [bitBang](https://github.com/richlegrand/bitbang) does.
+- **A console in the browser.** Usually, when your ESP32 program prints
+  something (for status or debugging), it goes out the serial or USB port,
+  and you can read it only if you're in the same room. Now you can see the
+  console in your browser from anywhere. [console.md](docs/console.md)
+- **Firmware updates from the browser.** Same deal: over the same URL, from a
+  browser, anywhere. [ota.md](docs/ota.md)
+- **Live video and audio.** Media is a first-class citizen, so sending a
+  camera feed or microphone audio to a browser is simple.
   [streams.md](docs/streams.md)
-- **Wi-Fi that looks after itself.** A new board opens an access point with
-  a captive portal, so you can give it a network from your phone. A network
-  is kept only once it works, and if it goes away the portal opens again.
-  Bring your own `netif` and bitBang leaves the network alone.
+- **A settings module.** Your application has settings -- volume, white
+  balance, resolution, LED brightness and so on -- that you'd like to change
+  from the browser and keep across power cycles. The settings module takes
+  care of that. [settings.md](docs/settings.md)
+- **Wi-Fi features.** You don't want your device to be effectively "bricked"
+  because it lost Wi-Fi (e.g. it can't reach its network from your garage, or it's
+  somewhere new). As a fail-safe, it opens an access point with a captive
+  portal, so you can give it a new network from your phone (browser).
   [Wi-Fi](docs/api.md#wi-fi)
 
 How much flash, RAM and CPU all of this takes is in
 [bitbang_resources.md](docs/bitbang_resources.md). Every option you can set is
-in [configuration.md](docs/configuration.md).
+in [configuration.md](docs/configuration.md). Features/options you don't need can be skipped to save resources. 
 
 ## Quick start
 
-Build an example and put it on your board. You need
+You'll need
 [ESP-IDF v5.5](https://docs.espressif.com/projects/esp-idf/en/v5.5/esp32s3/get-started/)
 or later, and an ESP32-S3 or ESP32 board with PSRAM, plugged in over USB.
 
@@ -62,8 +52,8 @@ or later, and an ESP32-S3 or ESP32 board with PSRAM, plugged in over USB.
     . <your esp-idf>/export.sh
     idf.py build flash monitor
 
-That builds for the ESP32-S3 (with octal PSRAM, the usual kind). For the
-original ESP32, make the last line
+That builds for the ESP32-S3 with PSRAM. For the original ESP32, make the last
+line
 
     idf.py -B build-esp32 -D SDKCONFIG=$PWD/sdkconfig.board-esp32 -D IDF_TARGET=esp32 build flash monitor
 
@@ -85,19 +75,18 @@ Each builds the same way from its own directory, and each has a README.
 
 | Example | What it does |
 |---|---|
-| [hello](examples/hello) | The smallest bitBang device worth having: a page, an LED you can switch from anywhere, the free memory |
-| [camera](examples/camera) | A camera you can watch from anywhere: live video and audio, the sensor's controls, the device's log, firmware updates |
-| [settings_tour](examples/settings_tour) | Every kind of setting, each with a note saying how it was declared |
-| [waveforms](examples/waveforms) | The board's pins from anywhere, and a logic scope to watch them |
-| [file_server](examples/file_server) | ESP-IDF's own `file_serving` example, reachable from anywhere |
-| [repl](examples/repl) | An `esp_console` command line in a browser |
+| [hello](examples/hello) | The simplest (minimal) example |
+| [camera](examples/camera) | Stream live video and audio to your browser |
+| [settings_tour](examples/settings_tour) | Shows the different settings and modes the settings module offers |
+| [waveforms](examples/waveforms) | Lets you manipulate all the available GPIOs remotely, with a "scope" to watch them |
+| [file_server](examples/file_server) | ESP-IDF's own `file_serving` example, but bitBang-ified |
+| [repl](examples/repl) | An `esp_console` command line (like a shell) you can reach from a browser |
 
 ## Add bitBang to your project
 
-bitBang is an ESP-IDF component on the
+BitBang is an ESP-IDF component on the
 [component registry](https://components.espressif.com/components/richlegrand/bitbang).
-You need ESP-IDF v5.5 or later, 4 MB of flash, and an ESP32 or ESP32-S3
-**with PSRAM**. In short:
+You need ESP-IDF v5.5 or later and an ESP32 or ESP32-S3 with PSRAM. In short:
 
 1. Add it: `idf.py add-dependency "richlegrand/bitbang^0.1.3"`.
 2. Copy in its settings (`sdkconfig.bitbang*`) and a partition table.
