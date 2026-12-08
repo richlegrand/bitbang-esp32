@@ -10,7 +10,7 @@ bitBang added.
 
 | | What bitBang adds |
 |---|---|
-| Flash (the app image) | about 870 KB |
+| Flash (the app image) | about 890 KB |
 | Internal RAM, no clients | about 80 KB less free |
 | Internal RAM, per connected client | about 6 KB |
 | PSRAM, no clients | about 0.4 MB |
@@ -127,6 +127,9 @@ From `idf.py size`:
 | Code (`.text`) | 564,064 | 1,197,648 | 633,584 |
 | Read-only data (`.rodata`) | 90,304 | 344,872 | 254,568 |
 
+These were measured before crash reports, which add about 17 KB of code (about
+890 KB in all) and a 128 KB `coredump` partition, outside the image.
+
 Where the 871 KB goes, from `idf.py size-components` (flash only):
 
 | What | Added | Main parts |
@@ -175,6 +178,12 @@ that cost nothing measurable:
   the build. The serial port still gets the log and the links, and the log
   level control moves to the Device tab. What you give up is reading the log
   in a browser, including the log of a boot that crashed.
+- **No crash reports,** about 17 KB of code plus the 128 KB `coredump`
+  partition. Two changes: `CONFIG_ESP_COREDUMP_ENABLE_TO_NONE=y`, and a
+  partition table without the `coredump` line, with its space given to the app
+  slots (0x1F0000 each on 4 MB). Leave the partition out without the first, and
+  ESP-IDF logs an error at every boot. A new table needs a USB flash. What you
+  give up is the backtrace of a crash; the saved log of the crashed boot stays.
 
 ### Why so much flash?
 
