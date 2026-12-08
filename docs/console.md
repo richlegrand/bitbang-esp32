@@ -280,11 +280,11 @@ reset reason ("panic", "task watchdog", ...).
 ### Backtraces, when the project writes core dumps
 
 The panic handler prints the reason, registers and backtrace straight to the
-UART, so they aren't in the ring. If the project writes core dumps to flash
-(`CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH`, ELF format, and a `coredump`
-partition) on an Xtensa chip, the boot after a panic or watchdog reads the
-dump's summary and appends it to the crashed boot's output before saving the
-excerpt:
+UART, so they aren't in the ring. `sdkconfig.bitbang` writes core dumps to
+flash (`CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH`, ELF format), and bitBang's
+partition tables have a 128 KB `coredump` partition. With both, on an Xtensa
+chip, the boot after a panic or watchdog reads the dump's summary and appends
+it to the crashed boot's output before saving the excerpt:
 
 ```
 --- core dump: abort() was called at PC 0x4200eac9 on core 1 | task repl | PC 0x403805d1 ---
@@ -303,8 +303,9 @@ image, which the excerpt's banner names by ELF SHA.
 
 A dump already attached to an earlier crash, or from another image, isn't
 attached; a line says so instead. The dump stays in flash for
-`idf.py coredump-info`. To try it, `examples/repl/partitions-coredump.csv` is
-the REPL's table with a 128 KB `coredump` partition.
+`idf.py coredump-info`. A project with its own partition table needs a
+`coredump` partition of its own; without one, ESP-IDF logs an error at boot
+and saves no dumps.
 
 ## Walkthrough: examples/repl
 

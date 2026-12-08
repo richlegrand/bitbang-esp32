@@ -7,6 +7,10 @@
 # reflashed with this table keeps its identity and settings. No phy_init:
 # nothing reads it unless CONFIG_ESP_PHY_INIT_DATA_IN_PARTITION is set.
 #
-# Name,   Type, SubType, Offset,  Size,
-nvs,      data, nvs,     0x9000,  0x15000,
-factory,  app,  factory, 0x20000, 0x400000,
+# coredump holds the last crash's core dump, which the console shows on the
+# next boot (sdkconfig.bitbang, "Crash reports").
+#
+# Name,   Type, SubType,  Offset,   Size,
+nvs,      data, nvs,      0x9000,   0x15000,
+factory,  app,  factory,  0x20000,  0x400000,
+coredump, data, coredump, 0x420000, 0x20000,

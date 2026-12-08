@@ -70,6 +70,18 @@ CONFIG_KVS_MAX_CONCURRENT_STREAMS=4
 CONFIG_LWIP_MAX_SOCKETS=24
 
 
+# -- Crash reports --
+
+# A panic or watchdog writes an ELF core dump to the coredump partition, and
+# the next boot's console adds its summary (reason, task, registers,
+# backtrace) to the crashed boot's saved output. Without it the backtrace goes
+# only to the UART, and a device nobody is watching loses it. Needs a
+# coredump partition; partitions/ota_4mb.csv and ota_8mb.csv have one. A
+# table without one logs an error at boot and saves no dumps.
+CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
+CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF=y
+
+
 # -- Measured tuning; see bitbang-docs/esp32-video-transport.md --
 
 # 240 MHz rather than the default 160. Sending is CPU-bound inside SCTP and

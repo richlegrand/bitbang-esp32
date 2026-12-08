@@ -143,9 +143,9 @@ because the linker merges every string into the first input section that has
 one. Which section that is can differ between two builds, so the string row is
 approximate.
 
-With the two-slot table in the component's README (1.94 MB slots on 4 MB of
-flash), this image leaves 19% of a slot, about 370 KB, for the program's
-own growth.
+With the two-slot table in the component's README (1.88 MB slots on 4 MB of
+flash, after the core dump partition), this image leaves 16% of a slot, about
+310 KB, for the program's own growth.
 
 ### Getting flash back
 

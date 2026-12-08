@@ -23,20 +23,22 @@ The repo root has two:
 | Table | Flash | Slots |
 |---|---|---|
 | `partitions/ota_8mb.csv` | 8 MB | `ota_0` at 0x20000, `ota_1` at 0x320000, 0x300000 (3 MB) each |
-| `partitions/ota_4mb.csv` | 4 MB | `ota_0` at 0x20000, `ota_1` at 0x210000, 0x1F0000 (about 1.94 MB) each |
+| `partitions/ota_4mb.csv` | 4 MB | `ota_0` at 0x20000, `ota_1` at 0x200000, 0x1E0000 (about 1.88 MB) each |
 
 Both start with `nvs` at 0x9000 (0x15000, 84 KB) and `otadata` at 0x1E000
-(0x2000), and have no `phy_init`, which nothing reads unless
+(0x2000), end the slots with a 128 KB `coredump` partition for crash reports
+([console.md](console.md#backtraces-when-the-project-writes-core-dumps)), and
+have no `phy_init`, which nothing reads unless
 `CONFIG_ESP_PHY_INIT_DATA_IN_PARTITION` is set.
 
 - **nvs** is where it is in every bitBang example's single-slot table. The
   device's identity, and so its URL, lives there. If you write your own
   table, keep nvs where your devices already have it, or the update that
   changes the table gives each device a new identity.
-- **The 8 MB table** leaves about 1.9 MB unallocated, for an app that wants a
+- **The 8 MB table** leaves about 1.8 MB unallocated, for an app that wants a
   filesystem.
 - **The 4 MB table** has no space to spare. The camera example's image, about
-  1.8 MB, leaves about 240 KB in a slot. Check your image against the slot
+  1.8 MB, leaves about 150 KB in a slot. Check your image against the slot
   before shipping: a device whose next image doesn't fit can only be updated
   over USB.
 

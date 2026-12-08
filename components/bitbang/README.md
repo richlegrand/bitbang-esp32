@@ -29,7 +29,7 @@ our build of the KVS WebRTC SDK's ESP-IDF port.
 
 ## Adding it to a project
 
-    idf.py add-dependency "richlegrand/bitbang^0.1.3"
+    idf.py add-dependency "richlegrand/bitbang"
 
 Then, in your main component's `CMakeLists.txt`:
 
@@ -102,15 +102,17 @@ component, so the order matters: ESP-IDF stops before downloading anything if
 ### partitions.csv
 
 Two app slots on 4 MB of flash, so the device can also be updated from the
-browser later. Save it as `partitions.csv` beside your top-level
+browser later, and a core dump partition, so a crash's backtrace is kept for
+the next boot. Save it as `partitions.csv` beside your top-level
 `CMakeLists.txt`:
 
 ```
-# Name,     Type, SubType, Offset,   Size,     Flags
-nvs,        data, nvs,     0x9000,   0x15000,
-otadata,    data, ota,     0x1e000,  0x2000,
-ota_0,      app,  ota_0,   0x20000,  0x1f0000,
-ota_1,      app,  ota_1,   0x210000, 0x1f0000,
+# Name,     Type, SubType,  Offset,   Size,     Flags
+nvs,        data, nvs,      0x9000,   0x15000,
+otadata,    data, ota,      0x1e000,  0x2000,
+ota_0,      app,  ota_0,    0x20000,  0x1e0000,
+ota_1,      app,  ota_1,    0x200000, 0x1e0000,
+coredump,   data, coredump, 0x3e0000, 0x20000,
 ```
 
 `partitions/ota_8mb.csv` in this component is the same for 8 MB of flash,

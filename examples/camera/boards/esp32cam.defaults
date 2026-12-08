@@ -29,7 +29,7 @@ CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
 CONFIG_SPIRAM_SPEED_80M=y
 CONFIG_ESP_CONSOLE_UART_DEFAULT=y
 
-# Two app slots of 1.94 MB each; see partitions/ota_4mb.csv.
+# Two app slots of 1.88 MB each and a core dump; see partitions/ota_4mb.csv.
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="../../partitions/ota_4mb.csv"
 CONFIG_PARTITION_TABLE_FILENAME="../../partitions/ota_4mb.csv"
 

@@ -11,16 +11,20 @@
 # No phy_init. Nothing reads it unless CONFIG_ESP_PHY_INIT_DATA_IN_PARTITION is
 # set, and by default the radio's init data is compiled into the app.
 #
-# 3 MB a slot against images of 1.4-1.7 MB today. Generous on purpose: a slot
+# 3 MB a slot against images of 1.6-1.8 MB today. Generous on purpose: a slot
 # too small for the next image is a device that can no longer be updated
-# remotely, which is the one failure this table exists to prevent. The 1.9 MB
-# left over stays unallocated for an app that wants a filesystem.
+# remotely, which is the one failure this table exists to prevent.
 #
 # otadata records which slot to boot and whether it is still on probation.
 # Without it the bootloader has nothing to roll back to.
 #
-# Name,     Type, SubType, Offset,   Size,     Flags
-nvs,        data, nvs,     0x9000,   0x15000,
-otadata,    data, ota,     0x1e000,  0x2000,
-ota_0,      app,  ota_0,   0x20000,  0x300000,
-ota_1,      app,  ota_1,   0x320000, 0x300000,
+# coredump (128 KB) is where the panic handler writes a crash's registers and
+# stacks, so the next boot's console can show the backtrace. The 1.8 MB after
+# it stays unallocated for an app that wants a filesystem.
+#
+# Name,     Type, SubType,  Offset,   Size,     Flags
+nvs,        data, nvs,      0x9000,   0x15000,
+otadata,    data, ota,      0x1e000,  0x2000,
+ota_0,      app,  ota_0,    0x20000,  0x300000,
+ota_1,      app,  ota_1,    0x320000, 0x300000,
+coredump,   data, coredump, 0x620000, 0x20000,

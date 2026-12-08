@@ -115,6 +115,7 @@ Where a missing one would fail quietly, `config_check.c` stops the build.
 | `MBEDTLS_HARDWARE_AES`, no `MBEDTLS_AES_USE_INTERRUPT` | | About 15%. |
 | `LWIP_UDP_RECVMBOX_SIZE` | 32 | At the default 6, bursts of inbound packets are dropped, connectivity checks included, which shows up as stalls and disconnects. |
 | `SPIRAM_TRY_ALLOCATE_WIFI_LWIP` | y | Wi-Fi and lwIP buffers in PSRAM, at no measured cost. |
+| `ESP_COREDUMP_ENABLE_TO_FLASH`, `ESP_COREDUMP_DATA_FORMAT_ELF` | y | A crash's core dump goes to the `coredump` partition, and the next boot's console shows its backtrace ([console.md](console.md#backtraces-when-the-project-writes-core-dumps)). Needs that partition, which bitBang's tables have; costs 128 KB of flash. |
 | `ESP32S3_INSTRUCTION_CACHE_32KB`, `ESP32S3_DATA_CACHE_64KB` | S3 only | About 5%, for 32 KB of internal RAM. |
 
 The percentages are throughput. The comments in `sdkconfig.bitbang` give the

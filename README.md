@@ -12,36 +12,45 @@ This is part of the [bitBang](https://github.com/richlegrand/bitbang) project.
 Give your ESP32 a URL and open it from any browser, anywhere. No port
 forwarding, no cloud account, no app to install.
 
-**Give it a try (2 minutes).** Check out the [web installer](https://bitba.ng/setup/).
+[**Give it a try**](https://bitba.ng/setup/) with the web installer (literally takes 2 minutes).
 
-## What you get
+## What bitBang includes 
 
-- **Access your device with a browser from anywhere.** That's what
+- **Access your device with a browser from anywhere.** That's the main thing
   [bitBang](https://github.com/richlegrand/bitbang) does.
-- **A console in the browser.** Usually, when your ESP32 program prints
+- **A console in the browser** Usually, when your ESP32 program prints
   something (for status or debugging), it goes out the serial or USB port,
   and you can read it only if you're in the same room. Now you can see the
   console in your browser from anywhere. [console.md](docs/console.md)
-- **Firmware updates from the browser.** Same deal: over the same URL, from a
-  browser, anywhere. [ota.md](docs/ota.md)
-- **Live video and audio.** Media is a first-class citizen, so sending a
-  camera feed or microphone audio to a browser is simple.
+- **Live video and audio** Media is a first-class citizen, so sending a
+  camera feed or microphone audio to a browser is simplified.
   [streams.md](docs/streams.md)
-- **A settings module.** Your application has settings -- volume, white
-  balance, resolution, LED brightness and so on -- that you'd like to change
-  from the browser and keep across power cycles. The settings module takes
-  care of that. [settings.md](docs/settings.md)
-- **Wi-Fi features.** You don't want your device to be effectively "bricked"
-  because it lost Wi-Fi (e.g. it can't reach its network from your garage, or it's
-  somewhere new). As a fail-safe, it opens an access point with a captive
-  portal, so you can give it a new network from your phone (browser).
+- **A settings module** Your application has settings -- volume, white
+  balance, resolution, LED brightness and so on. The settings module takes care of
+  rendering to a browser and keeping the settings values across power cycles 
+  (if you want). You just specify an array of structs, one entry per setting. 
+  [settings.md](docs/settings.md)
+- **Wi-Fi features** Your device is effectively "bricked"
+  when it loses Wi-Fi (e.g. it can't reach its network from your garage, or it's
+  somewhere new). As a fail-safe, it creates an access point with a captive
+  portal, so you can give it the new network credentials from your phone (browser).
   [Wi-Fi](docs/api.md#wi-fi)
+- **Crash reports** Your device crashes for some reason (and restarts as it should). 
+  You want to know that a crash happened, and why. 
+  A crash report is 
+  generated and saved in flash upon the next boot, so it survives subsequent power cycles 
+  and reboots. You can retrieve the report later from a browser.
+  It includes your device's final messages and backtrace so you can diagnose and fix the 
+  issue. [console.md](docs/console.md#the-crash-after-a-reset)
+- **Firmware updates from the browser** Same deal: over the same URL update your device's 
+  firmware from a browser anywhere. [ota.md](docs/ota.md)
 
+Features/options you don't need/want can be skipped to save resources. 
 How much flash, RAM and CPU all of this takes is in
 [bitbang_resources.md](docs/bitbang_resources.md). Every option you can set is
-in [configuration.md](docs/configuration.md). Features/options you don't need can be skipped to save resources. 
+in [configuration.md](docs/configuration.md). 
 
-## Quick start
+## Compiling examples
 
 You'll need
 [ESP-IDF v5.5](https://docs.espressif.com/projects/esp-idf/en/v5.5/esp32s3/get-started/)
@@ -88,7 +97,7 @@ BitBang is an ESP-IDF component on the
 [component registry](https://components.espressif.com/components/richlegrand/bitbang).
 You need ESP-IDF v5.5 or later and an ESP32 or ESP32-S3 with PSRAM. In short:
 
-1. Add it: `idf.py add-dependency "richlegrand/bitbang^0.1.3"`.
+1. Add it: `idf.py add-dependency "richlegrand/bitbang"`.
 2. Copy in its settings (`sdkconfig.bitbang*`) and a partition table.
 3. List `sdkconfig.bitbang` first in `SDKCONFIG_DEFAULTS`.
 4. Describe your board in `sdkconfig.defaults`: flash size, partition table,
