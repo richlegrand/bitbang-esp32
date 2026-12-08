@@ -170,8 +170,8 @@ CONFIG_BITBANG_WIFI_PASSWORD="its password"
 Once connected, the device prints two links to the console in a box, and after
 each boot a QR code of the owner link, for a phone to scan. The **owner link**
 can do anything, settings and firmware updates included, so keep it to
-yourself. The **share link** uses the device but can't change it; it's the one
-to hand out. Anyone who has a link can open the device, so treat both like
+yourself. The **share link** uses the device and changes only the settings you
+mark for guests; it's the one to hand out. Anyone who has a link can open the device, so treat both like
 passwords. For a second factor, set a PIN (bitBang > PIN in menuconfig).
 [docs/api.md](../../docs/api.md#the-devices-links) has the details.
 
@@ -185,7 +185,6 @@ Off by default. With the partition table above, add:
 ```
 CONFIG_BITBANG_OTA=y
 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
-CONFIG_APP_ROLLBACK_ENABLE=y
 ```
 
 A new image boots on probation, and deciding when to accept it is the app's

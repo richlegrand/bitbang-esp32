@@ -2,8 +2,8 @@
 # where it is. nvs, otadata and the first slot's offset are the same.
 #
 # The slots split what is left evenly: 0x1F0000 each, about 1.94 MB, with
-# nothing spare. The largest example image today is 1.7 MB, so the headroom
-# is about 240 KB. Check an app's image against it before shipping; a slot too
+# nothing spare. The largest example image today, the camera, is about 1.8 MB,
+# so the headroom is about 240 KB. Check an app's image against it before shipping; a slot too
 # small for the next image is a device that can no longer be updated.
 #
 # Name,     Type, SubType, Offset,   Size,     Flags

@@ -6,11 +6,6 @@ client, and what that buys. Measured on an ESP32-S3 by
 building the same program twice: once as ESP-IDF ships it, and once with
 bitBang added.
 
-Related guides:
-
-- [api.md](api.md): adding bitBang to a project.
-- [streams.md](streams.md): media streams, which add their own buffers.
-
 ## In short
 
 | | What bitBang adds |
@@ -70,9 +65,6 @@ that server:
   features from it: WebCodecs, for one, which a page needs to decode an H.264
   stream itself.
 
-And it's nice to have the option of secure remote access, should the
-device ever need it.
-
 **For remote access, it does what usually takes an IoT platform.** Reaching
 a device from anywhere usually means an account with a cloud service,
 credentials provisioned onto each device, and a broker that every message
@@ -93,18 +85,11 @@ passes through. BitBang covers the same ground with no account:
   device in the field can be debugged, reconfigured and updated without a
   visit.
 
-An IoT platform puts a cloud service in the middle of every exchange; a
-direct connection leaves it out, and that has advantages:
-
-- **Lower latency.** Nothing makes a round trip through a data center. On the
-  same network, the traffic never leaves it.
-- **Security.** The connection is encrypted end to end, between the browser
-  and the device (DTLS). The signaling server sets it up but carries none of
-  it, and a relay, when one is needed, forwards packets it can't read. No
-  cloud keeps a copy of the device's data to leak.
-
-What it still depends on is the signaling server: while that is unreachable,
-a browser can't make a new connection to the device.
+With no cloud service in the middle, nothing makes a round trip through a data
+center, and the connection is encrypted end to end; a relay, when one is
+needed, forwards packets it can't read. What it still depends on is the
+signaling server: while that is unreachable, a browser can't make a new
+connection to the device.
 
 ## How this was measured
 
@@ -179,7 +164,7 @@ that cost nothing measurable:
 
 **Your choice, if you need more:**
 
-- **Compile everything for size,** about 130–140 KB more:
+- **Compile everything for size,** about 130-140 KB more:
   `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` in your `sdkconfig.defaults`. It also
   leaves about 5 KB more internal RAM free. Measured on the camera, one
   viewer: on the S3 it cost nothing (the Wi-Fi link was the limit), on the
@@ -336,9 +321,9 @@ are on top of these numbers; see [streams.md](streams.md).
 
 - Log the heap line above every few seconds, as `examples/hello` does, and
   read it with no clients, then with each client you expect.
-- For a breakdown, set `CONFIG_BITBANG_MEMORY_REPORT=y` (bitBang > Diagnostics
-  in menuconfig). Every minute it logs each heap, every task's stack size and
-  its peak, and the largest internal blocks.
+- For a breakdown, set `CONFIG_BITBANG_MEMORY_REPORT=y`
+  ([configuration.md](configuration.md#diagnostics)). Every minute it logs each
+  heap, every task's stack size and its peak, and the largest internal blocks.
 - `idf.py size` and `idf.py size-components` give the flash and static RAM.
 - For CPU, turn on the two FreeRTOS options above and compare the idle tasks'
   run-time counters (`IDLE0` and `IDLE1`) across a window with what the

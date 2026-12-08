@@ -9,7 +9,7 @@ config BITBANG_CONSOLE
         a serial monitor cannot show.
 
         Off, the console isn't built in at all: no buffer in PSRAM, no
-        console page or tab, and about 27 KB less flash. The serial port
+        console page or tab, and about 28 KB less flash. The serial port
         still gets the log and the links. An app can also leave it unstarted
         at run time with bitbang_config_t.console = false, which keeps all
         of that reserved.
