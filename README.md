@@ -134,6 +134,7 @@ the API.
   with the camera's video and audio as the worked example
 - [bitbang_resources.md](docs/bitbang_resources.md): how much flash, RAM and
   CPU bitBang takes, and how to get some back
+- [The road to the stack](road-to-the-stack.md): how `bitbang-esp32` came to run on Amazon's KVS WebRTC SDK, and why it's open.
 
 ## Contributing
 
