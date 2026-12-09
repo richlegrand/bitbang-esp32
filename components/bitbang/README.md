@@ -11,6 +11,10 @@ What a device gets:
 - **A settings page**: declare a table of values in C and the browser renders
   them, with persistence in NVS.
 - **A console**: the device's log in the browser, with input.
+- **Crash reports**: the last messages and backtrace of a crash, kept across a
+  power cycle and shown on the next boot.
+- **Wi-Fi that recovers**: with no network to join, the device opens an access
+  point and a captive portal to be given one.
 - **Firmware updates** from the browser, with rollback (optional).
 - **Live media streams**, such as a camera's video (optional).
 
@@ -29,94 +33,59 @@ our build of the KVS WebRTC SDK's ESP-IDF port.
 
 ## Adding it to a project
 
-    idf.py add-dependency "richlegrand/bitbang"
+1. **Add the component,** and let ESP-IDF download it. A new project targets
+   the original ESP32; for an S3, run `idf.py set-target esp32s3` first.
 
-Then, in your main component's `CMakeLists.txt`:
+       idf.py add-dependency "richlegrand/bitbang"
+       idf.py reconfigure
 
-```cmake
-idf_component_register(
-    SRCS "main.c"
-    INCLUDE_DIRS "."
-    REQUIRES bitbang esp_http_server
-)
-```
-
-### sdkconfig.defaults
-
-bitBang needs these settings. Put them in your project's
-`sdkconfig.defaults`, and delete any `sdkconfig` already generated so they
-are read:
-
-```
-# Required
-CONFIG_SPIRAM=y
-CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0
-CONFIG_SPIRAM_ALLOW_NOINIT_SEG_EXTERNAL_MEMORY=y
-CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
-CONFIG_ESP_TLS_INSECURE=n
-CONFIG_ESP_TLS_USING_MBEDTLS=y
-CONFIG_MBEDTLS_SSL_PROTO_DTLS=y
-CONFIG_MBEDTLS_SSL_DTLS_SRTP=y
-CONFIG_MBEDTLS_SSL_ALPN=y
-CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
-CONFIG_MBEDTLS_ASYMMETRIC_CONTENT_LEN=y
-CONFIG_ENABLE_DATA_CHANNEL=y
-CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
-CONFIG_KVS_MAX_CONCURRENT_STREAMS=4
-CONFIG_LWIP_MAX_SOCKETS=24
-
-# The board: flash size and the partition table below
-CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
-CONFIG_PARTITION_TABLE_CUSTOM=y
-CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
-```
-
-For an ESP32-S3 with octal PSRAM, add `CONFIG_SPIRAM_MODE_OCT=y`.
-
-A build missing one of the settings bitBang can't work without stops with an
-`#error` naming it.
-
-These are only what's required. This component also ships
-`sdkconfig.bitbang` (and `sdkconfig.bitbang.esp32s3`), which adds the tuning
-bitBang was measured with: 240 MHz, `-O2`, a 1 ms tick, hardware AES-GCM and
-others, each explained and measured in the file. They arrive with the
-component, so the order matters: ESP-IDF stops before downloading anything if
-`SDKCONFIG_DEFAULTS` names a file that isn't there yet.
-
-1. Run `idf.py reconfigure` once, with your `CMakeLists.txt` not yet naming
-   them. That downloads the components into `managed_components/`.
-2. Copy both files into your project:
+2. **Copy its settings and a partition table** next to your top-level
+   `CMakeLists.txt`:
 
        cp managed_components/richlegrand__bitbang/sdkconfig.bitbang* .
+       cp managed_components/richlegrand__bitbang/partitions/ota_4mb.csv partitions.csv
 
-3. List them first in your top-level `CMakeLists.txt`, before `project.cmake`:
+   `sdkconfig.bitbang` has the settings bitBang can't work without, and the
+   tuning it was measured with; `sdkconfig.bitbang.esp32s3` is read by itself
+   on an S3. The partition table has two app slots, so the device can be
+   updated from the browser, and a core dump partition for crash reports. On
+   8 MB of flash, take `ota_8mb.csv` instead.
+
+3. **List the settings first** in your top-level `CMakeLists.txt`, before
+   `project.cmake`, so your own file overrides them:
 
    ```cmake
    set(SDKCONFIG_DEFAULTS "sdkconfig.bitbang" "sdkconfig.defaults")
    include($ENV{IDF_PATH}/tools/cmake/project.cmake)
    ```
 
-4. Delete the generated `sdkconfig`, so the defaults are read again, and
-   build.
+4. **Describe your board** in `sdkconfig.defaults`:
 
-### partitions.csv
+   ```
+   CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+   CONFIG_PARTITION_TABLE_CUSTOM=y
+   CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+   ```
 
-Two app slots on 4 MB of flash, so the device can also be updated from the
-browser later, and a core dump partition, so a crash's backtrace is kept for
-the next boot. Save it as `partitions.csv` beside your top-level
-`CMakeLists.txt`:
+   With 8 MB, `CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y` instead. An ESP32-S3 with
+   octal PSRAM also needs `CONFIG_SPIRAM_MODE_OCT=y`.
 
-```
-# Name,     Type, SubType,  Offset,   Size,     Flags
-nvs,        data, nvs,      0x9000,   0x15000,
-otadata,    data, ota,      0x1e000,  0x2000,
-ota_0,      app,  ota_0,    0x20000,  0x1e0000,
-ota_1,      app,  ota_1,    0x200000, 0x1e0000,
-coredump,   data, coredump, 0x3e0000, 0x20000,
-```
+5. **Require the component** in your main component's `CMakeLists.txt`:
 
-`partitions/ota_8mb.csv` in this component is the same for 8 MB of flash,
-with 3 MB slots.
+   ```cmake
+   idf_component_register(
+       SRCS "main.c"
+       INCLUDE_DIRS "."
+       REQUIRES bitbang esp_http_server
+   )
+   ```
+
+6. **Delete any generated `sdkconfig`,** so the defaults are read, and build.
+
+A build missing a setting bitBang can't work without stops with an `#error`
+naming it.
+[configuration.md](https://github.com/richlegrand/bitbang-esp32/blob/main/docs/configuration.md)
+lists every option and what `sdkconfig.bitbang` sets and why.
 
 ## A first device
 
@@ -173,9 +142,11 @@ Once connected, the device prints two links to the console in a box, and after
 each boot a QR code of the owner link, for a phone to scan. The **owner link**
 can do anything, settings and firmware updates included, so keep it to
 yourself. The **share link** uses the device and changes only the settings you
-mark for guests; it's the one to hand out. Anyone who has a link can open the device, so treat both like
-passwords. For a second factor, set a PIN (bitBang > PIN in menuconfig).
-[docs/api.md](../../docs/api.md#the-devices-links) has the details.
+mark for guests; it's the one to hand out. Anyone who has a link can open the
+device, so treat both like passwords. For a second factor, set a PIN (bitBang >
+PIN in menuconfig).
+[The device's links](https://github.com/richlegrand/bitbang-esp32/blob/main/docs/api.md#the-devices-links)
+has the details.
 
 The device's identity, an RSA key generated on first boot, lives in NVS.
 Erasing NVS gives the device new links.
@@ -191,26 +162,26 @@ CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 
 A new image boots on probation, and deciding when to accept it is the app's
 job: mark it valid too early and a broken image is a device someone has to
-re-flash over USB. `docs/ota.md` (Probation and acceptance) has the approach
-the camera example takes: accept on the first registration, and restart into
-the previous image if that hasn't happened in 10 minutes.
+re-flash over USB.
+[Probation and acceptance](https://github.com/richlegrand/bitbang-esp32/blob/main/docs/ota.md#probation-and-acceptance)
+has the approach the camera example takes: accept on the first registration,
+and restart into the previous image if that hasn't happened in 10 minutes.
 
 ## Documentation
 
-The guides ship in this component's `docs/` folder:
+The guides ship in this component's `docs/` folder, and are on
+[GitHub](https://github.com/richlegrand/bitbang-esp32/tree/main/docs):
 
-- `docs/api.md`: `bitbang_init` and `bitbang_start`, the config struct,
-  serving pages, Wi-Fi and provisioning, the URL and PIN, menuconfig
-- `docs/settings.md`: settings tables, persistence, the settings page
-- `docs/console.md`: the device console and its page
-- `docs/ota.md`: firmware updates, partitions, rollback and probation
-- `docs/streams.md`: media streams, with a camera as the worked example
-- `docs/bitbang_resources.md`: how much flash, internal RAM, PSRAM and CPU
+- `api.md`: `bitbang_init` and `bitbang_start`, the config struct, serving
+  pages, Wi-Fi and provisioning, the device's links and PIN
+- `configuration.md`: every menuconfig option, and what `sdkconfig.bitbang`
+  sets and why
+- `settings.md`: settings tables, persistence, the settings page
+- `console.md`: the device console, crash reports and the console page
+- `ota.md`: firmware updates, partitions, rollback and probation
+- `streams.md`: media streams, with a camera as the worked example
+- `bitbang_resources.md`: how much flash, internal RAM, PSRAM and CPU
   bitBang adds, with no clients and per client, and whether it's worth it
-
-They were written for building from the source tree, which adds the
-components with `bitbang.cmake`. From the registry, the steps above replace
-that part; the rest applies as written.
 
 ## License
 
