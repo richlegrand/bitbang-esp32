@@ -183,8 +183,15 @@ A PIN is a second factor on top of the link, the same exchange as the CLI's
 - Each wrong PIN is answered after 2 s; the third closes the session.
 - The page keeps a PIN that worked in `sessionStorage`, so reconnects and
   reloads resend it. A new tab asks again.
-- The device keeps only its SHA-256 and compares in constant time. The PIN
-  itself is in the image, so set it from an untracked file or at run time.
+- The device keeps only its SHA-256 and compares in constant time. A PIN
+  set in menuconfig is in the image, so set it from an untracked file, at run
+  time, or on the Device tab.
+
+The owner can change it on the Device tab (the PIN row), without a rebuild. It
+starts as `CONFIG_BITBANG_PIN`, a value set there is saved, and Restore
+defaults goes back to the Kconfig one. A change applies to sessions that
+connect afterwards; sessions already open aren't asked. When the app sets
+`cfg.pin`, that wins and the row is readonly.
 
 One PIN per device; the CLI's per-path PINs aren't supported.
 

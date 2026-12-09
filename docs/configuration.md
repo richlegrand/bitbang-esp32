@@ -31,7 +31,7 @@ which the web installer and the Device tab can override.
 
 | Option | Default | |
 |---|---|---|
-| `BITBANG_PIN` | empty | PIN every browser session must enter, in addition to the link. Three wrong tries close the session. `bitbang_config_t.pin` overrides it. Stored in the image in plain text. See [PIN](api.md#pin). |
+| `BITBANG_PIN` | empty | PIN every browser session must enter, in addition to the link. Three wrong tries close the session. The starting value: the owner can change it on the Device tab, and `bitbang_config_t.pin` overrides both. Stored in the image in plain text. See [PIN](api.md#pin). |
 
 ## Signaling
 

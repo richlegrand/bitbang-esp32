@@ -448,6 +448,68 @@ static int on_stream_control(const char *peer_id, void *dc, const char *type,
  * Channel-open and the control handler are single slots the library now
  * takes; an app that sets either replaces stream handling. */
 
+/* The PIN, as a row on the Device tab. Only an owner sees it or changes it
+ * (BB_ACCESS_CODES, like the share link: both decide who gets in). Saved like
+ * any setting, so it outlives a restart; its default is the one it started
+ * with, Kconfig's, so Restore defaults goes back to that. An app that fixed
+ * the PIN in code (cfg.pin) gets the row readonly: the app's word wins, and a
+ * value saved from the page would otherwise quietly replace it at boot.
+ *
+ * NVS keeps the PIN as text, which is no worse than Kconfig, where it is in
+ * the image; the signaling layer keeps only its hash. A saved value is at
+ * most 31 characters (NVS), so that is the limit here too. */
+static char s_pin[32];
+
+static const char *pin_get(void)
+{
+    return s_pin;
+}
+
+static esp_err_t pin_set(const char *v, char *err, size_t errlen)
+{
+    if (strlen(v) >= sizeof(s_pin)) {
+        snprintf(err, errlen, "at most %u characters", (unsigned) (sizeof(s_pin) - 1));
+        return ESP_ERR_INVALID_ARG;
+    }
+    strlcpy(s_pin, v, sizeof(s_pin));
+    bitbang_swsp_set_pin(s_pin);
+    return ESP_OK;
+}
+
+static bitbang_setting_t s_pin_row[] = {
+    {
+        .key = "device.pin", .type = BITBANG_SETTING_STR, .group = "Device",
+        .name = "PIN",
+        .hint = "Asked of every browser, on top of the link. Empty for none. "
+                "Sessions already open aren't asked",
+        .maxlen = sizeof(s_pin) - 1,
+        .secret = true,
+        .see = BB_ACCESS_CODES,
+        .access = BB_ACCESS_CODES,
+        .get_str = pin_get, .set_str = pin_set,
+    },
+};
+
+/* Sets the PIN the device starts with, before the first session. */
+static void pin_init(void)
+{
+    const char *pin = s_cfg.pin != NULL ? s_cfg.pin : CONFIG_BITBANG_PIN;
+    if (strlen(pin) >= sizeof(s_pin)) {
+        /* Longer than the row can hold: kept as given, and the row can't
+         * show or change it. */
+        s_pin_row[0].readonly = true;
+        s_pin_row[0].ro_reason = "Longer than 31 characters; set in the firmware";
+        bitbang_swsp_set_pin(pin);
+        return;
+    }
+    strlcpy(s_pin, pin, sizeof(s_pin));
+    if (s_cfg.pin != NULL) {
+        s_pin_row[0].readonly = true;
+        s_pin_row[0].ro_reason = "Set by the firmware";
+    }
+    bitbang_swsp_set_pin(s_pin);
+}
+
 static esp_err_t declare_channels(void)
 {
     if (app_webrtc_declare_data_channel(BITBANG_SWSP_CHANNEL, NULL) != WEBRTC_STATUS_SUCCESS) {
@@ -459,7 +521,7 @@ static esp_err_t declare_channels(void)
         return err;
     }
     bitbang_swsp_set_control_handler(on_stream_control, NULL);
-    bitbang_swsp_set_pin(s_cfg.pin != NULL ? s_cfg.pin : CONFIG_BITBANG_PIN);
+    pin_init();
     bitbang_set_channel_open_handler(bitbang_stream_on_channel_open);
     return bitbang_add_peer_gone_handler(bitbang_stream_on_peer_gone);
 }
@@ -572,6 +634,14 @@ esp_err_t bitbang_start(void *local_server)
      * tabs leftmost -- tab order is registration order. */
     if (s_cfg.settings) {
         err = bitbang_settings_register_builtins();
+        if (err != ESP_OK) {
+            return err;
+        }
+        /* AS_FOUND: with nothing saved, the PIN it started with stands and
+         * becomes the default; a saved one replaces it here. */
+        err = bitbang_settings_register_component(
+            s_pin_row, sizeof(s_pin_row) / sizeof(s_pin_row[0]),
+            BITBANG_SETTINGS_INIT_AS_FOUND);
         if (err != ESP_OK) {
             return err;
         }

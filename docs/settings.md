@@ -321,7 +321,7 @@ setting anyway.
 
 Both return `ESP_ERR_INVALID_ARG` for a NULL table or a count of 0, and
 `ESP_ERR_NO_MEM` when eight tables are already registered (bitBang's own use
-up to three) or the lock can't be created. Problems with individual settings
+up to four) or the lock can't be created. Problems with individual settings
 are logged, never returned.
 
 ### What registration does
@@ -611,8 +611,9 @@ tables, all in the group Device:
 | `device.mem_psram` | PSRAM | The same, for PSRAM. Live. |
 | `device.restart` | Restart | Action with a confirmation, needing `BB_ACCESS_RESTART`. Flushes settings and restarts half a second after answering. |
 | `console.log_level` | Log level | See [Log level and log pins](#log-level-and-log-pins). |
+| `device.pin` | PIN | `secret`, seen and changed only with `BB_ACCESS_CODES` (the owner link). Saved; its default is the PIN the device started with. Readonly when the app set `cfg.pin`. See [PIN](api.md#pin). |
 
-All but Restart and the log level are readonly.
+All but Restart, the log level and the PIN are readonly.
 
 Unless `cfg.led` is false, an LED section follows. Its rows are writable and
 saved:

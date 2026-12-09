@@ -95,7 +95,8 @@ void bitbang_swsp_set_control_handler(bitbang_swsp_control_fn fn, void *user);
 /* A PIN every session must give before anything but the control channel is
  * served: the browser shows its PIN box when the device answers connect with
  * auth_required, as bitbang-python's and bitbangproxy's --pin do. NULL or ""
- * for none. Only its SHA-256 is kept. Call before the first session. */
+ * for none. Only its SHA-256 is kept. Callable at any time: a change applies
+ * to sessions that connect afterwards, and one already in stays in. */
 void bitbang_swsp_set_pin(const char *pin);
 
 /* Whether this peer may be served: true with no PIN set, or once it has given

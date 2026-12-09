@@ -871,14 +871,51 @@ static void auth_forget(const char *peer)
     portEXIT_CRITICAL(&s_auth_lock);
 }
 
+/* Callable at any time: the Device tab changes the PIN while sessions are
+ * open. A change applies to sessions that connect afterwards. One already in
+ * stays in -- it got in under the rules of its moment, and that includes the
+ * owner who just set the PIN, who would otherwise be cut off mid-change. So
+ * every session is tracked from its connect, PIN or not, and the peer-gone
+ * listener that forgets them is added once, whatever the first call says. */
 void bitbang_swsp_set_pin(const char *pin)
 {
-    s_pin_set = pin != NULL && pin[0] != '\0';
-    if (s_pin_set) {
-        pin_hash(pin, s_pin_hash);
+    static bool listening;
+    if (!listening) {
         bitbang_add_peer_gone_handler(auth_forget);
-        ESP_LOGI(TAG, "a PIN is required to use this device");
+        listening = true;
     }
+
+    bool set = pin != NULL && pin[0] != '\0';
+    uint8_t hash[32];
+    if (set) {
+        pin_hash(pin, hash);
+    }
+    portENTER_CRITICAL(&s_auth_lock);
+    bool was = s_pin_set;
+    if (set) {
+        memcpy(s_pin_hash, hash, sizeof(s_pin_hash));
+    }
+    s_pin_set = set;
+    portEXIT_CRITICAL(&s_auth_lock);
+
+    if (set) {
+        ESP_LOGI(TAG, "a PIN is required to use this device");
+    } else if (was) {
+        ESP_LOGI(TAG, "no PIN required any more");
+    }
+}
+
+/* A session admitted without a PIN, recorded as such, so a PIN set later
+ * leaves it alone. With no room to record it, it simply isn't: the next PIN
+ * would ask it too, which is the safe way round. */
+static void auth_admit(const char *peer_id)
+{
+    portENTER_CRITICAL(&s_auth_lock);
+    bb_auth_t *a = auth_find(peer_id, true);
+    if (a != NULL) {
+        a->authed = true;
+    }
+    portEXIT_CRITICAL(&s_auth_lock);
 }
 
 bool bitbang_swsp_peer_authed(const char *peer_id)
@@ -937,13 +974,14 @@ static void handle_auth(const char *peer_id, void *dc, const cJSON *root)
     const cJSON *p = cJSON_GetObjectItem(root, "pin");
     uint8_t got[32];
     pin_hash(cJSON_IsString(p) ? cJSON_GetStringValue(p) : "", got);
-    /* Constant time: every byte compared, however early they differ. */
+
+    portENTER_CRITICAL(&s_auth_lock);
+    /* Constant time: every byte compared, however early they differ. Under
+     * the lock, since the Device tab can change the PIN at any moment. */
     uint8_t diff = 0;
     for (int i = 0; i < 32; i++) {
         diff |= got[i] ^ s_pin_hash[i];
     }
-
-    portENTER_CRITICAL(&s_auth_lock);
     bb_auth_t *a = auth_find(peer_id, true);
     bool busy = a == NULL || a->pending;
     bool ok = !busy && diff == 0;
@@ -1053,6 +1091,9 @@ int bitbang_swsp_handle_control(const char *peer_id, void *dc,
         portEXIT_CRITICAL(&s_auth_lock);
         ESP_LOGI(TAG, "%s: asking for the PIN", peer_id);
         return send_control(peer_id, dc, "{\"type\":\"auth_required\"}");
+    }
+    if (!s_pin_set) {
+        auth_admit(peer_id);
     }
     return send_ready(peer_id, dc, peer_version);
 }
