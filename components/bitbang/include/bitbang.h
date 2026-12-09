@@ -326,6 +326,41 @@ uint8_t *bitbang_qr(int *size);
 const char *bitbang_uid(void);
 const char *bitbang_access_code(void);
 
+/* -- an app's own web files --
+ *
+ * bitbang_embed_web(<prefix> [DIR <dir>]) in a component's CMakeLists.txt,
+ * after idf_component_register, compiles every file under <dir> (default
+ * web/, subfolders included) into the firmware: text gzipped, formats that
+ * are compressed already (JPEG, PNG, fonts) as they are. BITBANG_WEB(<prefix>)
+ * declares the lookup it generates, and a handler sends a file by its path
+ * under <dir>:
+ *
+ *     BITBANG_WEB(camera)
+ *
+ *     static esp_err_t index_get(httpd_req_t *req)
+ *     {
+ *         return bitbang_send_web(req, camera_web_find, "index.html");
+ *     }
+ *
+ * It sets the Content-Type, and Content-Encoding: gzip for a file stored
+ * gzipped, which browsers decompress; nothing is decompressed on the device.
+ * The same over bitBang and over the LAN. */
+typedef bool (*bitbang_web_fn)(const char *name, size_t name_len,
+                               const uint8_t **data, size_t *data_len,
+                               const char **type, bool *gzipped);
+
+#define BITBANG_WEB(prefix)                                                   \
+    extern const char prefix##_web_build[];                                   \
+    bool prefix##_web_find(const char *name, size_t name_len,                 \
+                           const uint8_t **data, size_t *data_len,            \
+                           const char **type, bool *gzipped);
+
+/* Sends `name` from `find`'s files as the whole response. ESP_ERR_NOT_FOUND,
+ * after answering 404, when there is no such file. */
+struct httpd_req;
+esp_err_t bitbang_send_web(struct httpd_req *req, bitbang_web_fn find,
+                           const char *name);
+
 #ifdef __cplusplus
 }
 #endif

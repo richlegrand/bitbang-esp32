@@ -220,6 +220,39 @@ In direct mode, `bitbang_start` registers a `/favicon.ico` handler that
 answers 204. A favicon handler registered before `bitbang_start` wins; to add
 one later, `httpd_unregister_uri` it first.
 
+### Your own files, compressed
+
+`bitbang_embed_web` compiles a folder of files into the firmware, the way
+bitBang embeds its own pages. Text (HTML, JS, CSS, JSON, SVG) is stored
+gzipped, a third of its size or so; a file that gzip doesn't shrink by at
+least a tenth (JPEG, PNG, fonts, audio) is stored as it is. In the
+component's `CMakeLists.txt`, after `idf_component_register`:
+
+```cmake
+bitbang_embed_web(camera DIR web)    # every file under main/web/, subfolders too
+```
+
+and in C:
+
+```c
+BITBANG_WEB(camera)                  /* declares camera_web_find */
+
+static esp_err_t index_get(httpd_req_t *req)
+{
+    return bitbang_send_web(req, camera_web_find, "index.html");
+}
+```
+
+`bitbang_send_web` sends the whole file with its Content-Type, and
+`Content-Encoding: gzip` when it is stored gzipped; nothing is decompressed on
+the device. Files are named by their path under the folder
+(`images/photo.jpg`). A missing one answers 404 and returns
+`ESP_ERR_NOT_FOUND`. Headers set before the call, such as `Cache-Control`, go
+out with it. Adding a file needs no CMake change; the folder is read again
+when it changes. Known types: `.html`, `.js`, `.mjs`, `.css`, `.json`, `.txt`,
+`.svg`, `.png`, `.jpg`, `.gif`, `.webp`, `.ico`, `.woff2`, `.mp3`, `.wav`;
+anything else stops the build.
+
 ### Reserved paths
 
 `/__bitbang/settings`, `/__bitbang/console` and `/__bitbang/ota` are answered

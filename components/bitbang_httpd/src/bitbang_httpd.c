@@ -694,19 +694,25 @@ esp_err_t bitbang_httpd_add_web(bitbang_httpd_web_fn find, const char *build)
     return ESP_OK;
 }
 
-static bool web_find(const char *name, size_t name_len,
-                     const uint8_t **gz, size_t *gz_len, const char **type)
+/* One of bitBang's own browser files: what is stored, and how. */
+typedef struct {
+    const uint8_t *data;
+    size_t         len;
+    const char    *type;
+    bool           gzipped;
+} web_file_t;
+
+static bool web_find(const char *name, size_t name_len, web_file_t *f)
 {
     for (int i = 0; i < s_web.count; i++) {
-        if (s_web.find[i](name, name_len, gz, gz_len, type)) {
+        if (s_web.find[i](name, name_len, &f->data, &f->len, &f->type, &f->gzipped)) {
             return true;
         }
     }
     return false;
 }
 
-static void serve_web(stream_t *s, const char *name, size_t name_len,
-                      const uint8_t *gz, size_t gz_len, const char *type)
+static void serve_web(stream_t *s, const char *name, size_t name_len, const web_file_t *f)
 {
     if (strcasecmp(s->method, "GET") != 0 && strcasecmp(s->method, "HEAD") != 0) {
         send_error(s, 405, "bitbang: GET only\n");
@@ -722,13 +728,15 @@ static void serve_web(stream_t *s, const char *name, size_t name_len,
 
     cJSON *h = cJSON_CreateObject();
     if (h != NULL) {
-        cJSON_AddStringToObject(h, "Content-Type", type);
+        cJSON_AddStringToObject(h, "Content-Type", f->type);
         cJSON_AddStringToObject(h, "ETag", etag);
         cJSON_AddStringToObject(h, "Cache-Control", "no-cache");
         if (!fresh) {
-            cJSON_AddStringToObject(h, "Content-Encoding", "gzip");
+            if (f->gzipped) {
+                cJSON_AddStringToObject(h, "Content-Encoding", "gzip");
+            }
             char n[16];
-            snprintf(n, sizeof(n), "%u", (unsigned) gz_len);
+            snprintf(n, sizeof(n), "%u", (unsigned) f->len);
             cJSON_AddStringToObject(h, "Content-Length", n);
         }
     }
@@ -736,12 +744,13 @@ static void serve_web(stream_t *s, const char *name, size_t name_len,
         return;
     }
     if (!fresh && strcasecmp(s->method, "GET") == 0) {
-        send_body(s, (const char *) gz, gz_len);
+        send_body(s, (const char *) f->data, f->len);
     }
     bitbang_swsp_send_frame(s->peer_id, s->dc, s->stream, SWSP_FLAG_FIN, "", 0);
-    ESP_LOGD(TAG, "stream %u: %s %.*s -> %d, %u bytes gzipped",
+    ESP_LOGD(TAG, "stream %u: %s %.*s -> %d, %u bytes%s",
              (unsigned) s->stream, s->method, (int) name_len, name,
-             fresh ? 304 : 200, fresh ? 0u : (unsigned) gz_len);
+             fresh ? 304 : 200, fresh ? 0u : (unsigned) f->len,
+             f->gzipped ? " gzipped" : "");
 }
 
 /* GET /__bitbang__/<name>: one of the files above, or a 404. Returns false
@@ -753,14 +762,12 @@ static bool serve_web_file(stream_t *s, const char *path, size_t plen)
     if (plen <= n || strncmp(path, prefix, n) != 0) {
         return false;
     }
-    const uint8_t *gz;
-    size_t gz_len;
-    const char *type;
-    if (!web_find(path + n, plen - n, &gz, &gz_len, &type)) {
+    web_file_t f;
+    if (!web_find(path + n, plen - n, &f)) {
         send_error(s, 404, "bitbang: no such file in this build\n");
         return true;
     }
-    serve_web(s, path + n, plen - n, gz, gz_len, type);
+    serve_web(s, path + n, plen - n, &f);
     return true;
 }
 
@@ -780,13 +787,11 @@ static bool serve_meta_page(stream_t *s, const char *path, size_t plen)
     memcpy(name, path + 2, len);
     memcpy(name + len, ".html", 5);
     len += 5;
-    const uint8_t *gz;
-    size_t gz_len;
-    const char *type;
-    if (!web_find(name, len, &gz, &gz_len, &type)) {
+    web_file_t f;
+    if (!web_find(name, len, &f)) {
         return false;
     }
-    serve_web(s, name, len, gz, gz_len, type);
+    serve_web(s, name, len, &f);
     return true;
 }
 

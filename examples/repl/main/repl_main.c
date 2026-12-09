@@ -257,16 +257,14 @@ static void repl_task(void *arg)
 /* -- the page --
  *
  * The device's one page is its console, full window, so the URL opens onto the
- * REPL. web/index.html, embedded in the image. */
-extern const char index_html_start[] asm("_binary_index_html_start");
-extern const char index_html_end[]   asm("_binary_index_html_end");
+ * REPL. web/index.html, compiled in gzipped by bitbang_embed_web
+ * (CMakeLists.txt). */
+BITBANG_WEB(repl)
 
 static esp_err_t root_get(httpd_req_t *req)
 {
-    httpd_resp_set_type(req, "text/html");
     httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
-    return httpd_resp_send(req, index_html_start,
-                           index_html_end - index_html_start - 1);
+    return bitbang_send_web(req, repl_web_find, "index.html");
 }
 
 static httpd_handle_t page_server_start(void)

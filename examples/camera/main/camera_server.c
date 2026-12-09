@@ -41,6 +41,7 @@
 #include "esp_wifi.h"
 #include "esp_heap_caps.h"
 #include "esp_camera.h"
+#include "bitbang.h"
 #include "bitbang_ota.h"
 #include "bitbang_settings.h"
 #include "lwip/sockets.h"
@@ -158,20 +159,15 @@ static const char STREAM_BOUNDARY[] = "\r\n--" PART_BOUNDARY "\r\n";
 static const char STREAM_PART[] =
     "Content-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n";
 
-/* The page, web/index.html, linked into the firmware image by EMBED_TXTFILES
- * in this component's CMakeLists.txt. The build adds a terminating NUL, which
- * the end symbol counts.
+/* The page, web/index.html, compiled into the firmware gzipped by
+ * bitbang_embed_web in this component's CMakeLists.txt.
  *
  * It was a C string here, which made a page into something nobody could read
  * or lint, and once let a CSS comment end a C comment early. Embedded rather
  * than on a filesystem partition so it stays part of the app image: an OTA
  * updates the page and the firmware it talks to together, and a rollback
- * rolls back both. Its comments ship with it -- 15.8 KB, 6.5 KB gzipped,
- * against 2.7 KB as a stripped string -- which is a page load's worth of
- * bytes, once, and the price of the explanation living next to what it
- * explains. */
-extern const char index_html_start[] asm("_binary_index_html_start");
-extern const char index_html_end[]   asm("_binary_index_html_end");
+ * rolls back both. */
+BITBANG_WEB(camera)
 
 /* What only the device knows, for the page's status line.
  *
@@ -209,10 +205,7 @@ static esp_err_t stats_handler(httpd_req_t *req)
 
 static esp_err_t index_handler(httpd_req_t *req)
 {
-    httpd_resp_set_type(req, "text/html");
-    /* Less one for the NUL that EMBED_TXTFILES appends. */
-    return httpd_resp_send(req, index_html_start,
-                           index_html_end - index_html_start - 1);
+    return bitbang_send_web(req, camera_web_find, "index.html");
 }
 
 static esp_err_t capture_handler(httpd_req_t *req)

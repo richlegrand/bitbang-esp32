@@ -61,16 +61,16 @@ typedef struct {
     uint32_t    worker_stack;/* bytes, 0 for the default */
 } bitbang_httpd_config_t;
 
-/* Finds one of a component's browser files by name: its gzipped bytes and
- * Content-Type. web_embed.py generates one per component that has a web/
- * directory, as <component>_web_find. */
+/* Finds one of a component's browser files by name: its stored bytes, its
+ * Content-Type, and whether the bytes are gzipped. web_embed.py generates one
+ * per bitbang_embed_web call, as <prefix>_web_find. */
 typedef bool (*bitbang_httpd_web_fn)(const char *name, size_t name_len,
-                                     const uint8_t **gz, size_t *gz_len,
-                                     const char **type);
+                                     const uint8_t **data, size_t *data_len,
+                                     const char **type, bool *gzipped);
 
 /* Serve a component's browser files: GET /__bitbang__/<name>, and each
  * meta-page -- a slash, a star and <page>, as in the settings page's path --
- * as <page>.html, with Content-Encoding: gzip. `build` is the
+ * as <page>.html, with Content-Encoding: gzip where stored so. `build` is the
  * table's build id (<component>_web_build); the device's UI build, sent in
  * ready, is made from all of them, so a change to any file changes it and
  * browsers fetch the files again.

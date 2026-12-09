@@ -15,23 +15,21 @@
 #include "esp_log.h"
 #include "esp_http_server.h"
 #include "cJSON.h"
+#include "bitbang.h"
 #include "bitbang_settings.h"
 #include "landing_server.h"
 
 static const char *TAG = "landing";
 
-/* Linked into the image by EMBED_TXTFILES, which appends a NUL. */
-extern const char index_html_start[] asm("_binary_index_html_start");
-extern const char index_html_end[]   asm("_binary_index_html_end");
+/* web/index.html, compiled in gzipped by bitbang_embed_web (CMakeLists.txt). */
+BITBANG_WEB(settings_tour)
 
 static esp_err_t root_get(httpd_req_t *req)
 {
-    httpd_resp_set_type(req, "text/html");
     /* The page changes with the firmware; a cached copy after a reflash is a
      * confusing way to lose an afternoon. */
     httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
-    return httpd_resp_send(req, index_html_start,
-                           index_html_end - index_html_start - 1);
+    return bitbang_send_web(req, settings_tour_web_find, "index.html");
 }
 
 /* The keys the page shows. Each value keeps its own JSON type. */

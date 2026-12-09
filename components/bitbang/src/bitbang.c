@@ -45,15 +45,30 @@ void bb_memory_trace_start(void);    /* bb_memory.c, with heap tracing on */
 /* Each component's browser files, generated from its web/ by web_embed.py.
  * Declared here rather than in the components' headers: nothing but
  * bitbang_start should call them. */
-#define BB_WEB_TABLE(prefix)                                                  \
-    extern const char prefix##_web_build[];                                   \
-    bool prefix##_web_find(const char *name, size_t name_len,                 \
-                           const uint8_t **gz, size_t *gz_len, const char **type);
-BB_WEB_TABLE(bitbang)
-BB_WEB_TABLE(bitbang_settings)
-BB_WEB_TABLE(bitbang_console)
-BB_WEB_TABLE(bitbang_ota)
-BB_WEB_TABLE(bitbang_stream)
+BITBANG_WEB(bitbang)
+BITBANG_WEB(bitbang_settings)
+BITBANG_WEB(bitbang_console)
+BITBANG_WEB(bitbang_ota)
+BITBANG_WEB(bitbang_stream)
+
+esp_err_t bitbang_send_web(struct httpd_req *req, bitbang_web_fn find,
+                           const char *name)
+{
+    const uint8_t *data;
+    size_t len;
+    const char *type;
+    bool gzipped;
+    if (find == NULL || name == NULL ||
+        !find(name, strlen(name), &data, &len, &type, &gzipped)) {
+        httpd_resp_send_404(req);
+        return ESP_ERR_NOT_FOUND;
+    }
+    httpd_resp_set_type(req, type);
+    if (gzipped) {
+        httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
+    }
+    return httpd_resp_send(req, (const char *) data, (ssize_t) len);
+}
 
 static const char *TAG = "bitbang";
 

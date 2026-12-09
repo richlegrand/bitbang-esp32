@@ -67,8 +67,8 @@ static const char *TAG = "waveforms";
 
 /* -- the page -- */
 
-extern const char index_html_start[] asm("_binary_index_html_start");
-extern const char index_html_end[]   asm("_binary_index_html_end");
+/* web/index.html, compiled in gzipped by bitbang_embed_web (CMakeLists.txt). */
+BITBANG_WEB(waveforms)
 
 static volatile bool s_ready;       /* io_pins_init has run */
 
@@ -82,8 +82,7 @@ static esp_err_t bad(httpd_req_t *req, const char *why);
 
 static esp_err_t root_get(httpd_req_t *req)
 {
-    httpd_resp_set_type(req, "text/html");
-    return httpd_resp_send(req, index_html_start, index_html_end - index_html_start);
+    return bitbang_send_web(req, waveforms_web_find, "index.html");
 }
 
 static esp_err_t send_json(httpd_req_t *req, cJSON *o)
