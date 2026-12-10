@@ -3,15 +3,15 @@
  * switch from anywhere, and one value that changes by itself.
  *
  * bitbang_init brings up NVS, the device's identity and Wi-Fi. An ordinary
- * esp_http_server serves the page. A one-row settings table puts the free
- * memory on the device's settings page. bitbang_start connects and serves.
- * The settings page, the console and the LED switch come with BitBang;
- * nothing here builds them.
+ * esp_http_server serves the page. Two settings tables, both on the Hello tab,
+ * put the free memory and the board's LED on the device's settings page.
+ * bitbang_start connects and serves. The settings page and the console come
+ * with BitBang; nothing here builds them.
  *
- * The LED is BitBang's, on the settings page's Device tab: its pin is the
- * led.pin setting, which the web installer stores from the board picked, and
- * BITBANG_LED_GPIO in menuconfig for an idf.py build. With no pin, the default,
- * the switch is there and says why nothing lights.
+ * The LED (led.c): its pin is the led.pin setting, which the web installer
+ * stores from the board picked, and HELLO_LED_GPIO in menuconfig for an
+ * idf.py build. With no pin, the default, the switch is there and says why
+ * nothing lights.
  */
 #include <stdio.h>
 #include "esp_log.h"
@@ -23,6 +23,7 @@
 #include "freertos/task.h"
 #include "bitbang.h"
 #include "bitbang_settings.h"
+#include "led.h"
 
 static const char *TAG = "hello";
 
@@ -40,8 +41,8 @@ static const char PAGE[] =
     " bitBang from wherever you are."
     /* A plain relative href: the service worker serves any path whose first
        segment starts with '*' as one of BitBang's pages. */
-    "<p><a href=\"/*settings\">Settings</a> has the LED switch (Device) and"
-    " the device's free memory (Hello).";
+    "<p><a href=\"/*settings\">Settings</a> has the LED switch and the"
+    " device's free memory (Hello).";
 
 static esp_err_t root_get(httpd_req_t *req)
 {
@@ -128,6 +129,7 @@ void app_main(void)
     ESP_ERROR_CHECK(bitbang_settings_register(SETTINGS,
                                               sizeof SETTINGS / sizeof SETTINGS[0],
                                               BITBANG_SETTINGS_INIT_AS_FOUND));
+    ESP_ERROR_CHECK(led_register_settings());        /* the LED, under it */
 
     /* The handle puts requests straight into the server above, with no
      * socket in between. */

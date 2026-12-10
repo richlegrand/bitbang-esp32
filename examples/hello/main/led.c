@@ -1,14 +1,13 @@
 /*
- * The board's LED, on the Device tab: which pin it is on, which way round it
- * lights, whether the pin may only be pulled low, and a switch. Every BitBang
- * device has the four settings; with no pin, the default, nothing is driven
- * and the switch says why.
+ * The board's LED, on the Hello tab: which pin it is on, which way round it
+ * lights, whether the pin may only be pulled low, and a switch. With no pin,
+ * the default, nothing is driven and the switch says why.
  *
  * The pin and its polarity are settings so that one image serves every board
  * of a chip: the web installer stores them from the board picked by its photo
  * (led.pin, led.active_low in its board profile), and an idf.py build takes
- * them from menuconfig (BITBANG_LED_GPIO, BITBANG_LED_ACTIVE_LOW), which are
- * the defaults. A pin change applies at once.
+ * them from menuconfig (HELLO_LED_GPIO, HELLO_LED_ACTIVE_LOW), which are the
+ * defaults. A pin change applies at once.
  *
  * Two halves: drive() and attach() know a pin and a polarity and nothing
  * else; the settings below are what hand them one.
@@ -21,12 +20,12 @@
 #include "soc/soc_caps.h"
 
 #include "bitbang_settings.h"
-#include "bb_led.h"
+#include "led.h"
 
-static const char *TAG = "bb_led";
+static const char *TAG = "led";
 
-static long s_pin = CONFIG_BITBANG_LED_GPIO;
-#if CONFIG_BITBANG_LED_ACTIVE_LOW
+static long s_pin = CONFIG_HELLO_LED_GPIO;
+#if CONFIG_HELLO_LED_ACTIVE_LOW
 static bool s_low = true;
 #else
 static bool s_low = false;
@@ -141,7 +140,7 @@ static void needs_pin(bitbang_setting_view_t *v)
  * level for the S3-EYE's. */
 static const bitbang_setting_t LED[] = {
     {
-        .key = "led.pin", .type = BITBANG_SETTING_INT, .group = "Device",
+        .key = "led.pin", .type = BITBANG_SETTING_INT, .group = "Hello",
         .section = "LED", .name = "LED pin",
         .hint = "The GPIO the board's LED is on, or -1 for none. A wrong one "
                 "drives a pin that may be wired to something else",
@@ -149,7 +148,7 @@ static const bitbang_setting_t LED[] = {
         .get_int = pin_get, .set_int = pin_set,
     },
     {
-        .key = "led.active_low", .type = BITBANG_SETTING_BOOL, .group = "Device",
+        .key = "led.active_low", .type = BITBANG_SETTING_BOOL, .group = "Hello",
         .section = "LED", .name = "Lights when low",
         .hint = "On for an LED wired to the supply, which lights when its pin "
                 "is driven low (the XIAO's, the ESP32-CAM's red one)",
@@ -157,7 +156,7 @@ static const bitbang_setting_t LED[] = {
         .get_bool = low_get, .set_bool = low_set, .refine = needs_pin,
     },
     {
-        .key = "led.open_drain", .type = BITBANG_SETTING_BOOL, .group = "Device",
+        .key = "led.open_drain", .type = BITBANG_SETTING_BOOL, .group = "Hello",
         .section = "LED", .name = "Open drain",
         .hint = "Never drive the pin high, only let it go: for an LED that a "
                 "pin driven high could burn (the ESP32-S3-EYE's)",
@@ -165,13 +164,13 @@ static const bitbang_setting_t LED[] = {
         .get_bool = od_get, .set_bool = od_set, .refine = needs_pin,
     },
     {
-        .key = "led.on", .type = BITBANG_SETTING_BOOL, .group = "Device",
+        .key = "led.on", .type = BITBANG_SETTING_BOOL, .group = "Hello",
         .section = "LED", .name = "LED",
         .get_bool = on_get, .set_bool = on_set, .refine = needs_pin,
     },
 };
 
-esp_err_t bb_led_register_settings(void)
+esp_err_t led_register_settings(void)
 {
     /* The build's pin first, so that a stored one replacing it at
      * registration lets go of a pin that was really taken. */

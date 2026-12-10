@@ -17,16 +17,6 @@ Used only when bitBang owns Wi-Fi (`bitbang_config_t.netif` is NULL). See
 | `BITBANG_WIFI_AP_TEST` | n | Erase the stored network at every boot and open the access point after 30 s instead of `ap_after_ms`. For testing provisioning. |
 | `BITBANG_SERIAL_SETUP` | y | Answer `bb> ` commands on the serial port; the web installer uses them to set the network. Turn off if the app reads the serial port without `bitbang_console_input_enable`. |
 
-## LED
-
-Defaults for the Device tab's LED settings (`led.pin`, `led.active_low`),
-which the web installer and the Device tab can override.
-
-| Option | Default | |
-|---|---|---|
-| `BITBANG_LED_GPIO` | -1 | -1 for none. |
-| `BITBANG_LED_ACTIVE_LOW` | n | |
-
 ## PIN
 
 | Option | Default | |

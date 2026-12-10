@@ -150,8 +150,8 @@ The page draws, decides and keeps up; the device samples and keeps.
   6-11 and 16-17, the S3's 26-37).
 
 PWM is the LED controller: up to 8 pins, at up to 4 frequencies, 10 Hz to
-40 kHz. The board's LED is an ordinary pin; this program leaves out
-bitBang's LED switch (`cfg.led = false`), so the page is its only owner.
+40 kHz. The board's LED is an ordinary pin here, driven from the page like
+any other.
 
 ### Settings (the gear, I/O tab)
 

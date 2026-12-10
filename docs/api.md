@@ -110,7 +110,7 @@ The page links to `/*settings` and `/*console`, bitBang's own pages.
 ## bitbang_config_t
 
 Start from `BITBANG_CONFIG_DEFAULT()`. A zeroed struct turns off `console`,
-`settings`, `led`, `bridge`, `print_url` and `print_qr`.
+`settings`, `bridge`, `print_url` and `print_qr`.
 
 ### Network
 
@@ -150,7 +150,6 @@ typedef void (*bitbang_net_cb_t)(bitbang_net_state_t state,
 |---|---|---|
 | `console` | true | Start the console. |
 | `settings` | true | Register the Device tab. The registry works either way. |
-| `led` | true | The board's LED on the Device tab. False for an app that drives the pin itself. |
 | `bridge` | true | False: requests for your paths get a 404. `/__bitbang/` is still served. |
 | `bridge_host`, `bridge_port` | `127.0.0.1`, 80 | Loopback mode only. |
 

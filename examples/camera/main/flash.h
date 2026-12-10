@@ -1,6 +1,6 @@
 /*
  * The board's flash LED, as a brightness on the Camera tab. A light for the
- * picture, not a status light: that is bb_led's, on the Device tab.
+ * picture, not a status light.
  */
 #pragma once
 

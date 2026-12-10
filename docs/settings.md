@@ -321,7 +321,7 @@ setting anyway.
 
 Both return `ESP_ERR_INVALID_ARG` for a NULL table or a count of 0, and
 `ESP_ERR_NO_MEM` when eight tables are already registered (bitBang's own use
-up to four) or the lock can't be created. Problems with individual settings
+up to three) or the lock can't be created. Problems with individual settings
 are logged, never returned.
 
 ### What registration does
@@ -615,16 +615,6 @@ tables, all in the group Device:
 
 All but Restart, the log level and the PIN are readonly.
 
-Unless `cfg.led` is false, an LED section follows. Its rows are writable and
-saved:
-
-| Key | Shows | Notes |
-|---|---|---|
-| `led.pin` | LED pin | INT, -1 (none) to the chip's highest GPIO. `config`. Starts from `BITBANG_LED_GPIO` ([LED](configuration.md#led)). |
-| `led.active_low` | Lights when low | `config`. |
-| `led.open_drain` | Open drain | `config`. Never drives the pin high. |
-| `led.on` | LED | The switch. Disabled while there is no pin. |
-
 When bitBang owns Wi-Fi (`cfg.netif` is NULL), a Wi-Fi section follows, seen
 and changed only with `BB_ACCESS_WIFI` (the owner link):
 
@@ -808,8 +798,9 @@ with it. And the custom properties `--accent`, `--dim`, `--line`, `--bad`,
 
 ## Examples
 
-- `examples/hello`: one `live` INT on its own tab. The LED switch on its page
-  is the Device tab's.
+- `examples/hello`: a `live` INT and the board's LED (its pin, polarity and a
+  switch), on a tab of its own. The pin is a `config` INT the web installer
+  presets from the board's profile.
 - `examples/settings_tour`: every type and flag the panel can render, one idea
   per tab, with `INIT_DEFAULTS`. Read `main/settings_table.c` with the page
   open beside it; its README walks through the tabs.

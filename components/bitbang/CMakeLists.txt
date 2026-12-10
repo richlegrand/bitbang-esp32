@@ -4,7 +4,7 @@
 # it would otherwise still list those files and fail.)
 idf_component_register(
     SRCS "src/bitbang.c" "src/bb_wifi.c" "src/bb_portal.c" "src/bb_serial.c"
-         "src/bb_led.c" "src/bb_memory.c"
+         "src/bb_memory.c"
     INCLUDE_DIRS "include"
     # The provisioning page, served by the device when it has no network to
     # fetch one from.

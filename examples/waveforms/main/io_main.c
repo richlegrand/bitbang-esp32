@@ -794,8 +794,6 @@ void app_main(void)
     ESP_LOGI(TAG, "bitBang I/O %s", desc->version);
 
     bitbang_config_t cfg = BITBANG_CONFIG_DEFAULT();
-    /* No LED switch: every pin is the page's, the LED's among them. */
-    cfg.led = false;
     ESP_ERROR_CHECK(bitbang_init(&cfg));             /* returns with an address */
 
     httpd_handle_t page = page_start();
