@@ -316,6 +316,17 @@ uint8_t *bitbang_qr(int *size)
     return qr_of(url, size);
 }
 
+uint8_t *bitbang_qr_encode(const char *text, int *size)
+{
+    if (text == NULL) {
+        if (size != NULL) {
+            *size = 0;
+        }
+        return NULL;
+    }
+    return qr_of(text, size);
+}
+
 /* One line of the box: "|  text<pad>  |". */
 static void box_line(const char *text, int w)
 {
@@ -418,6 +429,16 @@ static void observe_state(bitbang_protocol_state_t state, void *user)
     }
     if (pub == BITBANG_STATE_CONNECTED) {
         on_registered();
+    }
+    /* Every third attempt in a row that couldn't look up the server, about
+     * 45 s: a lease whose DNS server never answers -- seen after a cold
+     * power-on, with a reset fixing it -- otherwise strands the device for
+     * good. A new lease is what the reset gave it. */
+    int dns = bitbang_protocol_dns_failures();
+    if (pub == BITBANG_STATE_DISCONNECTED && dns > 0 && dns % 3 == 0) {
+        char why[64];
+        snprintf(why, sizeof(why), "%d lookups of the server failed", dns);
+        bb_wifi_renew(why);
     }
     if (s_cfg.on_state != NULL) {
         s_cfg.on_state(pub, s_cfg.observer_user);
@@ -752,4 +773,9 @@ const char *bitbang_uid(void)
 const char *bitbang_access_code(void)
 {
     return bitbang_identity_access_code();
+}
+
+int bitbang_connections(void)
+{
+    return bitbang_signaling_sessions();
 }

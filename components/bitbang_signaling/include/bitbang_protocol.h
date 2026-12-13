@@ -34,6 +34,12 @@ int  bitbang_protocol_get_ice_servers(uint32_t *count, void *array);
 void bitbang_protocol_set_observer(bitbang_state_cb_t on_state,
                                    bitbang_msg_cb_t on_msg, void *user);
 
+/* How many connection attempts in a row have failed to look up the server's
+ * name, 0 once an attempt gets further. Current when the state callback
+ * reports DISCONNECTED: a network that hands out a DNS server which never
+ * answers leaves the device here until something renews its lease. */
+int bitbang_protocol_dns_failures(void);
+
 /* The 6-digit pairing code from `registered`, or "" if the server issued
  * none. Valid after the state callback reports CONNECTED. */
 const char *bitbang_protocol_pairing_code(void);

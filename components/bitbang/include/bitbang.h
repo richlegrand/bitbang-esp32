@@ -316,10 +316,27 @@ size_t bitbang_owner_url(char *buf, size_t cap);
  */
 uint8_t *bitbang_qr(int *size);
 
+/*
+ * Any text as a QR code, in the same form as bitbang_qr: a new array of
+ * size*size bytes the caller frees. For something bitBang doesn't make
+ * itself, such as the provisioning access point as a Wi-Fi QR code
+ * ("WIFI:T:nopass;S:<ssid>;;"), which a phone's camera offers to join.
+ * Usable from the start of bitbang_init, including from on_net while it
+ * provisions. NULL, with *size 0, before then, for text too long to encode
+ * (versions up to 10, low error correction: about 270 bytes), or if there is
+ * no memory.
+ */
+uint8_t *bitbang_qr_encode(const char *text, int *size);
+
 /* The device's uid, and the share code that goes after '#' in its share link.
  * Valid after bitbang_init. */
 const char *bitbang_uid(void);
 const char *bitbang_access_code(void);
+
+/* How many browsers are connected now, on either link: each one counts from
+ * the moment it gets through until it leaves or its connection fails. For a
+ * status line, such as the camera's screen. Safe from any task. */
+int bitbang_connections(void);
 
 /* -- an app's own web files --
  *

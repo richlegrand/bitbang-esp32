@@ -344,8 +344,10 @@ Neither goes to the console backlog, where a remote session could read it.
 size_t      bitbang_url(char *buf, size_t cap);        /* share link */
 size_t      bitbang_owner_url(char *buf, size_t cap);  /* owner link */
 uint8_t    *bitbang_qr(int *size);                     /* share link's QR */
+uint8_t    *bitbang_qr_encode(const char *text, int *size);   /* any text's */
 const char *bitbang_uid(void);
 const char *bitbang_access_code(void);                 /* share code */
+int         bitbang_connections(void);                 /* browsers connected now */
 ```
 
 Valid after `bitbang_init`. The URL functions return the length as `snprintf`
@@ -365,3 +367,10 @@ if (qr != NULL) {
     free(qr);
 }
 ```
+
+`bitbang_qr_encode` does the same for any text up to about 270 bytes, such as
+a Wi-Fi QR code for the setup access point (`WIFI:T:nopass;S:<ssid>;;`), and
+works from the start of `bitbang_init`.
+
+`bitbang_connections` counts the browsers connected on either link, from when
+each gets through until it leaves. The camera example's screen shows it.

@@ -11,7 +11,7 @@
  *   bb< {"ev":"hello","project":"camera","version":"0.5.0",...}
  *   bb> {"cmd":"scan"}
  *   bb< {"ev":"scan","nets":[{"ssid":"home","rssi":-48,"auth":"wpa2"}]}
- *   bb> {"cmd":"set","profile":{"camera.board":"xiao-s3"},
+ *   bb> {"cmd":"set","profile":{"led.pin":3},
  *        "wifi":{"ssid":"home","pass":"..."}}
  *   bb< {"ev":"profile","applied":1,"failed":{}}
  *   bb< {"ev":"wifi","state":"joining","ssid":"home"}

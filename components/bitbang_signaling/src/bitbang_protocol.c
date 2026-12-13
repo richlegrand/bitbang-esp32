@@ -26,6 +26,7 @@
 #include "esp_random.h"
 #include "esp_system.h"
 #include "esp_websocket_client.h"
+#include "esp_tls_errors.h"
 #include "esp_crt_bundle.h"
 #include "cJSON.h"
 #include <stdbool.h>
@@ -90,6 +91,10 @@ static struct {
     /* Unjittered backoff, doubling per failed attempt. The wait actually
        handed to the client is drawn from it; see reconnect_backoff. */
     uint32_t reconnect_ms;
+
+    /* Connection attempts in a row that failed to look up the server's
+       name; zero once one gets further. See bitbang_protocol_dns_failures. */
+    volatile int dns_failures;
 
     /* Set by the shutdown handler: the socket is being closed on purpose,
        so its going down is neither news nor a reason to reconnect. */
@@ -279,6 +284,7 @@ static void ws_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     g.ws_task = xTaskGetCurrentTaskHandle();
     switch (id) {
     case WEBSOCKET_EVENT_CONNECTED:
+        g.dns_failures = 0;
         ESP_LOGI(TAG, "websocket up");
         /* Not CONNECTED yet: the device is not usable until `registered`. */
         send_register();
@@ -322,12 +328,19 @@ static void ws_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         }
         break;
 
-    case WEBSOCKET_EVENT_ERROR:
+    case WEBSOCKET_EVENT_ERROR: {
         if (g.shutting_down) {
             break;
         }
-        ESP_LOGE(TAG, "websocket error");
+        /* Before the DISCONNECTED that follows, so an observer of that sees
+           this attempt counted. */
+        const esp_websocket_event_data_t *e = data;
+        bool dns = e != NULL
+                   && e->error_handle.esp_tls_last_esp_err == ESP_ERR_ESP_TLS_CANNOT_RESOLVE_HOSTNAME;
+        g.dns_failures = dns ? g.dns_failures + 1 : 0;
+        ESP_LOGE(TAG, "websocket error%s", dns ? ": the server's name didn't resolve" : "");
         break;
+    }
 
     default:
         break;
@@ -572,4 +585,9 @@ int bitbang_protocol_get_ice_servers(uint32_t *count, void *array)
 const char *bitbang_protocol_pairing_code(void)
 {
     return g.pairing_code;
+}
+
+int bitbang_protocol_dns_failures(void)
+{
+    return g.dns_failures;
 }

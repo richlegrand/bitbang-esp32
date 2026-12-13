@@ -100,6 +100,8 @@ static struct {
     /* esp_restart is under way: the drop that follows is its own Wi-Fi
        stop, not something to report or retry. */
     volatile bool restarting;
+    /* bb_wifi_renew dropped the station on purpose, until the new lease. */
+    volatile bool renewing;
     volatile bool applying;
     volatile bool ap_up;
 
@@ -265,6 +267,9 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         if (s.ap_up) {
             esp_timer_stop(s.retry);
             esp_timer_start_once(s.retry, (uint64_t) AP_RETRY_MS * 1000);
+        } else if (s.renewing) {
+            /* bb_wifi_renew's own drop: straight back, without an outage. */
+            esp_wifi_connect();
         } else {
             ESP_LOGW(TAG, "wifi dropped (reason %u), retrying", d->reason);
             /* Timed from the first drop, not the latest: each retry fails
@@ -276,7 +281,17 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         }
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         const ip_event_got_ip_t *e = data;
-        ESP_LOGI(TAG, "got ip " IPSTR, IP2STR(&e->ip_info.ip));
+        /* The DNS server with it: the one thing in the lease that can leave
+         * a device online but unable to find the server. */
+        esp_netif_dns_info_t dns = { 0 };
+        if (esp_netif_get_dns_info(e->esp_netif, ESP_NETIF_DNS_MAIN, &dns) == ESP_OK
+                && dns.ip.type == ESP_IPADDR_TYPE_V4 && dns.ip.u_addr.ip4.addr != 0) {
+            ESP_LOGI(TAG, "got ip " IPSTR ", dns " IPSTR,
+                     IP2STR(&e->ip_info.ip), IP2STR(&dns.ip.u_addr.ip4));
+        } else {
+            ESP_LOGW(TAG, "got ip " IPSTR ", but no DNS server with it", IP2STR(&e->ip_info.ip));
+        }
+        s.renewing = false;
         esp_timer_stop(s.outage);
         xEventGroupSetBits(s.ev, B_GOT_IP);
     }
@@ -628,6 +643,19 @@ bb_try_t bb_wifi_try_status(const bb_wifi_reason_t **reason, const char **ssid)
     if (reason) *reason = s.try_reason;
     if (ssid)   *ssid = s.try_ssid;
     return s.try_state;
+}
+
+void bb_wifi_renew(const char *why)
+{
+    /* Not while something else has the station: a test, the access point,
+     * an apply, or a restart. */
+    if (!s.running || s.testing || s.ap_up || s.applying || s.restarting
+            || s.renewing || !aimed()) {
+        return;
+    }
+    ESP_LOGW(TAG, "%s; rejoining for a fresh lease", why);
+    s.renewing = true;
+    esp_wifi_disconnect();      /* the drop's handler reconnects */
 }
 
 void bb_wifi_ok_seen(void)

@@ -507,12 +507,11 @@ value is saved. For one key it returns `ESP_OK`, `ESP_ERR_NOT_FOUND`,
 it. For a group or everything it always returns `ESP_OK`, logging each
 refusal.
 
-### bitbang_settings_preset and bitbang_settings_stored
+### bitbang_settings_preset
 
 ```c
 esp_err_t bitbang_settings_preset(const char *key, const cJSON *value,
                                   char *err, size_t errlen);
-bool bitbang_settings_stored(const char *key, char *buf, size_t n);
 ```
 
 `bitbang_settings_preset` sets a setting that may not be registered yet. For a
@@ -522,11 +521,6 @@ table registers, checked then like any saved value. It returns
 `ESP_ERR_INVALID_ARG` for a value or key that can't be kept, with `err` saying
 why, and `ESP_FAIL` when storing failed. The serial setup commands use it to
 set `led.pin` and the like before the app has registered anything.
-
-`bitbang_settings_stored` copies the stored text of a setting into `buf`,
-whether or not it is registered, and returns false when nothing is stored.
-The camera example reads `camera.board` this way to pick the camera's pins
-before its settings can register.
 
 ### Export and import
 

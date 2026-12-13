@@ -188,6 +188,60 @@ static void offer_task_fn(void *arg)
     }
 }
 
+/* -- who is connected --
+ *
+ * A peer counts from its bitBang channel opening, the point a browser has
+ * actually got through, to the SDK reporting it gone. Eight slots against a
+ * cap of a few sessions; a departure reported twice, or for a peer never
+ * counted, finds nothing to remove. */
+
+#define SESSION_SLOTS 8
+
+static char s_session[SESSION_SLOTS][APP_WEBRTC_MAX_SIGNALING_CLIENT_ID_LEN + 1];
+static portMUX_TYPE s_session_lock = portMUX_INITIALIZER_UNLOCKED;
+
+static void session_add(const char *peer)
+{
+    portENTER_CRITICAL(&s_session_lock);
+    int free_at = -1;
+    bool have = false;
+    for (int i = 0; i < SESSION_SLOTS && !have; i++) {
+        if (s_session[i][0] == '\0') {
+            if (free_at < 0) {
+                free_at = i;
+            }
+        } else if (strcmp(s_session[i], peer) == 0) {
+            have = true;
+        }
+    }
+    if (!have && free_at >= 0) {
+        strlcpy(s_session[free_at], peer, sizeof(s_session[free_at]));
+    }
+    portEXIT_CRITICAL(&s_session_lock);
+}
+
+static void session_remove(const char *peer)
+{
+    portENTER_CRITICAL(&s_session_lock);
+    for (int i = 0; i < SESSION_SLOTS; i++) {
+        if (strcmp(s_session[i], peer) == 0) {
+            s_session[i][0] = '\0';
+        }
+    }
+    portEXIT_CRITICAL(&s_session_lock);
+}
+
+int bitbang_signaling_sessions(void)
+{
+    int n = 0;
+    portENTER_CRITICAL(&s_session_lock);
+    for (int i = 0; i < SESSION_SLOTS; i++) {
+        n += s_session[i][0] != '\0';
+    }
+    portEXIT_CRITICAL(&s_session_lock);
+    return n;
+}
+
 /* -- data channel -- */
 
 static void on_dc_open(uint64_t custom, void *dc, const char *peer_id)
@@ -203,6 +257,9 @@ static void on_dc_open(uint64_t custom, void *dc, const char *peer_id)
      * nothing gets one channel named "bitbang", so the unlabelled case is the
      * same channel by another route. */
     if (label == NULL || strcmp(label, BITBANG_SWSP_CHANNEL) == 0) {
+        if (peer_id != NULL) {
+            session_add(peer_id);
+        }
         bitbang_verify_send_reply(peer_id, dc);
         return;
     }
@@ -231,6 +288,7 @@ static void on_webrtc_event(app_webrtc_event_data_t *ev, void *ctx)
         return;
     }
 
+    session_remove(ev->peer_id);
     /* The application's handler and any component's. */
     bitbang_peer_gone_notify(ev->peer_id);
 }

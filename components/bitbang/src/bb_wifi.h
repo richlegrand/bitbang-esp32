@@ -72,6 +72,12 @@ bb_try_t bb_wifi_try_status(const bb_wifi_reason_t **reason, const char **ssid);
  * can close without waiting out the whole linger. */
 void bb_wifi_ok_seen(void);
 
+/* Drop the stored network and join it again, for a new DHCP lease: what a
+ * power cycle would do, for a lease whose DNS server never answers. `why`
+ * goes in the log. Does nothing while provisioning, testing a network, or
+ * restarting, or on an app's own netif (BitBang doesn't own the station). */
+void bb_wifi_renew(const char *why);
+
 /* bb_portal.c: the captive portal -- DNS that answers every name with the
  * access point's address, and a web server with the page: on port 80, or on
  * 8080 when port 80 is taken, with the connectivity checks registered on

@@ -41,6 +41,10 @@ typedef struct {
 /* The vtable, for app_webrtc_config_t.signaling_client_if. */
 webrtc_signaling_client_if_t *bitbang_signaling_client_if_get(void);
 
+/* Browsers connected now: peers whose bitBang channel opened and that the
+ * SDK hasn't reported gone. bitbang_connections() in bitbang.h. */
+int bitbang_signaling_sessions(void);
+
 #ifdef __cplusplus
 }
 #endif
