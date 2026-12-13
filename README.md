@@ -16,36 +16,36 @@ forwarding, no cloud account, no app to install.
 
 ## What bitBang includes 
 
-- **Access your device with a browser from anywhere.** That's the main thing
+- **Access your device with a browser from anywhere** That's the main thing
   [bitBang](https://github.com/richlegrand/bitbang) does.
 - **A console in the browser** Usually, when your ESP32 program prints
   something (for status or debugging), it goes out the serial or USB port,
   and you can read it only if you're in the same room. Now you can see the
   console in your browser from anywhere. [console.md](docs/console.md)
-- **Live video and audio** Media is a first-class citizen, so sending a
-  camera feed or microphone audio to a browser is simplified.
+- **Live video and audio** bitBang uses WebRTC, so media is a first-class citizen, 
+  and sending and rendering live video and audio in a browser is simplified. 
   [streams.md](docs/streams.md)
-- **A settings module** Your application has settings -- volume, white
+- **A settings module** ESP32 applications typically have settings -- volume, white
   balance, resolution, LED brightness and so on. The settings module takes care of
   rendering to a browser and keeping the settings values across power cycles 
   (if you want). You just specify an array of structs, one entry per setting. 
   [settings.md](docs/settings.md)
-- **Wi-Fi features** Your device is effectively "bricked"
-  when it loses Wi-Fi (e.g. it can't reach its network from your garage, or it's
+- **Wi-Fi features** Losing its Wi-Fi connection can make your device
+  temporarily useless (e.g. it can't reach its network from your garage, or it's
   somewhere new). As a fail-safe, it creates an access point with a captive
   portal, so you can give it the new network credentials from your phone (browser).
   [Wi-Fi](docs/api.md#wi-fi)
-- **Crash reports** Your device crashes for some reason (and restarts as it should). 
-  You want to know that a crash happened, and why. 
+- **Crash reports** If your device crashes for some reason (and restarts as it should),
+  you want to know that it crashed, and why. 
   A crash report is 
   generated and saved in flash upon the next boot, so it survives subsequent power cycles 
   and reboots. You can retrieve the report later from a browser.
   It includes your device's final messages and backtrace so you can diagnose and fix the 
   issue. [console.md](docs/console.md#the-crash-after-a-reset)
-- **Firmware updates from the browser** Same deal: over the same URL update your device's 
-  firmware from a browser anywhere. [ota.md](docs/ota.md)
+- **Firmware updates from the browser** You can update your device's 
+  firmware from a browser anywhere with the same URL. [ota.md](docs/ota.md)
 
-Features/options you don't need/want can be skipped to save resources. 
+Features/options you don't need can be skipped to save resources. 
 How much flash, RAM and CPU all of this takes is in
 [bitbang_resources.md](docs/bitbang_resources.md). Every option you can set is
 in [configuration.md](docs/configuration.md). 
@@ -61,26 +61,47 @@ or later, and an ESP32-S3 or ESP32 board with PSRAM, plugged in over USB.
     . <your esp-idf>/export.sh
     idf.py build flash monitor
 
-That builds for the ESP32-S3 with PSRAM. For the original ESP32, make the last
+The commands above build for the ESP32-S3 with PSRAM. For the original ESP32, make the last
 line
 
     idf.py -B build-esp32 -D SDKCONFIG=$PWD/sdkconfig.board-esp32 -D IDF_TARGET=esp32 build flash monitor
 
 The first time it boots, the board has no Wi-Fi network to join, so it opens
 an access point named `bitbang-` plus four characters. Join it from your
-phone, pick your network, and the board remembers it. Then the monitor prints
-two links in a box, along with a QR code:
+phone and choose your network. It will write the Wi-Fi 
+credentials to flash and use them for subsequent boot cycles. To get the device's URL you
+will need to use the ESP-IDF tool `idf.py monitor` or go to [https://espressif.github.io/esptool-js/](https://espressif.github.io/esptool-js/), connect with your device, and click on reset. The monitor will print
+two URLs in a box, along with a QR code:
+```
++-------------------------------------------------------------------------------------------------+
+|  Owner link (yours, can change anything):  https://bitba.ng/UhX1tQn1RlojoQe1uZ2k7w#wxPjTxj6CYI  |
+|  Share link (no admin, hand this out):     https://bitba.ng/UhX1tQn1RlojoQe1uZ2k7w#4p9JaPQa23Y  |
++-------------------------------------------------------------------------------------------------+
+Owner link, to scan:
+█████████████████████████████████
+██ ▄▄▄▄▄ █▀  ▀▀ ▄ ▀▀████ ▄▄▄▄▄ ██
+██ █   █ █▄▀█▄ █▄  ▄▀▀ █ █   █ ██
+██ █▄▄▄█ █ ▄▀█▀▄█ █  ▀██ █▄▄▄█ ██
+██▄▄▄▄▄▄▄█ █ █▄█ █ ▀▄█▄█▄▄▄▄▄▄▄██
+██▄▄▀▄▀█▄▄▀▀█     ▀▀ █▄▀ ▄▄▀▄▄▀██
+██  ▀▄█▄▄ ▀▀▀▀ ▀█▀ █   ████▄  ███
+██▄ ▄▀▄▀▄ ▀▀▄██▄▄██▀▀▄▀▀▄██▄█▄▄██
+██▄▀▀▀▄█▄█▄█▀▄▄ ▀▀█▀▄▀█ ▀▄▄ ▄ ▄██
+███▀█▄▀█▄ ▀ ▄  ▀██▄ ██▄ ▀ █▀█▄▀██
+██▄█▄█ █▄▀▄▄█▀▄▄▀▀█▀██▀ █  ██  ██
+██▄█▄█▄█▄▄ ▀▄█▀▄ █ ███ ▄▄▄ █ ▀▀██
+██ ▄▄▄▄▄ █▄█▀█   ▀▄▄▀▄ █▄█ ▀▀▄▀██
+██ █   █ █▀▄ ▀▀█▀▀█▄█▀ ▄   ▀▀█▄██
+██ █▄▄▄█ █▀▀ ▄▄▀██▀▀▄  ██▀ ▄▄▀▄██
+██▄▄▄▄▄▄▄█▄██▄▄██▄█▄█▄▄▄▄█▄▄█▄███
+▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
 
-    +---------------------------------------------------------------------------------+
-    |  Owner link (yours, can change anything):  https://bitba.ng/<uid>#<owner code>  |
-    |  Share link (no admin, hand this out):     https://bitba.ng/<uid>#<share code>  |
-    +---------------------------------------------------------------------------------+
+```
+Open the owner URL, or scan the QR code with your phone. The URLs are stored in flash and stay the same as long as the flash isn't erased. 
 
-Open the owner link in any browser, anywhere. (Ta-da!)
+The owner link includes privileged things like a restart button, console, device settings, and OTA firmware update. You can hand the share link to a friend and expect that they won't break anything. 
 
 ## Examples
-
-Each builds the same way from its own directory, and each has a README.
 
 | Example | What it does |
 |---|---|
@@ -95,7 +116,7 @@ Each builds the same way from its own directory, and each has a README.
 
 BitBang is an ESP-IDF component on the
 [component registry](https://components.espressif.com/components/richlegrand/bitbang).
-You need ESP-IDF v5.5 or later and an ESP32 or ESP32-S3 with PSRAM. In short:
+You'll need ESP-IDF v5.5 or later and an ESP32 or ESP32-S3 with PSRAM. In short:
 
 1. Add it: `idf.py add-dependency "richlegrand/bitbang"`.
 2. Copy in its settings (`sdkconfig.bitbang*`) and a partition table.
