@@ -1,0 +1,6 @@
+# Espressif ESP32-S3-EYE: ESP32-S3 with 8 MB flash and 8 MB octal PSRAM,
+# console on its USB port -- the S3's usual module, in
+# sdkconfig.defaults.esp32s3. An I2S microphone and a 240x240 screen; see
+# main/board.c. The board a plain `idf.py build` is for.
+CONFIG_IDF_TARGET="esp32s3"
+CONFIG_BITBANG_CAMERA_BOARD_ESP32S3_EYE=y

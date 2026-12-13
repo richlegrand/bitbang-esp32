@@ -1,34 +1,48 @@
 menu "bitBang camera"
 
-choice BITBANG_CAMERA_MODEL
-    prompt "Camera board"
-    default BITBANG_CAMERA_MODEL_ESP32S3_EYE
+choice BITBANG_CAMERA_BOARD
+    prompt "Board"
+    default BITBANG_CAMERA_BOARD_ESP32S3_EYE if IDF_TARGET_ESP32S3
+    default BITBANG_CAMERA_BOARD_ESP32_CAM_AI_THINKER if IDF_TARGET_ESP32
+    default BITBANG_CAMERA_BOARD_CUSTOM
     help
-      The board the camera starts on when the device has no camera.board
-      setting stored -- a board set up with idf.py rather than the web
-      installer, which stores one. The setting, on the Camera tab, chooses
-      among the boards of this chip at boot, so one image serves them all
-      (main/board.c). Anything not listed uses Custom.
+      The board this image is for: its camera pins, and whether it has a
+      microphone, a flash LED or a screen (main/board.c). An image runs on
+      the board it was built for and no other.
 
-      For a board with a file in boards/, pass -D BITBANG_BOARD=<name>
-      instead: it sets this, and the chip, flash, PSRAM and console too.
+      Choose it with -D BITBANG_BOARD=<id> rather than here: that also sets
+      the chip and names the image camera-<id> (README.md, Boards). Anything
+      not listed uses Custom, with the pins below.
 
-config BITBANG_CAMERA_MODEL_ESP32S3_EYE
+config BITBANG_CAMERA_BOARD_ESP32S3_EYE
     bool "ESP32-S3-EYE"
-config BITBANG_CAMERA_MODEL_ESP32S3_CAM
+    depends on IDF_TARGET_ESP32S3
+config BITBANG_CAMERA_BOARD_ESP32S3_CAM
     bool "Freenove-style ESP32-S3-CAM (the S3-EYE's pins, no microphone)"
-config BITBANG_CAMERA_MODEL_AI_THINKER
+    depends on IDF_TARGET_ESP32S3
+config BITBANG_CAMERA_BOARD_XIAO_ESP32S3_SENSE
+    bool "Seeed Studio XIAO ESP32S3 Sense"
+    depends on IDF_TARGET_ESP32S3
+config BITBANG_CAMERA_BOARD_ESP32_CAM_AI_THINKER
     bool "ESP32-CAM classic (aka AI-Thinker)"
-config BITBANG_CAMERA_MODEL_XIAO_ESP32S3
-    bool "Seeed XIAO ESP32S3 Sense"
-config BITBANG_CAMERA_MODEL_WROVER_KIT
+    depends on IDF_TARGET_ESP32
+config BITBANG_CAMERA_BOARD_ESP32_WROVER_KIT
     bool "ESP-WROVER-KIT"
-config BITBANG_CAMERA_MODEL_CUSTOM
+    depends on IDF_TARGET_ESP32
+config BITBANG_CAMERA_BOARD_CUSTOM
     bool "Custom (enter pins below)"
 endchoice
 
+# What the chosen board has, for the options below and for board.c.
+config BITBANG_CAMERA_BOARD_HAS_MIC
+    bool
+    default y if BITBANG_CAMERA_BOARD_ESP32S3_EYE || BITBANG_CAMERA_BOARD_XIAO_ESP32S3_SENSE
+config BITBANG_CAMERA_BOARD_HAS_SCREEN
+    bool
+    default y if BITBANG_CAMERA_BOARD_ESP32S3_EYE
+
 menu "Custom camera pins"
-    visible if BITBANG_CAMERA_MODEL_CUSTOM
+    visible if BITBANG_CAMERA_BOARD_CUSTOM
 
 config BITBANG_CAMERA_PIN_PWDN
     int "PWDN"
@@ -82,7 +96,8 @@ endmenu
 
 config BITBANG_AUDIO_STREAM
     bool "Capture the microphone and send it as cam/audio"
-    default n
+    depends on BITBANG_CAMERA_BOARD_HAS_MIC
+    default y
     help
         Capture from the onboard microphone, u-law encode it, and send it
         on its own data channel as the audio component of the cam
@@ -93,8 +108,17 @@ config BITBANG_AUDIO_STREAM
         A listener has to subscribe before anything is sent, so declaring the
         channel costs a channel per session and nothing else.
 
-        ESP32-S3 only (on the original ESP32 the camera driver uses I2S0),
-        and needs a board whose microphone is declared in board.c: so far
-        the ESP32-S3-EYE (I2S) and the XIAO ESP32S3 Sense (PDM).
+        Offered for the boards with a microphone: the ESP32-S3-EYE (I2S) and
+        the XIAO ESP32S3 Sense (PDM).
+
+config BITBANG_CAMERA_SCREEN
+    bool "Show the share link on the board's screen"
+    depends on BITBANG_CAMERA_BOARD_HAS_SCREEN
+    default y
+    help
+        A QR code for the share link once the device is online, and one for
+        the setup access point while it provisions (main/display.c). Off,
+        the LCD driver isn't linked and the screen stays dark, free for an
+        app's own use.
 
 endmenu

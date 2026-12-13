@@ -2,17 +2,20 @@
 # Build one example as a release image, the way the web installer ships it
 # (bitbang-docs web-installer.md, *Installing*, *Builds*).
 #
-#   tools/release_image.sh <example> <program> <version> <target> <out> [ref] [board]
+#   tools/release_image.sh <example> <program> <version> <build> <out> [ref] [overlays]
 #
 #   example   examples/<example>, e.g. camera
 #   program   the installer catalog's id for it, e.g. camera
 #   version   e.g. 0.1.0: the app description's version, and the folder
-#   target    esp32s3 or esp32
-#   out       where the files go: <out>/<program>/<version>/<target>/ and
+#   build     what the image is for, and the catalog's key for it: a board
+#             id for an example built per board (one with
+#             boards/<build>.defaults, e.g. camera's esp32s3-eye), else a
+#             chip, esp32s3 or esp32
+#   out       where the files go: <out>/<program>/<version>/<build>/ and
 #             <out>/tables/
 #   ref       the commit to build (default HEAD); it must be committed
-#   board     a boards/<board>.defaults overlay (-D BITBANG_BOARD), e.g.
-#             esp32cam for the ESP32 image, which needs one for its chip
+#   overlays  comma-separated names in the example's overlays/
+#             (-D BITBANG_OVERLAYS), e.g. esp32-rev3
 #
 # From a clean checkout of <ref> in a temporary worktree, so nothing that
 # isn't committed gets in: no sdkconfig, and above all no
@@ -27,10 +30,10 @@
 set -euo pipefail
 
 if [ $# -lt 5 ]; then
-    sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
 fi
-EXAMPLE=$1 PROGRAM=$2 VERSION=$3 TARGET=$4 OUT=$5 REF=${6:-HEAD} BOARD=${7:-}
+EXAMPLE=$1 PROGRAM=$2 VERSION=$3 BUILD=$4 OUT=$5 REF=${6:-HEAD} OVERLAYS=${7:-}
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 : "${IDF_PATH:?run . <esp-idf>/export.sh first}"
@@ -73,9 +76,20 @@ SRC="$WORK/src/examples/$EXAMPLE"
 # ESP-IDF takes the app description's version from version.txt.
 echo "$VERSION" > "$SRC/version.txt"
 
-ARGS=(-C "$SRC" -B "$WORK/build" -D SDKCONFIG="$WORK/sdkconfig" -D IDF_TARGET="$TARGET")
-[ -n "$BOARD" ] && ARGS+=(-D BITBANG_BOARD="$BOARD")
-echo "== build $EXAMPLE $VERSION for $TARGET${BOARD:+ ($BOARD)}"
+ARGS=(-C "$SRC" -B "$WORK/build" -D SDKCONFIG="$WORK/sdkconfig")
+if [ -f "$SRC/boards/$BUILD.defaults" ]; then
+    BOARD=$BUILD    # its file names the chip
+    ARGS+=(-D BITBANG_BOARD="$BOARD")
+elif [ -d "$SRC/boards" ]; then
+    echo "examples/$EXAMPLE is built per board, and has no boards/$BUILD.defaults:" \
+         $(cd "$SRC/boards" && ls *.defaults | sed 's/\.defaults$//') >&2
+    exit 1
+else
+    BOARD=
+    ARGS+=(-D IDF_TARGET="$BUILD")
+fi
+[ -n "$OVERLAYS" ] && ARGS+=(-D BITBANG_OVERLAYS="$OVERLAYS")
+echo "== build $EXAMPLE $VERSION for $BUILD${OVERLAYS:+ (+$OVERLAYS)}"
 idf.py "${ARGS[@]}" build > "$WORK/build.log" 2>&1 || { tail -40 "$WORK/build.log"; exit 1; }
 
 # Nothing of a developer's may be in it. The worktree has no
@@ -86,8 +100,12 @@ if grep -qE '^CONFIG_BITBANG_WIFI_(SSID|PASSWORD)="[^"]' "$WORK/sdkconfig"; then
 fi
 grep -q '^CONFIG_BITBANG_WIFI_AP_TEST=y' "$WORK/sdkconfig" && { echo "AP test build; refusing" >&2; exit 1; }
 
-PROJECT=$(sed -n 's/^project(\([A-Za-z0-9_]*\)).*/\1/p' "$SRC/CMakeLists.txt")
-DEST="$OUT/$PROGRAM/$VERSION/$TARGET"
+# What the build says it is, rather than what the arguments asked for: the
+# project name (camera-esp32s3-eye, hello) and the chip.
+PROJECT=$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["project_name"])' \
+          "$WORK/build/project_description.json")
+CHIP=$(sed -n 's/^CONFIG_IDF_TARGET="\(.*\)"/\1/p' "$WORK/sdkconfig")
+DEST="$OUT/$PROGRAM/$VERSION/$BUILD"
 mkdir -p "$DEST" "$OUT/tables"
 cp "$WORK/build/bootloader/bootloader.bin" "$DEST/bootloader.bin"
 cp "$WORK/build/$PROJECT.bin" "$DEST/app.bin"
@@ -108,7 +126,7 @@ MINREV=$(get CONFIG_ESP_REV_MIN_FULL)
 {
     echo "{"
     echo "  \"program\": \"$PROGRAM\", \"project\": \"$PROJECT\", \"version\": \"$VERSION\","
-    echo "  \"target\": \"$TARGET\", \"board_overlay\": \"$BOARD\","
+    echo "  \"build\": \"$BUILD\", \"chip\": \"$CHIP\", \"board\": \"$BOARD\", \"overlays\": \"$OVERLAYS\","
     echo "  \"commit\": \"$COMMIT\", \"idf\": \"$(cd "$IDF_PATH" && git describe --tags 2>/dev/null || echo unknown)\","
     echo "  \"psram_mode\": \"$PSRAM\", \"min_rev_full\": ${MINREV:-0},"
     echo "  \"flash_mode\": \"$(get CONFIG_ESPTOOLPY_FLASHMODE)\", \"flash_freq\": \"$(get CONFIG_ESPTOOLPY_FLASHFREQ)\","

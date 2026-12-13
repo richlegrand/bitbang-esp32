@@ -1,0 +1,5 @@
+# Espressif ESP-WROVER-KIT with the camera daughterboard: ESP32-WROVER, 4 MB
+# flash, quad PSRAM, console on UART0 through the kit's own USB bridge -- the
+# chip's usual module, in sdkconfig.defaults.esp32. See main/board.c.
+CONFIG_IDF_TARGET="esp32"
+CONFIG_BITBANG_CAMERA_BOARD_ESP32_WROVER_KIT=y

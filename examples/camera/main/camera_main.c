@@ -30,7 +30,6 @@
 #include "driver/temperature_sensor.h"
 #endif
 #include "bitbang.h"
-#include "bitbang_settings.h"
 #include "bitbang_console.h"
 
 #include "board.h"
@@ -38,6 +37,7 @@
 #include "camera_settings.h"
 #include "flash.h"
 #include "audio_stream.h"
+#include "display.h"
 
 static const char *TAG = "camera";
 
@@ -167,115 +167,42 @@ static void on_state(bitbang_state_t state, void *user)
     switch (state) {
     case BITBANG_STATE_CONNECTING:
         ESP_LOGI(TAG, "signaling: connecting");
+        display_connecting();
         break;
 
     case BITBANG_STATE_CONNECTED: {
         /* The URL is the library's to print, in a box. */
         ESP_LOGI(TAG, "signaling: registered");
+        display_link();
         /* Here, and nowhere earlier. See mark_running_image_valid. */
         mark_running_image_valid();
         break;
     }
     case BITBANG_STATE_DISCONNECTED:
         ESP_LOGW(TAG, "signaling: disconnected");
+        display_connecting();
         break;
     }
 }
 
-/* -- the board --
- *
- * Which board this is decides the camera's pins and the microphone, and it is
- * a setting, camera.board, so one image serves every board of its chip: the
- * web installer stores it from the board picked by its photo, and the Camera
- * tab can change it. Read here and handed to the camera and the microphone,
- * which know nothing about settings (board.h).
- *
- * The camera starts before its settings register, and they register after
- * BitBang's own, which keeps the tabs in their order; so the stored value is
- * read directly, and the setting is declared later, for the page. */
-
-#define BOARD_KEY "camera.board"
-
-/* With nothing stored, or nothing this image knows: menuconfig's choice. */
-#if CONFIG_BITBANG_CAMERA_MODEL_ESP32S3_EYE
-#define BUILD_BOARD "s3-eye"
-#elif CONFIG_BITBANG_CAMERA_MODEL_ESP32S3_CAM
-#define BUILD_BOARD "s3-cam"
-#elif CONFIG_BITBANG_CAMERA_MODEL_XIAO_ESP32S3
-#define BUILD_BOARD "xiao-s3"
-#elif CONFIG_BITBANG_CAMERA_MODEL_AI_THINKER
-#define BUILD_BOARD "ai-thinker"
-#elif CONFIG_BITBANG_CAMERA_MODEL_WROVER_KIT
-#define BUILD_BOARD "wrover-kit"
-#else
-#define BUILD_BOARD "custom"
-#endif
-
-static const camera_board_t *s_board;        /* what the camera started on */
-static const camera_board_t *s_board_next;   /* the setting: from the next boot */
-
-static const camera_board_t *choose_board(void)
+/* The network, for the screen: the setup access point while provisioning,
+ * "Connecting..." while trying a network. Connected says nothing here, since
+ * the link to show comes with registering, in on_state. */
+static void on_net(bitbang_net_state_t state, const bitbang_net_info_t *info, void *user)
 {
-    char stored[32];
-    const camera_board_t *b = NULL;
-    if (bitbang_settings_stored(BOARD_KEY, stored, sizeof(stored))) {
-        b = camera_board_find(stored);
-        if (b == NULL) {
-            ESP_LOGW(TAG, "%s \"%s\" isn't a board this image knows; using the build's",
-                     BOARD_KEY, stored);
-        }
+    (void) user;
+    switch (state) {
+    case BITBANG_NET_PROVISIONING:
+        /* The default config's access point is open. */
+        display_wifi(info->ap_ssid, NULL);
+        break;
+    case BITBANG_NET_CONNECTING:
+    case BITBANG_NET_APPLYING:
+        display_connecting();
+        break;
+    case BITBANG_NET_CONNECTED:
+        break;
     }
-    if (b == NULL) {
-        b = camera_board_find(BUILD_BOARD);
-    }
-    if (b == NULL) {
-        /* menuconfig chose a board of another chip. The first of this chip's
-         * is the best guess, and worth saying so. */
-        b = camera_board_find(camera_board_ids()[0]);
-        ESP_LOGE(TAG, "the build's board \"%s\" isn't one for this chip; using \"%s\"",
-                 BUILD_BOARD, b->id);
-    }
-    s_board = s_board_next = b;
-    return b;
-}
-
-static const char *board_get(void)
-{
-    return s_board_next->id;
-}
-
-static esp_err_t board_set(const char *v, char *err, size_t n)
-{
-    const camera_board_t *b = camera_board_find(v);
-    if (b == NULL) {
-        snprintf(err, n, "not a board this image knows");
-        return ESP_ERR_INVALID_ARG;
-    }
-    s_board_next = b;
-    if (b != s_board) {
-        ESP_LOGW(TAG, "%s: %s from the next restart", BOARD_KEY, b->name);
-    }
-    return ESP_OK;
-}
-
-/* Not const: the choices are this chip's boards, filled in at registration. */
-static bitbang_setting_t BOARD_SETTING[] = {
-    {
-        .key = BOARD_KEY, .type = BITBANG_SETTING_ENUM, .group = "Camera",
-        .section = "Board", .name = "Board",
-        .hint = "Which board this is: where its camera and microphone are "
-                "wired. Takes effect at the next restart",
-        .defval = BUILD_BOARD, .config = true,
-        .get_str = board_get, .set_str = board_set,
-    },
-};
-
-static esp_err_t board_setting_register(void)
-{
-    BOARD_SETTING[0].choices = camera_board_ids();
-    return bitbang_settings_register_component(BOARD_SETTING,
-                                               sizeof(BOARD_SETTING) / sizeof(BOARD_SETTING[0]),
-                                               BITBANG_SETTINGS_INIT_AS_FOUND);
 }
 
 /* Internal DRAM and PSRAM, current free and lowest ever seen. */
@@ -354,16 +281,21 @@ void app_main(void)
      * hang. Arms nothing unless this image arrived by OTA and is unaccepted. */
     watch_probation();
 
+    /* The board this image was built for (board.h), handed to the screen,
+     * the camera, the microphone and the flash LED. */
+    const camera_board_t *board = &camera_board;
+
+    /* The screen, on a board with one, before bitbang_init: provisioning
+     * happens in there, and the screen shows the setup access point. */
+    display_init(board);
+
     bitbang_config_t cfg = BITBANG_CONFIG_DEFAULT();
     cfg.on_state       = on_state;      /* to know when it registers */
     cfg.on_message     = on_message;
+    cfg.on_net         = on_net;        /* for the screen */
 
     /* nvs, identity, and the network. Returns with an address. */
     ESP_ERROR_CHECK(bitbang_init(&cfg));
-
-    /* Which board: after bitbang_init, which brought up NVS -- and which, on
-     * a device being set up, waited while the installer stored the board. */
-    const camera_board_t *board = choose_board();
 
     /* This sketch's own server and camera. After bitbang_init, because
      * esp_http_server needs lwIP and lwIP came up in there; before
@@ -383,9 +315,6 @@ void app_main(void)
     /* The flash LED, on the same tab, on a board that has one. After
      * camera_server_start, which took its own LEDC timer for XCLK. */
     ESP_ERROR_CHECK(flash_register(board));
-
-    /* The board, on the same tab, below the sensor's controls. */
-    ESP_ERROR_CHECK(board_setting_register());
 
     /* Declares the streams, connects, and starts serving. The handle makes
      * it inject straight into the server above. bitbang_start also holds

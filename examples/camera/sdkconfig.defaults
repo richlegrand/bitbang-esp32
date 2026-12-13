@@ -1,39 +1,21 @@
-# What BitBang itself needs, and its measured tuning, come first from
-# sdkconfig.bitbang at the repo root (see CMakeLists.txt). This file is the
-# board, and anything this example changes.
-
-# The board is an ESP32-S3-EYE. Pinned here rather than left to
-# `idf.py set-target`, whose only record is the generated sdkconfig --
-# delete that and the build silently falls back to plain esp32.
-CONFIG_IDF_TARGET="esp32s3"
-
-CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
-# Quad I/O flash: code runs from flash on every instruction-cache miss, and
-# QIO reads it over four lines instead of DIO's two. On the camera it took the
-# S3-EYE from 288 KB/s to 415 and the XIAO from 288 to about 420. The header
-# still says dio; the bootloader switches and logs "SPI Mode: QIO".
-CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
-
-# The S3-EYE's PSRAM is octal.
-CONFIG_SPIRAM_MODE_OCT=y
-CONFIG_SPIRAM_SPEED_80M=y
-
-# S3-EYE console is on the USB-serial-JTAG port.
-CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
-CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
-
-# Wi-Fi credentials live in sdkconfig.defaults.local, which is not tracked.
-# Copy sdkconfig.defaults.local.example and fill it in.
+# The layers, in order (see CMakeLists.txt):
+#
+#   sdkconfig.bitbang (repo root)    what BitBang needs, and its tuning
+#   this file                        what this example changes, on any board
+#   sdkconfig.defaults.<chip>        the chip's usual module: flash, PSRAM,
+#                                    console, partition table
+#   boards/<id>.defaults             the board: its chip and its pins
+#   overlays/<name>.defaults         anything asked for with BITBANG_OVERLAYS
+#   sdkconfig.defaults.local         a developer's Wi-Fi; not tracked. Copy
+#                                    sdkconfig.defaults.local.example
 
 
 # -- Updates over BitBang --
 
-# Two app slots; see partitions/ota_8mb.csv. No filesystem: the page is
-# embedded in the app image (main/web/index.html).
+# Two app slots, sized by flash in the chip's file. No filesystem: the page
+# is embedded in the app image (main/web/index.html).
 CONFIG_BITBANG_OTA=y
 CONFIG_PARTITION_TABLE_CUSTOM=y
-CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="../../partitions/ota_8mb.csv"
-CONFIG_PARTITION_TABLE_FILENAME="../../partitions/ota_8mb.csv"
 CONFIG_PARTITION_TABLE_OFFSET=0x8000
 
 # Rollback, which everything about updating this example assumes, and which
@@ -83,17 +65,22 @@ CONFIG_LWIP_NETIF_LOOPBACK=y
 # The camera wants PSRAM for frame buffers.
 CONFIG_CAMERA_TASK_STACK_SIZE=4096
 
+# The SPI master's interrupt path out of IRAM. Only the screen uses the SPI
+# master driver (flash has its own), and with the path in IRAM, which is the
+# default, it and the HAL it calls took 7.5 KB of internal RAM from the heap
+# (measured on the S3-EYE, 2026-12-13). What IRAM buys is transfers that
+# carry on while flash is written; a screen drawn a few times an hour can
+# wait for the write to finish.
+CONFIG_SPI_MASTER_ISR_IN_IRAM=n
+
+# The same for I2C: the camera's control bus (SCCB) is its only user, for
+# register reads and writes that can wait out a flash write as well.
+CONFIG_I2C_MASTER_ISR_HANDLER_IN_IRAM=n
+
 # -- Pinned because they were drifting in an untracked file --
 #
-# These three were set in a working sdkconfig and in no tracked file, so the
-# build depended on which machine it ran on. A fresh checkout got the opposite
-# of all three, which is a 2 KB swing in internal RAM plus a device with no
-# microphone, and nothing in git said so.
-
-# The S3-EYE is the board this example is pinned to and its microphone pins are
-# declared, so there is no reason to ship it silent. Kconfig defaults this to n
-# because a board without those pins cannot build it.
-CONFIG_BITBANG_AUDIO_STREAM=y
+# These were set in a working sdkconfig and in no tracked file, so the build
+# depended on which machine it ran on, and nothing in git said so.
 
 # Power management is off here -- CONFIG_PM_ENABLE is not set -- so these place
 # sleep code in IRAM for a path this build never takes. Measured at 2,048 bytes

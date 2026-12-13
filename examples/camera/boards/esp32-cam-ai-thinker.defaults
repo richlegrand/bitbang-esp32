@@ -1,0 +1,17 @@
+# AI-Thinker ESP32-CAM: the original ESP32, 4 MB flash, quad PSRAM, console on
+# UART0 through an external USB-serial adapter -- the chip's usual module, in
+# sdkconfig.defaults.esp32.
+#
+#   idf.py -B build-ai-thinker -D SDKCONFIG=$PWD/sdkconfig.ai-thinker \
+#          -D BITBANG_BOARD=esp32-cam-ai-thinker flash monitor
+#
+# Measured with one viewer (2026-11-13), on a unit with an OV3660 and 8 MB of
+# PSRAM, of which this chip maps 4. At 40 MHz flash and PSRAM: 8.6 h stable,
+# internal heap flat at 74 KB, no errors, but 72-79 KB/s whatever the frame
+# size, and a 390-600 ms SCTP round trip (60 ms on an S3, same network). At
+# 80 MHz: 171 KB/s and a 200 ms round trip, the heap unchanged. With QIO flash
+# as well (and overlays/esp32-rev3): 248 KB/s, 126 ms, 25 fps at 10 KB frames,
+# which is the camera's capture rate, so the transport is no longer the limit
+# there. The S3 does about 290 KB/s.
+CONFIG_IDF_TARGET="esp32"
+CONFIG_BITBANG_CAMERA_BOARD_ESP32_CAM_AI_THINKER=y

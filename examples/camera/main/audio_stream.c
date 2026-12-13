@@ -39,11 +39,11 @@
 #include "bitbang_ota.h"
 #include "board.h"
 
-/* Built in for the S3, whose boards are the ones with a microphone: standard
- * I2S on the S3-EYE, PDM on the XIAO Sense. Which one, if any, is the board's
- * (board.c), known at boot. Not on the original ESP32, where the camera driver
- * uses I2S0 itself. */
-#if defined(CONFIG_BITBANG_AUDIO_STREAM) && CONFIG_IDF_TARGET_ESP32S3
+/* Built in for a board with a microphone, which Kconfig offers the option
+ * for: standard I2S on the S3-EYE, PDM on the XIAO Sense (board.c). None is
+ * an original ESP32, where the camera driver uses I2S0 itself. */
+#include "sdkconfig.h"
+#if CONFIG_BITBANG_AUDIO_STREAM
 #define AUDIO_STREAM_SUPPORTED 1
 #include "driver/i2s_pdm.h"
 #include "driver/i2s_std.h"
@@ -765,17 +765,11 @@ esp_err_t audio_stream_start(void)
 
 esp_err_t audio_stream_start(void)
 {
-#ifndef CONFIG_BITBANG_AUDIO_STREAM
-    return ESP_OK;              /* not asked for */
-#else
-    ESP_LOGW(TAG, "no microphone support on this chip; audio skipped");
-    return ESP_ERR_NOT_SUPPORTED;
-#endif
+    return ESP_OK;              /* no microphone, or not asked for */
 }
 
-/* Registering nothing is how a board without a microphone declines: no
-   stream, so no channel in the SDP and no events to ignore. The four stubs
-   that used to be here went with the per-component event handlers. */
+/* Registering nothing is how a build without a microphone declines: no
+   stream, so no channel in the SDP and no events to ignore. */
 esp_err_t audio_stream_register_stream(const camera_board_t *board)
 {
     (void) board;

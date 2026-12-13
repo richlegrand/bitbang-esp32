@@ -25,37 +25,47 @@ or leave it out. With no network to join, the device opens an access point
 named `bitbang-` and four characters of its ID. Join it from a phone, pick a
 network on the page that opens, and the device remembers it.
 
-### Another board
+### Boards
 
-Choose it under bitBang camera, Camera board, in menuconfig: ESP32-S3-EYE
-(also Freenove-style ESP32-S3-CAM), ESP32-CAM classic (aka AI-Thinker), Seeed
-XIAO ESP32S3 Sense, ESP-WROVER-KIT, or Custom with your own pins.
-`sdkconfig.defaults` also names the S3-EYE's chip, flash size, PSRAM mode and
-console port; change those to match.
+An image is built for one board, named with `-D BITBANG_BOARD=<id>`. Without
+one, it's the ESP32-S3-EYE. The ids are the web installer's:
 
-Other S3 boards have their own file in `boards/`, which the build adds on top
-of `sdkconfig.defaults`: `xiao_esp32s3_sense` and `esp32s3_cam`, for the generic
-ESP32-S3-CAM boards that copy Freenove's ESP32-S3 WROOM CAM. That one uses the
-S3-EYE's camera pins and has no microphone. Give each board its own build
-folder and sdkconfig so their builds don't overwrite each other:
+| `BITBANG_BOARD` | Board | Camera | Microphone | Screen | Tested |
+|---|---|---|---|---|---|
+| `esp32s3-eye` | Espressif ESP32-S3-EYE | yes | I2S | 240x240 | yes |
+| `xiao-esp32s3-sense` | Seeed Studio XIAO ESP32S3 Sense | yes | PDM | | yes |
+| `esp32s3-cam` | Freenove-style ESP32-S3-CAM | yes | | | camera |
+| `esp32-cam-ai-thinker` | AI-Thinker ESP32-CAM | yes | | | yes |
+| `esp32-wrover-kit` | ESP-WROVER-KIT | yes | | | no |
+| `custom` | yours, pins in menuconfig | | | | |
 
-    idf.py -B build-xiao -D SDKCONFIG=$PWD/sdkconfig.board-xiao \
-           -D BITBANG_BOARD=xiao_esp32s3_sense flash monitor
+The board's file in `boards/` sets its chip, so there's no `IDF_TARGET` to
+pass (except for `custom`, which has no chip of its own). The image is named
+`camera-<id>`, which is how the update page tells a camera for one board from
+a camera for another. Give each board its own build folder and sdkconfig, so
+two boards' builds don't overwrite each other:
 
-Tested: the S3-EYE and the XIAO, camera and microphone, and an ESP32-S3-CAM,
-camera. The others are not.
+    idf.py -B build-xiao -D SDKCONFIG=$PWD/sdkconfig.xiao \
+           -D BITBANG_BOARD=xiao-esp32s3-sense flash monitor
 
-The classic ESP32-CAM (AI-Thinker's) has a board file too, `esp32cam`, and needs
-`-D IDF_TARGET=esp32` as well, since `sdkconfig.defaults` names the S3. It
-works with one viewer at about 250 KB/s, against the S3's 290. See the file
-for what was measured.
+The build refuses a folder set up for a different board, and a board changed
+in menuconfig rather than with `BITBANG_BOARD`.
 
-`BITBANG_BOARD` takes several names, comma-separated, layered in order. If the
-boot log says `chip revision: v3.x`, add the `esp32_rev3` overlay for about
-16 KB more internal RAM; the image then refuses to boot on an older chip:
+The settings come in layers, each overriding the last: `sdkconfig.defaults`
+for every board, `sdkconfig.defaults.<chip>` for the chip's usual module
+(flash, PSRAM, console, partition table), then the board's file.
 
-    idf.py -B build-esp32cam -D SDKCONFIG=$PWD/sdkconfig.board-esp32cam \
-           -D IDF_TARGET=esp32 -D BITBANG_BOARD=esp32cam,esp32_rev3 flash monitor
+The ESP32-CAM works with one viewer at about 250 KB/s, against the S3's 290.
+Its file has what was measured.
+
+`BITBANG_OVERLAYS` adds files from `overlays/` on top, comma-separated, in
+order. If an ESP32's boot log says `chip revision: v3.x`, `esp32-rev3` gives
+about 16 KB more internal RAM; the image then refuses to boot on an older
+chip:
+
+    idf.py -B build-ai-thinker -D SDKCONFIG=$PWD/sdkconfig.ai-thinker \
+           -D BITBANG_BOARD=esp32-cam-ai-thinker -D BITBANG_OVERLAYS=esp32-rev3 \
+           flash monitor
 
 ## Opening it
 
@@ -145,12 +155,15 @@ requests over a loopback socket instead of straight into the server).
 
 ## What is in it
 
-- `main/bitbang_camera_main.c`: startup, the update probation, and a memory
+- `main/camera_main.c`: startup, the update probation, and a memory
   report every ten seconds.
 - `main/camera_server.c`: an ordinary `esp_http_server` camera server -- the
   page, `/capture`, `/stream`, `/stats` -- plus the `cam` stream.
 - `main/camera_settings.c`: the sensor's controls as a settings table.
 - `main/audio_stream.c`: the microphone.
-- `main/board.c`: the boards, chosen at boot by the `camera.board` setting
-  (Camera tab), so one image serves every board of its chip; with nothing
-  stored, the board chosen in menuconfig.
+- `main/flash.c`: the flash LED, on a board with one.
+- `main/display.c`: the screen, on a board with one: a QR code for the share
+  link, or for the setup access point while it provisions. Turn it off
+  (bitBang camera, Show the share link on the board's screen) to have the
+  screen to yourself.
+- `main/board.c`: the board this image is for, one of the table above.

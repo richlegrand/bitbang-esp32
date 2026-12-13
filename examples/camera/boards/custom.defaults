@@ -1,0 +1,10 @@
+# A board not in this folder: its camera pins from menuconfig
+# (bitBang camera > Custom camera pins), and its chip from the command line,
+# since there is no board to say which:
+#
+#   idf.py -B build-custom -D SDKCONFIG=$PWD/sdkconfig.custom \
+#          -D IDF_TARGET=esp32s3 -D BITBANG_BOARD=custom menuconfig
+#
+# The flash, PSRAM and console are the chip's usual (sdkconfig.defaults.<chip>);
+# change them in menuconfig if yours differ. If it works, add it here.
+CONFIG_BITBANG_CAMERA_BOARD_CUSTOM=y

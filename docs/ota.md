@@ -217,7 +217,9 @@ so it is the version built into the running firmware.
 - **Checking the file.** The page reads the `.bin` header first and refuses
   a file that isn't an ESP image or has no app descriptor. An image larger
   than the slot can't be installed, and one from a different project needs
-  "Install anyway".
+  "Install anyway". The camera's project name carries its board
+  (`camera-esp32s3-eye`), so an image for another board counts as a
+  different project.
 - **Afterwards**, the page polls every 3 seconds for up to 3 minutes. It
   reports success, a rollback (same slot and version as before), or an image
   still on probation on two polls in a row. That last one has registered but
