@@ -336,6 +336,34 @@ Both are `https://<server>/<uid>#<code>`. The code decides access:
 - **Share:** the app's pages and streams, reading the settings, and changing
   only rows marked `.guest` ([settings.md](settings.md)).
 
+### Access bits
+
+Each session gets a 64-bit mask from the code it came in with, and everything
+after asks the mask, not which link it was. Bits are independent permissions,
+not levels. They're in `bitbang_access.h`:
+
+| Bit | Name | Guards | Share |
+|---|---|---|---|
+| 0 | `BB_ACCESS_APP` | the app's pages and HTTP, through the bridge | yes |
+| 1 | `BB_ACCESS_SETTINGS_READ` | the settings page: values that aren't secret | yes |
+| 2 | `BB_ACCESS_SETTINGS` | changing rows marked `.guest` | yes |
+| 3 | `BB_ACCESS_CONSOLE` | reading the console | |
+| 4 | `BB_ACCESS_CONSOLE_INPUT` | typing into the console | |
+| 5 | `BB_ACCESS_RESTART` | restarting the device | |
+| 6 | `BB_ACCESS_OTA` | firmware upload | |
+| 7 | `BB_ACCESS_WIFI` | the Wi-Fi rows, and applying them | |
+| 8 | `BB_ACCESS_BACKUP` | settings export and import | |
+| 9 | `BB_ACCESS_CODES` | who gets in: the share link and the PIN | |
+| 11 | `BB_ACCESS_SETTINGS_ADMIN` | changing every row not marked `.guest` | |
+| 16 | `BB_ACCESS_CAMERA` | reserved for the camera's streams; nothing checks it yet | yes |
+| 17 | `BB_ACCESS_IO` | reserved for driving pins; nothing checks it yet | yes |
+
+Bits 0 to 15 are bitBang's core, 16 to 31 its modules (the share link holds
+all of them), and 32 to 63 the app's own. The owner's mask is every bit,
+`BB_ACCESS_ALL`; the share link's is `BB_ACCESS_SHARE`, which holds none of
+the app's bits. An app uses its bits in a settings row's `access` and `see`
+([settings.md](settings.md)), so a row guarded by one is the owner's alone.
+
 With `print_url`, each registration prints both in a box on the serial port;
 with `print_qr`, the first after boot also prints the owner link as a QR code.
 Neither goes to the console backlog, where a remote session could read it.

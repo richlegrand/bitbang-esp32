@@ -22,7 +22,6 @@ static const struct {
     { BB_ACCESS_WIFI,          "wifi" },
     { BB_ACCESS_BACKUP,        "backup" },
     { BB_ACCESS_CODES,         "codes" },
-    { BB_ACCESS_RESET,         "reset" },
     { BB_ACCESS_SETTINGS_ADMIN, "settings.admin" },
     { BB_ACCESS_CAMERA,        "camera" },
     { BB_ACCESS_IO,            "io" },
