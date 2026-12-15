@@ -21,6 +21,7 @@ Used only when bitBang owns Wi-Fi (`bitbang_config_t.netif` is NULL). See
 
 | Option | Default | |
 |---|---|---|
+| `BITBANG_SHARE_LINK` | y | A share link beside the owner's. Off: only the owner link exists, and nothing prints, shows or accepts a share link. On, the owner can still switch it off from the Device tab. |
 | `BITBANG_PIN` | empty | PIN every browser session must enter, in addition to the link. Three wrong tries close the session. The starting value: the owner can change it on the Device tab, and `bitbang_config_t.pin` overrides both. Stored in the image in plain text. See [PIN](api.md#pin). |
 
 ## Signaling

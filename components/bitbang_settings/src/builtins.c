@@ -7,6 +7,7 @@
 #include "esp_log.h"
 #include "bitbang_settings.h"
 #include "bitbang_identity.h"
+#include "bitbang_verify.h"
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "esp_system.h"
@@ -155,10 +156,48 @@ static const char *server_get(void) { return CONFIG_BITBANG_SERVER; }
 static const char *url_get(void)
 {
     static char url[160];
+    const char *code = bitbang_identity_access_code();      /* NULL while it's off */
+    if (code == NULL) {
+        return "";
+    }
     snprintf(url, sizeof(url), "https://%s/%s#%s",
-             CONFIG_BITBANG_SERVER, bitbang_identity_uid(),
-             bitbang_identity_access_code());
+             CONFIG_BITBANG_SERVER, bitbang_identity_uid(), code);
     return url;
+}
+
+#if CONFIG_BITBANG_SHARE_LINK
+/* The share link's switch, right under the link: owner-only, like everything
+ * that decides who gets in. Off closes every session that came in on it and
+ * refuses the share code until it's on again; the code itself is kept, so the
+ * same link works again then. Saved, so it outlives a restart. */
+static bool share_get(void)
+{
+    return bitbang_identity_share_on();
+}
+
+static esp_err_t share_set(bool on, char *err, size_t errlen)
+{
+    (void) err;
+    (void) errlen;
+    bool was = bitbang_identity_share_on();
+    bitbang_identity_set_share(on);
+    if (was && !on) {
+        bitbang_verify_close_share_sessions();
+    }
+    return ESP_OK;
+}
+#endif
+
+static void url_refine(bitbang_setting_view_t *v)
+{
+    if (!bitbang_identity_share_on()) {
+        v->enabled = false;
+#if CONFIG_BITBANG_SHARE_LINK
+        v->why = "The share link is off";
+#else
+        v->why = "No share link in this build";
+#endif
+    }
 }
 
 /* Empty rather than "0.0.0.0" before there is one: a blank field reads as
@@ -310,7 +349,7 @@ static esp_err_t restart_run(char *err, size_t errlen)
 static const bitbang_setting_t BUILTINS[] = {
     {
         .key = "device.url", .type = BITBANG_SETTING_STR, .group = "Device",
-        .name = "Shareable link, no admin", .get_str = url_get,
+        .name = "Shareable link, no admin", .get_str = url_get, .refine = url_refine,
         /* A copy button beside it: being copied is what the row is for. */
         .render = "copy",
         .hint = "Lets someone use the device without changing it: no settings, "
@@ -318,6 +357,16 @@ static const bitbang_setting_t BUILTINS[] = {
         .see = BB_ACCESS_CODES,
         .readonly = true,
     },
+#if CONFIG_BITBANG_SHARE_LINK
+    {
+        .key = "device.share", .type = BITBANG_SETTING_BOOL, .group = "Device",
+        .name = "Share link",
+        .hint = "Off closes the sessions using it and refuses it until it's on again",
+        .see = BB_ACCESS_CODES,
+        .access = BB_ACCESS_CODES,
+        .get_bool = share_get, .set_bool = share_set,
+    },
+#endif
     {
         .key = "device.ip", .type = BITBANG_SETTING_STR, .group = "Device",
         .name = "IP address", .get_str = ip_get,

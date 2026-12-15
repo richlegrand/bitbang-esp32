@@ -185,6 +185,15 @@ typedef struct {
      * the access code: the browser asks for it. NULL takes Kconfig
      * BITBANG_PIN; "" is none. Only its SHA-256 is kept. */
     const char *pin;
+
+    /* -- updates -- */
+
+    /* False (the default): bitBang accepts an image that arrived by update
+     * the first time it registers with the server, and restarts it to roll
+     * back if it hasn't registered in 10 minutes. True: the app does both,
+     * with bitbang_ota_watch_probation and bitbang_ota_accept, on its own
+     * terms (docs/ota.md, *Probation and acceptance*). */
+    bool own_acceptance;
 } bitbang_config_t;
 
 #if CONFIG_BITBANG_URL_QR
@@ -281,6 +290,9 @@ esp_err_t bitbang_start(void *local_server);
  * but can't change or maintain it -- no settings, console, restart or
  * updates (bitbang-docs device-access.md). Whatever shows it still lets
  * anyone who sees it in.
+ *
+ * Empty, returning 0, while the share link is off (the Device tab's switch,
+ * or CONFIG_BITBANG_SHARE_LINK), and so is bitbang_access_code.
  */
 size_t bitbang_url(char *buf, size_t cap);
 
@@ -311,8 +323,8 @@ size_t bitbang_owner_url(char *buf, size_t cap);
  * Encoded on each call and kept by nobody but the caller, as cJSON_Print does
  * with its string. Leave a light margin around it, four modules by the
  * standard; scanners manage with two. NULL, with *size 0, before
- * bitbang_init, if it cannot be encoded, or if there is no memory. Safe from
- * any task.
+ * bitbang_init, while the share link is off, if it cannot be encoded, or if
+ * there is no memory. Safe from any task.
  */
 uint8_t *bitbang_qr(int *size);
 

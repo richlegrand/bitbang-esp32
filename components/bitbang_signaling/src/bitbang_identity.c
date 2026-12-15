@@ -16,6 +16,7 @@
  */
 
 #include <string.h>
+#include "sdkconfig.h"
 #include "esp_log.h"
 #include "esp_random.h"
 #include "freertos/FreeRTOS.h"
@@ -319,14 +320,33 @@ done:
 
 const char *bitbang_identity_uid(void)         { return g.ready ? g.uid : NULL; }
 const char *bitbang_identity_public_b64(void)  { return g.ready ? g.public_b64 : NULL; }
-const char *bitbang_identity_access_code(void) { return g.ready ? g.code : NULL; }
+/* The share link's switch (bitbang_identity.h). Off from the start in a
+ * build without it; bitBang's Device tab row moves it otherwise. */
+#if CONFIG_BITBANG_SHARE_LINK
+static volatile bool s_share_on = true;
+#else
+static volatile bool s_share_on = false;
+#endif
+
+void bitbang_identity_set_share(bool on)
+{
+#if CONFIG_BITBANG_SHARE_LINK
+    s_share_on = on;
+#else
+    (void) on;              /* no share link in this build, ever */
+#endif
+}
+
+bool bitbang_identity_share_on(void) { return s_share_on; }
+
+const char *bitbang_identity_access_code(void) { return g.ready && s_share_on ? g.code : NULL; }
 const char *bitbang_identity_owner_code(void)  { return g.ready ? g.ocode : NULL; }
 
 const char *bitbang_identity_code(bb_code_role_t role)
 {
     switch (role) {
     case BB_CODE_OWNER: return bitbang_identity_owner_code();
-    case BB_CODE_SHARE: return bitbang_identity_access_code();
+    case BB_CODE_SHARE: return g.ready ? g.code : NULL;
     default:            return NULL;
     }
 }

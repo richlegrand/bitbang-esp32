@@ -11,6 +11,7 @@
 #include "bitbang_console.h"
 #include "bitbang_httpd.h"
 #include "bitbang_identity.h"
+#include "bitbang_ota.h"
 #include "bitbang_protocol.h"
 #include "bitbang_settings.h"
 #include "bitbang_signaling.h"
@@ -109,6 +110,12 @@ esp_err_t bitbang_init(const bitbang_config_t *cfg)
     if (s_cfg.bridge_host == NULL) s_cfg.bridge_host = "127.0.0.1";
     if (s_cfg.bridge_port == 0)    s_cfg.bridge_port = 80;
     if (s_cfg.connect_timeout_ms == 0) s_cfg.connect_timeout_ms = 10000;
+
+    /* First, so the 10 minutes an update gets to register start before
+     * anything that could hang (bitbang_ota.h, *probation and acceptance*). */
+    if (!s_cfg.own_acceptance) {
+        bitbang_ota_watch_probation();
+    }
 
     /* Unconditional and owned by nobody: this prepares the partition
      * process-wide and returns ESP_OK when that is already done. What is
@@ -357,7 +364,9 @@ static void print_box(const char *owner, const char *share)
 {
     char o[208], s[208];       /* a 160-byte URL and its label */
     snprintf(o, sizeof(o), "Owner link (yours, can change anything):  %s", owner);
-    snprintf(s, sizeof(s), "Share link (no admin, hand this out):     %s", share);
+    /* An empty share link is one that's off, or not in this build. */
+    snprintf(s, sizeof(s), "Share link (no admin, hand this out):     %s",
+             share[0] ? share : "off");
     int w = (int) strlen(o);
     if ((int) strlen(s) > w) {
         w = (int) strlen(s);
@@ -387,6 +396,13 @@ static void on_registered(void)
     char owner[160], share[160];
     bitbang_owner_url(owner, sizeof(owner));
     bitbang_url(share, sizeof(share));
+
+    /* Registering proves what an update could have broken still works, so
+     * an image on probation is accepted here. Only the first time does
+     * anything; later registrations are reconnects. */
+    if (!s_cfg.own_acceptance) {
+        bitbang_ota_accept();
+    }
 
     /* The installer, if it is the one that just gave this device its network,
      * is waiting on the serial port for the owner link. */

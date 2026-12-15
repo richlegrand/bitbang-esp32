@@ -84,6 +84,17 @@ config BITBANG_PIN
         the Wi-Fi password). Three wrong PINs close the session, and each
         wrong one is answered after a 2 s pause.
 
+config BITBANG_SHARE_LINK
+    bool "Share link"
+    default y
+    help
+        A second link, beside the owner's, for letting someone use the device
+        without changing it (bitbang_access.h, BB_ACCESS_SHARE). The owner
+        can turn it off and on again from the Device tab, which closes the
+        sessions using it. Off here, there is only the owner link: nothing
+        prints, shows or accepts a share link, and the Device tab has no
+        switch for it.
+
 rsource "../*bitbang_signaling/Kconfig.in"
 rsource "../*bitbang_console/Kconfig.in"
 rsource "../*bitbang_ota/Kconfig.in"

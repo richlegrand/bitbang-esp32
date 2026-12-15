@@ -17,6 +17,7 @@
  */
 #pragma once
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include "esp_err.h"
@@ -40,8 +41,14 @@ const char *bitbang_identity_public_b64(void);
 /* The access code that appears after '#' in the device URL: the share code
  * (bitbang-docs device-access.md). Survives reboots, so a link handed to
  * someone keeps working -- including across the reset that attaching a
- * serial monitor causes. */
+ * serial monitor causes. NULL while the share link is off. */
 const char *bitbang_identity_access_code(void);
+
+/* The share link on or off: CONFIG_BITBANG_SHARE_LINK, then the Device tab's
+ * switch. Off, the share code is kept but nothing hands it out or accepts
+ * it, so turning it back on revives the same link. */
+void bitbang_identity_set_share(bool on);
+bool bitbang_identity_share_on(void);
 
 /* The owner code: the admin link's. Made at first boot, or at the first boot
  * of a device that predates it, and stable after. Never sent to the server,
@@ -49,7 +56,8 @@ const char *bitbang_identity_access_code(void);
 const char *bitbang_identity_owner_code(void);
 
 /* A code by its role (bitbang_access.h), for looking a presented code up
- * against all of them. */
+ * against all of them. The share code even while the share link is off, so
+ * a check can tell a link that's off from one that's wrong. */
 const char *bitbang_identity_code(bb_code_role_t role);
 
 /* Decrypt a bidirectional-verify payload with the device private key.

@@ -26,7 +26,16 @@ int  bitbang_verify_issue_challenge(const char *peer, char out[BITBANG_CHALLENGE
 /* Decrypt and check the answer's encrypted_request: the code, then that the
  * payload belongs to this connection (its challenge and its DTLS
  * fingerprint). 0 on success; the nonce is held until the data channel
- * opens. */
+ * opens. The two failures the browser is told about, being the person's to
+ * act on: BITBANG_VERIFY_BAD_CODE when the code is none of the device's (a
+ * link mistyped or cut short), BITBANG_VERIFY_SHARE_OFF when it's the share
+ * code and the owner has turned the share link off. */
+#define BITBANG_VERIFY_BAD_CODE (-2)
+#define BITBANG_VERIFY_SHARE_OFF (-3)
+
+/* Close every session that came in on the share link, for turning the share
+ * link off. Returns how many. */
+int bitbang_verify_close_share_sessions(void);
 int  bitbang_verify_handle_answer(const char *answer_json, size_t len);
 
 /* Send sha256(nonce) as a stream-0 SYN frame. Call when the data channel

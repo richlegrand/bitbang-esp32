@@ -2,8 +2,8 @@
 
 With updates on, the owner link can upload new firmware from the browser,
 over the same connection that serves the device's pages. The new image boots
-on probation, and the bootloader puts the previous one back if your app
-doesn't accept it.
+on probation, and the bootloader puts the previous one back unless it comes
+online: bitBang accepts it when it first registers with the server.
 
 The option is described in [configuration.md](configuration.md#updates), and
 the component's header is `bitbang_ota.h`.
@@ -65,18 +65,17 @@ have no `phy_init`, which nothing reads unless
     CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
     ```
 
-4. **Add the components.** Add `bitbang_ota`, `app_update` and `esp_timer` to
-   `REQUIRES` in `main/CMakeLists.txt`, for `bitbang_ota_active()`,
-   `esp_ota_ops.h` and the probation timer.
+4. **Add the component.** Add `bitbang_ota` to `REQUIRES` in
+   `main/CMakeLists.txt` if your app calls `bitbang_ota_active()`.
 
-5. **Accept new images**, as described in the next section. The library
-   doesn't do this for you.
-
-6. **Pause streaming during an upload** if your app streams
+5. **Pause streaming during an upload** if your app streams
    ([below](#standing-down-during-an-upload)).
 
-7. **Check the image size.** Compare `build/<project>.bin` with the slot
+6. **Check the image size.** Compare `build/<project>.bin` with the slot
    size, leaving room for later images.
+
+Accepting a new image, and rolling back one that never comes online, is
+bitBang's job ([below](#probation-and-acceptance)).
 
 8. **Flash once over USB** to write the new table and the first image. After
    that, updates can go through the `/*ota` page.
@@ -87,105 +86,52 @@ have no `phy_init`, which nothing reads unless
 ## Probation and acceptance
 
 An image written by an update boots in `ESP_OTA_IMG_PENDING_VERIFY`. If it
-resets before calling `esp_ota_mark_app_valid_cancel_rollback()`, the
-bootloader boots the previous image. Your app has to decide two things:
+resets before it's accepted, the bootloader boots the previous image.
+bitBang handles both sides of that for every app:
 
-- **When to accept.** Accept too early, at the end of `app_main` for example,
-  and an image that can no longer reach the network is kept. Recovering that
-  device takes a USB cable.
-- **When to give up.** An image that runs but can't be reached never resets
-  on its own, so nothing rolls it back unless your app restarts the device.
+- **It accepts the image the first time the device registers** with the
+  server. Registering exercises everything an update could break: Wi-Fi,
+  TLS, the identity in NVS. Later registrations are reconnects, and do
+  nothing.
+- **It gives up after 10 minutes.** If the running image is on probation,
+  `bitbang_init` arms a one-shot timer that restarts the device unless the
+  image registers first. An image that runs but can't be reached never
+  resets on its own; the restart is what lets the bootloader roll it back.
+  Registering takes seconds; the long deadline keeps a network outage from
+  reverting a good image.
+- **It can't loop.** The image the bootloader falls back to is already
+  accepted, so if the network is really down, it keeps running.
+- **An image flashed over USB is never on probation,** so there's nothing to
+  accept and no timer.
 
-The camera example handles both:
+Acceptance doesn't depend on `CONFIG_BITBANG_OTA`: an image that arrived by
+update is on probation even if it was built with updates off, and bitBang
+still accepts it.
 
-- It accepts the image the first time `on_state` reports
-  `BITBANG_STATE_CONNECTED`. Registering with the server exercises
-  everything an update could break: Wi-Fi, TLS, the identity in nvs. Later
-  registrations are reconnects and are ignored.
-- Early in `app_main`, if the running image is on probation, it arms a
-  10-minute one-shot timer that restarts the device. Registering normally
-  takes seconds; the long deadline keeps a network outage from reverting a
-  good image.
-- This can't loop. The image the bootloader falls back to is already valid,
-  so if the network is really down, it keeps running.
-- An image flashed over USB is never on probation, so no timer is armed and
-  there's nothing to accept.
+### Your own test
 
-The camera's code, without logging:
+If registering isn't enough proof for your app (a sensor that must answer,
+say), set `own_acceptance` and do both yourself:
 
 ```c
-#include "esp_ota_ops.h"
-#include "esp_timer.h"
-#include "esp_system.h"
 #include "bitbang.h"
-
-#define PROBATION_LIMIT_US (10 * 60 * 1000000LL)
-
-static esp_timer_handle_t s_probation_timer;
-
-static bool on_probation(void)
-{
-    const esp_partition_t *running = esp_ota_get_running_partition();
-    esp_ota_img_states_t state;
-    return running != NULL
-        && esp_ota_get_state_partition(running, &state) == ESP_OK
-        && state == ESP_OTA_IMG_PENDING_VERIFY;
-}
-
-static void probation_expired(void *arg)
-{
-    esp_restart();      /* the reset is what lets the bootloader roll back */
-}
-
-/* Early in app_main, before anything that could hang. */
-static void watch_probation(void)
-{
-    if (!on_probation()) {
-        return;
-    }
-    const esp_timer_create_args_t args = {
-        .callback = probation_expired,
-        .name = "probation",
-    };
-    if (esp_timer_create(&args, &s_probation_timer) == ESP_OK) {
-        esp_timer_start_once(s_probation_timer, PROBATION_LIMIT_US);
-    }
-}
-
-/* On the first registration, and nowhere earlier. */
-static void mark_running_image_valid(void)
-{
-    static bool done;
-    if (done) {
-        return;
-    }
-    done = true;
-    if (s_probation_timer != NULL) {
-        esp_timer_stop(s_probation_timer);
-    }
-    if (on_probation()) {
-        esp_ota_mark_app_valid_cancel_rollback();
-    }
-}
-
-static void on_state(bitbang_state_t state, void *user)
-{
-    if (state == BITBANG_STATE_CONNECTED) {
-        mark_running_image_valid();
-    }
-}
+#include "bitbang_ota.h"
 
 void app_main(void)
 {
-    /* ... nvs init ... */
-    watch_probation();
-
     bitbang_config_t cfg = BITBANG_CONFIG_DEFAULT();
-    cfg.on_state = on_state;
+    cfg.own_acceptance = true;
+    bitbang_ota_watch_probation();      /* early, before anything that could hang */
     ESP_ERROR_CHECK(bitbang_init(&cfg));
-    /* ... your server, then bitbang_start ... */
+    /* ... */
+    if (sensor_answers()) {
+        bitbang_ota_accept();           /* also stops the 10-minute restart */
+    }
 }
 ```
+
+Both do nothing for an image that isn't on probation, and are safe to call
+more than once.
 
 ## Who can update
 
@@ -214,17 +160,17 @@ so it is the version built into the running firmware.
   "not from an update" after a USB flash).
 - **No upload area** when the device reports no target slot, or answers 404
   (firmware without the endpoint). Either way it needs one USB flash.
-- **Checking the file.** The page reads the `.bin` header first and refuses
-  a file that isn't an ESP image or has no app descriptor. An image larger
-  than the slot can't be installed, and one from a different project needs
-  "Install anyway". The camera's project name carries its board
-  (`camera-esp32s3-eye`), so an image for another board counts as a
-  different project.
+- **Checking the file.** The page reads the `.bin` header before sending
+  anything, and refuses a file that isn't an ESP image or has no app
+  descriptor, an image built for another chip, or one larger than the slot.
+  Which project or version it is isn't checked: it's normal to move a
+  board to another program, or back to an older version.
 - **Afterwards**, the page polls every 3 seconds for up to 3 minutes. It
   reports success, a rollback (same slot and version as before), or an image
   still on probation on two polls in a row. That last one has registered but
-  doesn't accept itself, and the next reset reverts it: this is what a
-  missing acceptance step looks like.
+  wasn't accepted, and the next reset reverts it: an app with
+  `own_acceptance` set that never called `bitbang_ota_accept()`, or firmware
+  from before bitBang accepted updates itself.
 
 ## The endpoint
 
@@ -234,7 +180,7 @@ so it is the version built into the running firmware.
 
 ```json
 {"running":"ota_1","state":"pending-verify","target":"ota_0",
- "target_size":3145728,"version":"...","project":"camera",
+ "target_size":3145728,"chip_id":9,"version":"...","project":"camera-esp32s3-eye",
  "date":"...","time":"...","idf":"v5.5.5","sha256":"..."}
 ```
 
@@ -242,6 +188,8 @@ so it is the version built into the running firmware.
   `undefined`.
 - `target` and `target_size` are absent when the table has one app slot or
   `CONFIG_BITBANG_OTA` is off: the build can't update itself.
+- `chip_id` is the chip, as the number an image's header carries
+  (`esp_chip_id_t`: 0 is the ESP32, 9 the ESP32-S3).
 - The rest is from the app descriptor. `sha256` is the ELF hash, as 64 hex
   digits.
 

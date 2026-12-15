@@ -135,9 +135,18 @@ static void offer_task_fn(void *arg)
             /* Decrypt and check the verify payload before the SDK sets the
              * remote description, so a bad access code never reaches the
              * peer connection. The nonce is held for the data channel. */
-            if (bitbang_verify_handle_answer(w_json_for_verify, w_len_for_verify) != 0) {
+            int vrc = bitbang_verify_handle_answer(w_json_for_verify, w_len_for_verify);
+            if (vrc != 0) {
                 ESP_LOGE(TAG, "verify failed; dropping answer from %s",
                          msg.peer_client_id);
+                /* A wrong code is the person's to fix, so say so rather than
+                 * leave the page waiting out its timeout. Other failures stay
+                 * in the log. */
+                if (vrc == BITBANG_VERIFY_BAD_CODE) {
+                    send_peer_error(msg.peer_client_id, "bad_code");
+                } else if (vrc == BITBANG_VERIFY_SHARE_OFF) {
+                    send_peer_error(msg.peer_client_id, "share_off");
+                }
                 free(msg.payload);
                 free(w.json);
                 continue;

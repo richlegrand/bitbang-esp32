@@ -594,7 +594,8 @@ tables, all in the group Device:
 
 | Key | Shows | Notes |
 |---|---|---|
-| `device.url` | Shareable link, no admin | The share link, with a copy button. Seen only with `BB_ACCESS_CODES` (the owner link). |
+| `device.url` | Shareable link, no admin | The share link, with a copy button. Seen only with `BB_ACCESS_CODES` (the owner link). Empty and greyed while the share link is off. |
+| `device.share` | Share link | On or off, seen and changed only with `BB_ACCESS_CODES`. Off closes the sessions that came in on the share link and refuses it until it's on again; the link itself stays the same. Saved. Absent when `CONFIG_BITBANG_SHARE_LINK` is off. |
 | `device.ip` | IP address | Empty until DHCP answers. Live. |
 | `wifi.network` | Wi-Fi network | The network connected now, "not connected", or "not on Wi-Fi". Live. |
 | `wifi.rssi` | Signal, dBm | Live. Hidden while not associated. |

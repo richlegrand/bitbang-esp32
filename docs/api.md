@@ -167,6 +167,7 @@ These decide what starts, not what is linked.
 | `print_url` | true | Print both links at each registration, to the serial port only. |
 | `print_qr` | `CONFIG_BITBANG_URL_QR` | Also print the owner link as a QR code at the first registration after boot. |
 | `pin` | NULL | NULL: `CONFIG_BITBANG_PIN`. `""`: none. See [PIN](#pin). |
+| `own_acceptance` | false | The app accepts updates itself, rather than bitBang at the first registration. See [ota.md](ota.md#probation-and-acceptance). |
 
 `on_state` and `on_message` are called after the library's own handlers, and
 only from `bitbang_start` on. The server host is `CONFIG_BITBANG_SERVER`.
@@ -335,6 +336,10 @@ Both are `https://<server>/<uid>#<code>`. The code decides access:
   updates.
 - **Share:** the app's pages and streams, reading the settings, and changing
   only rows marked `.guest` ([settings.md](settings.md)).
+
+The owner can switch the share link off on the Device tab: its sessions are
+closed, it's refused until it's on again, and `bitbang_url()` returns an
+empty string. `CONFIG_BITBANG_SHARE_LINK` off leaves only the owner link.
 
 ### Access bits
 

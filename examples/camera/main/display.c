@@ -178,7 +178,8 @@ static void display_task(void *arg)
     (void) arg;
     show_t shown = (show_t) -1;
     int was_count = 0;
-    char wifi[sizeof(s_wifi)], ssid[sizeof(s_ssid)];
+    bool was_shared = false;
+    char wifi[sizeof(s_wifi)], ssid[sizeof(s_ssid)], url[160];
     for (;;) {
         bool woken = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(COUNT_POLL_MS)) > 0;
 
@@ -188,22 +189,27 @@ static void display_task(void *arg)
         memcpy(ssid, s_ssid, sizeof(ssid));
         portEXIT_CRITICAL(&s_lock);
 
+        /* Polled with the count: the owner can switch the share link off
+         * and on from the Device tab, and it's empty while off. */
         int count = now == SHOW_LINK ? bitbang_connections() : 0;
-        if (!woken && now == shown && count == was_count) {
+        bool shared = now == SHOW_LINK && bitbang_url(url, sizeof(url)) > 0;
+        if (!woken && now == shown && count == was_count && shared == was_shared) {
             continue;
         }
         shown = now;
         was_count = count;
+        was_shared = shared;
 
         switch (now) {
         case SHOW_WIFI:
             show(wifi, "Scan to set up", ssid);
             break;
         case SHOW_LINK: {
-            char url[160], status[24];
-            bitbang_url(url, sizeof(url));
+            char status[24];
             snprintf(status, sizeof(status), "%d connected", count);
-            show(url, "Scan to watch", count > 0 ? status : NULL);
+            /* Never the owner link instead: a screen is for anyone nearby. */
+            show(shared ? url : NULL, shared ? "Scan to watch" : "Share link off",
+                 count > 0 ? status : NULL);
             break;
         }
         case SHOW_CONNECTING:

@@ -11,6 +11,8 @@
 #include "esp_image_format.h"
 #include "esp_log.h"
 #include "esp_ota_ops.h"
+#include "esp_system.h"
+#include "esp_timer.h"
 #include "sdkconfig.h"
 
 /* Without rollback the bootloader never boots an update on probation, so an
@@ -62,6 +64,79 @@ static const char *state_name(esp_ota_img_states_t st)
     }
 }
 
+/* -- probation and acceptance (bitbang_ota.h) --
+ *
+ * Not tied to CONFIG_BITBANG_OTA: an image that arrived by update is on
+ * probation whatever it was built with, and a build with updates off still
+ * has to accept itself, or the next reset puts the previous image back. */
+
+/* How long an image on probation gets to register before it's treated as a
+ * bad update. Registering takes seconds; the slack is because a device can't
+ * tell "this update broke the network" from "the network is down right now",
+ * and ten minutes is past any outage worth waiting out. Erring long is the
+ * right way round: reverting a good image costs one more upload, keeping a
+ * bad one costs a trip to the device with a USB cable. It can't loop, either:
+ * the image the bootloader falls back to is already accepted, so if the
+ * network really is down, that one keeps running. */
+#define PROBATION_LIMIT_US (10 * 60 * 1000000LL)
+
+static esp_timer_handle_t s_probation;
+
+static const esp_partition_t *on_probation(void)
+{
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    esp_ota_img_states_t state;
+    if (running == NULL || esp_ota_get_state_partition(running, &state) != ESP_OK
+            || state != ESP_OTA_IMG_PENDING_VERIFY) {
+        return NULL;            /* flashed over USB, or already accepted */
+    }
+    return running;
+}
+
+/* Reached only while still unaccepted. The restart is the whole mechanism:
+ * rollback happens in the bootloader, and an image that keeps running but
+ * can't be reached never resets on its own. */
+static void probation_expired(void *arg)
+{
+    (void) arg;
+    ESP_LOGE(TAG, "on probation and never registered; restarting to roll back");
+    esp_restart();
+}
+
+void bitbang_ota_watch_probation(void)
+{
+    const esp_partition_t *running = on_probation();
+    if (running == NULL || s_probation != NULL) {
+        return;
+    }
+    const esp_timer_create_args_t args = { .callback = probation_expired, .name = "probation" };
+    if (esp_timer_create(&args, &s_probation) != ESP_OK) {
+        /* It can still be accepted; what's lost is the rollback if it never is. */
+        ESP_LOGE(TAG, "no probation timer; this image won't roll itself back");
+        return;
+    }
+    esp_timer_start_once(s_probation, PROBATION_LIMIT_US);
+    ESP_LOGW(TAG, "%s is on probation, %d minutes to register", running->label,
+             (int) (PROBATION_LIMIT_US / 60000000LL));
+}
+
+bool bitbang_ota_accept(void)
+{
+    if (s_probation != NULL) {
+        esp_timer_stop(s_probation);
+    }
+    const esp_partition_t *running = on_probation();
+    if (running == NULL) {
+        return false;
+    }
+    if (esp_ota_mark_app_valid_cancel_rollback() != ESP_OK) {
+        ESP_LOGE(TAG, "could not accept this image; it will roll back on reset");
+        return false;
+    }
+    ESP_LOGI(TAG, "update accepted: %s is now the boot partition", running->label);
+    return true;
+}
+
 char *bitbang_ota_status_json(void)
 {
     const esp_partition_t *running = esp_ota_get_running_partition();
@@ -87,6 +162,21 @@ char *bitbang_ota_status_json(void)
         cJSON_AddStringToObject(o, "target", target->label);
         cJSON_AddNumberToObject(o, "target_size", (double) target->size);
     }
+
+    /* The chip, as the number an image's header carries (esp_chip_id_t), so
+     * the page can refuse an image built for another chip before sending it
+     * rather than after: ESP-IDF's own check comes at the end, once the whole
+     * image is on the device. */
+    cJSON_AddNumberToObject(o, "chip_id", CONFIG_IDF_FIRMWARE_CHIP_ID);
+
+    /* Whether this build can take an update at all: with "target" absent,
+     * it tells the page a one-slot table from updates switched off in the
+     * build, which want different fixes. */
+#if CONFIG_BITBANG_OTA
+    cJSON_AddBoolToObject(o, "updates", true);
+#else
+    cJSON_AddBoolToObject(o, "updates", false);
+#endif
 
     if (app != NULL) {
         char sha[sizeof(app->app_elf_sha256) * 2 + 1];

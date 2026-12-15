@@ -171,9 +171,17 @@ async function loadStatus() {
     if (!status.target) {
         $('update-head').classList.add('hide');
         $('drop').classList.add('hide');
-        say('This build has a single app slot, so it cannot be updated over '
-          + 'bitBang. It needs a partition table with two app slots, flashed '
-          + 'over USB once.', 'warn');
+        /* "updates" tells the two causes apart; firmware from before it was
+           reported is taken to be the one-slot case, as the page used to. */
+        if (status.updates === false) {
+            say('This firmware was built with updates over bitBang turned off '
+              + '(CONFIG_BITBANG_OTA), so it cannot be updated from here. '
+              + 'Flash one with them on over USB, once.', 'warn');
+        } else {
+            say('This build has a single app slot, so it cannot be updated over '
+              + 'bitBang. It needs a partition table with two app slots, flashed '
+              + 'over USB once.', 'warn');
+        }
         return;
     }
     say('');
@@ -182,8 +190,15 @@ async function loadStatus() {
 /* -- reading the image the user picked -------------------------------- */
 
 const IMAGE_MAGIC = 0xe9;      /* first byte of an esp image */
+const CHIP_ID_OFFSET = 12;     /* esp_image_header_t.chip_id, a little-endian uint16 */
 const DESC_OFFSET = 0x20;      /* esp_app_desc_t follows the image and segment headers */
 const DESC_MAGIC = 0xabcd5432;
+
+/* esp_chip_id_t's values, for the message when an image is for another chip. */
+const CHIPS = { 0: 'ESP32', 2: 'ESP32-S2', 5: 'ESP32-C3', 9: 'ESP32-S3', 12: 'ESP32-C2',
+                13: 'ESP32-C6', 16: 'ESP32-H2', 18: 'ESP32-P4', 20: 'ESP32-C61',
+                23: 'ESP32-C5' };
+const chipName = (id) => CHIPS[id] || `chip ${id}`;
 
 /* Read the version out of the file before uploading it. Fifty seconds is a
    long time to spend finding out you picked the wrong .bin, and the file name
@@ -203,6 +218,7 @@ async function describe(file) {
         return new TextDecoder().decode(end < 0 ? raw : raw.slice(0, end));
     };
     return {
+        chip: dv.getUint16(CHIP_ID_OFFSET, true),
         version: str(16, 32),
         project: str(48, 32),
         time: str(80, 16),
@@ -222,11 +238,10 @@ async function choose(file) {
     }
 
     const tooBig = status && status.target_size && file.size > status.target_size;
-    /* A different project on the same hardware is how a device gets an image
-       that boots into something unrecognizable. Rollback would save it, but
-       only after a reset nobody is there to give it. */
-    const wrongProject = status && status.project && d.project
-                         && status.project !== d.project;
+    /* Firmware from before the device reported its chip says nothing, and
+       the image is let through: ESP-IDF still refuses it at the end. */
+    const wrongChip = status && typeof status.chip_id === 'number'
+                      && d.chip !== status.chip_id;
 
     $('incoming').innerHTML = rows([
         ['File', esc(file.name)],
@@ -235,27 +250,22 @@ async function choose(file) {
         ['Version', esc(d.version)],
         ['Project', esc(d.project)],
         ['Built', esc([d.date, d.time].filter(Boolean).join(' '))],
-    ]) + '<div style="margin-top:1rem"><button class="action go" id="go">'
-       + (wrongProject ? 'Install anyway' : 'Install') + '</button></div>';
+    ]) + '<div style="margin-top:1rem"><button class="action go" id="go">Install</button></div>';
 
     $('go').onclick = () => install(file);
 
+    if (wrongChip) {
+        $('go').disabled = true;
+        say(`That image is for an ${esc(chipName(d.chip))}; this device is an `
+          + `${esc(chipName(status.chip_id))}.`, 'err');
+        return;
+    }
     if (tooBig) {
         $('go').disabled = true;
         say(`That image is larger than the ${esc(status.target)} slot. It cannot be written.`, 'err');
         return;
     }
-    if (wrongProject) {
-        say(`This device is running "${esc(status.project)}" and that image is `
-          + `"${esc(d.project)}". Check it is meant for this device.`, 'warn');
-        return;
-    }
-    if (status && d.version && d.version === status.version) {
-        say('That is the version already running. Installing it again is harmless, '
-          + 'just slow.', 'warn');
-    } else {
-        say('');
-    }
+    say('');
 }
 
 /* -- the upload ------------------------------------------------------- */

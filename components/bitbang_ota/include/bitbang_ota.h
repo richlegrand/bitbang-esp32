@@ -52,8 +52,33 @@ bool bitbang_ota_active(void);
  *
  * "target" is absent when the partition table has one app slot or
  * CONFIG_BITBANG_OTA is off, which a page should read as "this build cannot
- * update itself" rather than offering an upload that cannot succeed. */
+ * update itself" rather than offering an upload that cannot succeed;
+ * "updates" says which of the two it is. */
 char *bitbang_ota_status_json(void);
+
+/* -- probation and acceptance --
+ *
+ * An image written by an update boots on probation, and the bootloader puts
+ * the previous one back at the next reset unless the running image is
+ * accepted. bitbang_init and bitbang_start do both of these for every app,
+ * unless bitbang_config_t's own_acceptance is set (docs/ota.md, *Probation
+ * and acceptance*):
+ *
+ * - bitbang_ota_watch_probation, at bitbang_init: if the running image is on
+ *   probation, restart in 10 minutes, so an image that runs but can never be
+ *   reached rolls itself back. Accepting stops it.
+ * - bitbang_ota_accept, the first time the device registers with the server:
+ *   registering proves what an update could have broken (Wi-Fi, TLS, the
+ *   identity) still works.
+ *
+ * An app with its own test (a sensor answering, say) sets own_acceptance and
+ * calls these itself. Both do nothing for an image that isn't on probation,
+ * such as one flashed over USB, and are safe to call more than once. */
+void bitbang_ota_watch_probation(void);
+
+/* Accept the running image if it is on probation, and stop the probation
+ * restart. True if an image was accepted just now. */
+bool bitbang_ota_accept(void);
 
 /* -- the update session. Internal: called by bitbang_httpd for an upload to
  * BITBANG_OTA_PATH. A sketch does not call these. -- */

@@ -17,6 +17,7 @@
 
 #include <string.h>
 #include <stdlib.h>
+#include "sdkconfig.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/queue.h"
@@ -276,6 +277,26 @@ static void access_put(const char *peer, uint64_t mask)
     portEXIT_CRITICAL(&s_pending_lock);
 }
 
+int bitbang_verify_close_share_sessions(void)
+{
+    /* Copied out under the lock and closed after it: closing reports the
+     * peer gone, which comes back here to forget it. */
+    char peers[ACCESS_SLOTS][APP_WEBRTC_MAX_SIGNALING_CLIENT_ID_LEN + 1];
+    int n = 0;
+    portENTER_CRITICAL(&s_pending_lock);
+    for (int i = 0; i < ACCESS_SLOTS; i++) {
+        if (s_access[i].used && s_access[i].mask == BB_ACCESS_SHARE) {
+            strlcpy(peers[n++], s_access[i].peer, sizeof(peers[0]));
+        }
+    }
+    portEXIT_CRITICAL(&s_pending_lock);
+    for (int i = 0; i < n; i++) {
+        ESP_LOGI(TAG, "share link off: closing %s", peers[i]);
+        app_webrtc_close_peer(peers[i]);
+    }
+    return n;
+}
+
 uint64_t bitbang_access_mask(const char *peer_id)
 {
     if (peer_id == NULL) {
@@ -379,6 +400,20 @@ int bitbang_verify_handle_answer(const char *answer_json, size_t len)
     if (role < 0) {
         ESP_LOGE(TAG, "bad access code");
         cJSON_Delete(req);
+        rc = BITBANG_VERIFY_BAD_CODE;
+        goto done;
+    }
+    /* The right share code with the share link off: told apart from a wrong
+     * code, since the link is fine and only switched off. A build without a
+     * share link at all has none to switch, so there it's just wrong. */
+    if (role == BB_CODE_SHARE && !bitbang_identity_share_on()) {
+        ESP_LOGW(TAG, "share link is off; refusing %s", cJSON_GetStringValue(cid));
+        cJSON_Delete(req);
+#if CONFIG_BITBANG_SHARE_LINK
+        rc = BITBANG_VERIFY_SHARE_OFF;
+#else
+        rc = BITBANG_VERIFY_BAD_CODE;
+#endif
         goto done;
     }
     ESP_LOGI(TAG, "%s came in on the %s link", cJSON_GetStringValue(cid),

@@ -556,10 +556,9 @@ static void serve_ota_status(stream_t *s)
  * bitbang_ota a chunk at a time.
  *
  * The new image is not trusted yet when this returns. It boots on probation
- * and the bootloader puts the old one back on the next reset unless the app
- * marks itself valid -- which the example does only once signaling registers,
- * so an image that cannot be reached undoes itself. See
- * mark_running_image_valid. */
+ * and the bootloader puts the old one back on the next reset unless it's
+ * accepted -- which bitBang does only once signaling registers, so an image
+ * that cannot be reached undoes itself. See bitbang_ota_accept. */
 static void serve_ota(stream_t *s)
 {
     if (strcasecmp(s->method, "GET") == 0) {
