@@ -1,5 +1,7 @@
 # camera
 
+![The camera example](../../docs/media/camera.webp)
+
 A camera you can watch from anywhere. One page has the live video, the
 sensor's controls beside it and the device's log underneath, and the firmware
 can be updated from the browser.

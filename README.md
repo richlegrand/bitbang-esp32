@@ -4,6 +4,8 @@
 [![Component Registry](https://components.espressif.com/components/richlegrand/bitbang/badge.svg)](https://components.espressif.com/components/richlegrand/bitbang)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
+![bitBang on an ESP32](docs/media/bitbang_esp32.webp)
+
 This is part of the [bitBang](https://github.com/richlegrand/bitbang) project.
 
 > **Not released yet.** This code is pre-release: it works, but its APIs

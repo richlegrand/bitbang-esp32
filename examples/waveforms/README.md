@@ -1,5 +1,7 @@
 # Waveforms
 
+![The waveforms example](../../docs/media/waveforms.webp)
+
 The board's pins from anywhere, and a logic scope to watch them.
 
 The original intent was to provide a program that lets you read and write
