@@ -119,8 +119,12 @@ static void tsens_start(void)
 
 static void heap_report(const char *tag)
 {
+    /* Internal RAM is several regions, and its "minimum free" adds up each
+     * region's own worst moment, which can be far below anything the device
+     * went through. The largest free block is the figure that decides
+     * whether an internal allocation fails. */
     size_t i_free = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-    size_t i_min  = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
+    size_t i_big  = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
     size_t i_tot  = heap_caps_get_total_size(MALLOC_CAP_INTERNAL);
     size_t p_free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
     size_t p_min  = heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM);
@@ -134,9 +138,9 @@ static void heap_report(const char *tag)
     }
 #endif
 
-    ESP_LOGI(TAG, "%s: internal %u/%u free (low %u) | psram %u/%u free (low %u)%s",
+    ESP_LOGI(TAG, "%s: internal %u/%u free (largest block %u) | psram %u/%u free (low %u)%s",
              tag,
-             (unsigned) i_free, (unsigned) i_tot, (unsigned) i_min,
+             (unsigned) i_free, (unsigned) i_tot, (unsigned) i_big,
              (unsigned) p_free, (unsigned) p_tot, (unsigned) p_min, temp);
 }
 
