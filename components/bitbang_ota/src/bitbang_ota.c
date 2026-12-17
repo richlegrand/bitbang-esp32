@@ -1,12 +1,14 @@
 /*
  * See bitbang_ota.h for what this owns and what it deliberately does not.
  */
+#include <stdarg.h>
 #include <string.h>
 #include <stdio.h>
 
 #include "bitbang_ota.h"
 
 #include "cJSON.h"
+#include "freertos/FreeRTOS.h"
 #include "esp_app_desc.h"
 #include "esp_image_format.h"
 #include "esp_log.h"
@@ -40,7 +42,14 @@ static const esp_partition_t *next_slot(void)
  * sent or skipped at the edge of an update. */
 static volatile bool s_active;
 
+/* Guards claiming s_active in begin: uploads arrive on whichever worker task
+ * took the stream, so two can begin at once. */
+static portMUX_TYPE s_claim = portMUX_INITIALIZER_UNLOCKED;
+
 static esp_ota_handle_t       s_handle;
+/* Between begin and commit or cancel. s_target outlives the session for the
+ * reply, so it can't be what says whether one is open. */
+static bool                   s_open;
 static const esp_partition_t *s_target;
 static size_t                 s_written;
 /* Whether esp_ota_begin has run. Distinct from a session being open: the
@@ -209,33 +218,44 @@ static void say(char *err, size_t errlen, const char *fmt, ...)
 
 esp_err_t bitbang_ota_begin(char *err, size_t errlen)
 {
-    bitbang_ota_cancel();               /* anything left from a failed run */
-
 #if !CONFIG_BITBANG_OTA
-    s_target = NULL;
     say(err, errlen, "updates are off in this build (CONFIG_BITBANG_OTA)");
     return ESP_ERR_NOT_SUPPORTED;
 #endif
 
-    s_target = next_slot();
-    if (s_target == NULL) {
+    /* One upload at a time. A second used to cancel the first and then share
+     * its handle, so both wrote into one slot. Refused too after a commit,
+     * while the device waits to restart into it. Raised before the first
+     * byte is read rather than at the first write, so anything standing down
+     * has done so by the time flash is programmed. */
+    taskENTER_CRITICAL(&s_claim);
+    bool busy = s_active;
+    s_active = true;
+    taskEXIT_CRITICAL(&s_claim);
+    if (busy) {
+        say(err, errlen, "another update is already in progress");
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    const esp_partition_t *target = next_slot();
+    if (target == NULL) {
         /* A single-slot partition table. Worth saying plainly: the fix is a
          * table with two app slots, not a retry. */
+        s_active = false;
         say(err, errlen, "no OTA partition; this build cannot update itself");
         return ESP_ERR_NOT_SUPPORTED;
     }
 
+    s_target = target;
     s_written = 0;
     s_erased = false;
-    /* Raised before the first byte is read rather than at the first write, so
-     * anything standing down has done so by the time flash is programmed. */
-    s_active = true;
+    s_open = true;
     return ESP_OK;
 }
 
 esp_err_t bitbang_ota_feed(const void *data, size_t len, char *err, size_t errlen)
 {
-    if (s_target == NULL) {
+    if (!s_open) {
         say(err, errlen, "no update in progress");
         return ESP_ERR_INVALID_STATE;
     }
@@ -268,7 +288,7 @@ esp_err_t bitbang_ota_feed(const void *data, size_t len, char *err, size_t errle
 
 esp_err_t bitbang_ota_commit(char *err, size_t errlen)
 {
-    if (s_target == NULL) {
+    if (!s_open) {
         say(err, errlen, "no update in progress");
         return ESP_ERR_INVALID_STATE;
     }
@@ -282,6 +302,7 @@ esp_err_t bitbang_ota_commit(char *err, size_t errlen)
      * upload is refused here rather than at the next boot. */
     esp_err_t e = esp_ota_end(s_handle);
     s_erased = false;
+    s_open = false;
     if (e != ESP_OK) {
         say(err, errlen, "image is not valid (%s)", esp_err_to_name(e));
         s_active = false;
@@ -304,12 +325,18 @@ esp_err_t bitbang_ota_commit(char *err, size_t errlen)
 
 void bitbang_ota_cancel(void)
 {
+    /* Nothing open: in particular, not a committed update waiting for its
+     * restart, which s_active must keep holding off. */
+    if (!s_open) {
+        return;
+    }
     if (s_erased) {
         esp_ota_abort(s_handle);
         s_erased = false;
     }
     /* s_written and s_target keep their values, so a caller can still name
      * the slot and the byte count in its reply. Cleared at the next begin. */
+    s_open = false;
     s_active = false;
 }
 

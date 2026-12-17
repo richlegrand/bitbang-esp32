@@ -363,6 +363,15 @@ int bitbang_identity_decrypt_oaep(const uint8_t *ciphertext, size_t ct_len,
      * rsa.DecryptOAEP(sha256.New(), ...). Padding is set per call because
      * mbedtls keeps it on the RSA context, not the operation. */
     mbedtls_rsa_context *rsa = mbedtls_pk_rsa(g.pk);
+
+    /* mbedtls reads a whole modulus worth of ciphertext whatever we say,
+     * so anything shorter would have it read past the caller's buffer. */
+    if (ct_len != mbedtls_rsa_get_len(rsa)) {
+        ESP_LOGW(TAG, "ciphertext is %u bytes, not %u", (unsigned) ct_len,
+                 (unsigned) mbedtls_rsa_get_len(rsa));
+        return -1;
+    }
+
     int rc = mbedtls_rsa_set_padding(rsa, MBEDTLS_RSA_PKCS_V21, MBEDTLS_MD_SHA256);
     if (rc != 0) {
         ESP_LOGE(TAG, "set padding: -0x%04x", -rc);
@@ -376,6 +385,5 @@ int bitbang_identity_decrypt_oaep(const uint8_t *ciphertext, size_t ct_len,
         ESP_LOGE(TAG, "oaep decrypt: -0x%04x", -rc);
         return -1;
     }
-    (void) ct_len;  /* the modulus size fixes the input length */
     return (int) olen;
 }

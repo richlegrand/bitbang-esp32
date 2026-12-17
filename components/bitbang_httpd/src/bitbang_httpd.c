@@ -8,6 +8,7 @@
 
 #include <string.h>
 #include <stdlib.h>
+#include <stdatomic.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
@@ -96,13 +97,30 @@ typedef struct {
     int         content_length;   /* -1 when unknown */
     QueueHandle_t body_q;    /* struct body_chunk *, NULL when there is no body */
     int64_t     t0;          /* when the SYN arrived, for end-to-end timing */
+    /* Set by forget_peer when the browser has gone. Distinct from the end of
+     * the body: a body cut short by a departure is not a complete one. */
     volatile bool cancelled;
+    /* Lifetime, both under g.lock. The worker is done with the slot when it
+     * has answered, but the data-channel task may still be inside
+     * xQueueSend on body_q -- a worker that answers a 403 or a 404 never
+     * reads the body. So the slot, and the queue with it, is freed by
+     * whichever of the two lets go last. */
+    bool        done;        /* the worker has answered and let go */
+    int         users;       /* on_frame calls between lookup and send */
 } stream_t;
 
 struct body_chunk {
     uint8_t *data;   /* NULL marks end of body */
     size_t   len;
 };
+
+/* What next_chunk found. */
+typedef enum {
+    CHUNK_OK,          /* *chunk holds data; the caller frees it */
+    CHUNK_END,         /* the body is complete */
+    CHUNK_TIMEOUT,     /* nothing for 30 s */
+    CHUNK_CANCELLED,   /* the peer went away mid-body */
+} chunk_rc_t;
 
 static struct {
     bitbang_httpd_config_t cfg;
@@ -139,6 +157,7 @@ static stream_t *stream_alloc(void)
     return NULL;
 }
 
+/* Under g.lock. Only once no on_frame holds the queue -- see stream_t. */
 static void stream_free(stream_t *s)
 {
     if (s->body_q) {
@@ -152,6 +171,43 @@ static void stream_free(stream_t *s)
     free(s->path);
     cJSON_Delete(s->headers);
     memset(s, 0, sizeof(*s));
+}
+
+/* The worker is finished with s. Frees it now, or leaves it for the on_frame
+ * still sending into its queue, after emptying the queue so that send stops
+ * waiting for room a worker will never make. */
+static void stream_release(stream_t *s)
+{
+    xSemaphoreTake(g.lock, portMAX_DELAY);
+    s->done = true;
+    if (s->users == 0) {
+        stream_free(s);
+    } else if (s->body_q != NULL) {
+        struct body_chunk c;
+        while (xQueueReceive(s->body_q, &c, 0) == pdTRUE) {
+            free(c.data);
+        }
+    }
+    xSemaphoreGive(g.lock);
+}
+
+/* The next piece of the request body. Every reader of body_q goes through
+ * here, so none can take a departure for the end of the body: forget_peer
+ * only wakes the queue, and cancelled is what says why. */
+static chunk_rc_t next_chunk(stream_t *s, struct body_chunk *chunk)
+{
+    if (s->cancelled) {
+        return CHUNK_CANCELLED;
+    }
+    if (xQueueReceive(s->body_q, chunk, pdMS_TO_TICKS(30000)) != pdTRUE) {
+        return s->cancelled ? CHUNK_CANCELLED : CHUNK_TIMEOUT;
+    }
+    if (s->cancelled) {
+        free(chunk->data);
+        chunk->data = NULL;
+        return CHUNK_CANCELLED;
+    }
+    return chunk->data != NULL ? CHUNK_OK : CHUNK_END;
 }
 
 /* -- response side -- */
@@ -173,7 +229,7 @@ static esp_err_t on_client_event(esp_http_client_event_t *evt)
         if (strcasecmp(evt->header_key, "Transfer-Encoding") != 0 &&
             strcasecmp(evt->header_key, "Connection") != 0 &&
             strcasecmp(evt->header_key, "Keep-Alive") != 0) {
-            cJSON_AddStringToObject(r->headers, evt->header_key, evt->header_value);
+            bitbang_httpd_add_header(r->headers, evt->header_key, evt->header_value);
         }
     }
     return ESP_OK;
@@ -267,15 +323,17 @@ static uint8_t *collect_body(stream_t *s, size_t *out_len)
 
     for (;;) {
         struct body_chunk chunk;
-        if (xQueueReceive(s->body_q, &chunk, pdMS_TO_TICKS(30000)) != pdTRUE) {
-            ESP_LOGW(TAG, "stream %u: timed out collecting the request body",
-                     (unsigned) s->stream);
+        chunk_rc_t rc = next_chunk(s, &chunk);
+        if (rc == CHUNK_END) {
+            break;
+        }
+        if (rc != CHUNK_OK) {
+            ESP_LOGW(TAG, "stream %u: %s collecting the request body",
+                     (unsigned) s->stream,
+                     rc == CHUNK_TIMEOUT ? "timed out" : "peer left");
             free(buf);
             *out_len = 1;
             return NULL;
-        }
-        if (chunk.data == NULL) {
-            break;                      /* end of body */
         }
         if (len + chunk.len > BODY_BUFFER_MAX) {
             ESP_LOGW(TAG, "stream %u: body over %u bytes, refusing",
@@ -324,15 +382,17 @@ static int write_request_body(esp_http_client_handle_t c, stream_t *s)
     }
     for (;;) {
         struct body_chunk chunk;
-        if (xQueueReceive(s->body_q, &chunk, pdMS_TO_TICKS(30000)) != pdTRUE) {
-            ESP_LOGW(TAG, "stream %u: timed out waiting for request body",
-                     (unsigned) s->stream);
-            return -1;
-        }
-        if (chunk.data == NULL) {
+        chunk_rc_t rc = next_chunk(s, &chunk);
+        if (rc == CHUNK_END) {
             ESP_LOGI(TAG, "stream %u: wrote %u body bytes",
                      (unsigned) s->stream, (unsigned) total);
-            return 0;            /* end of body */
+            return 0;
+        }
+        if (rc != CHUNK_OK) {
+            ESP_LOGW(TAG, "stream %u: %s waiting for the request body",
+                     (unsigned) s->stream,
+                     rc == CHUNK_TIMEOUT ? "timed out" : "peer left");
+            return -1;
         }
         int written = 0;
         while (written < (int) chunk.len) {
@@ -579,7 +639,8 @@ static void serve_ota(stream_t *s)
     if (err != ESP_OK) {
         char msg[128];
         snprintf(msg, sizeof(msg), "bitbang: %s\n", detail);
-        send_error(s, err == ESP_ERR_NOT_SUPPORTED ? 501 : 500, msg);
+        send_error(s, err == ESP_ERR_NOT_SUPPORTED ? 501 :
+                      err == ESP_ERR_INVALID_STATE ? 409 : 500, msg);
         return;
     }
 
@@ -587,16 +648,20 @@ static void serve_ota(stream_t *s)
      * and the image are both several times what collect_body would cap at.
      * What each chunk means is bitbang_ota's business; getting them off the
      * queue is this one's. */
+    /* Only CHUNK_END may lead to a commit. A departure or a stall leaves a
+     * partial image, and a partial image must never be made bootable. */
     for (;;) {
         struct body_chunk chunk;
-        if (xQueueReceive(s->body_q, &chunk, pdMS_TO_TICKS(30000)) != pdTRUE) {
-            snprintf(detail, sizeof(detail), "timed out after %u bytes",
-                     (unsigned) bitbang_ota_written());
-            err = ESP_ERR_TIMEOUT;
+        chunk_rc_t rc = next_chunk(s, &chunk);
+        if (rc == CHUNK_END) {
             break;
         }
-        if (chunk.data == NULL) {
-            break;                              /* end of body */
+        if (rc != CHUNK_OK) {
+            snprintf(detail, sizeof(detail), "%s after %u bytes",
+                     rc == CHUNK_TIMEOUT ? "timed out" : "uploader left",
+                     (unsigned) bitbang_ota_written());
+            err = rc == CHUNK_TIMEOUT ? ESP_ERR_TIMEOUT : ESP_ERR_INVALID_STATE;
+            break;
         }
         err = bitbang_ota_feed(chunk.data, chunk.len, detail, sizeof(detail));
         free(chunk.data);
@@ -908,20 +973,16 @@ static bool serve_reserved(stream_t *s)
 
 static void do_request(stream_t *s)
 {
-    char url[512];
+    char *url = NULL;
 
     if (serve_reserved(s)) {
-        xSemaphoreTake(g.lock, portMAX_DELAY);
-        stream_free(s);
-        xSemaphoreGive(g.lock);
+        stream_release(s);
         return;
     }
 
     /* Everything past here is the app's. */
     if (refused(s, BB_ACCESS_APP, s->path ? s->path : "/")) {
-        xSemaphoreTake(g.lock, portMAX_DELAY);
-        stream_free(s);
-        xSemaphoreGive(g.lock);
+        stream_release(s);
         return;
     }
 
@@ -929,9 +990,7 @@ static void do_request(stream_t *s)
      * than a 502: there is no server that failed, there is no server. */
     if (g.cfg.mode == BITBANG_HTTPD_RESERVED_ONLY) {
         send_error(s, 404, "bitbang: this device serves no pages of its own\n");
-        xSemaphoreTake(g.lock, portMAX_DELAY);
-        stream_free(s);
-        xSemaphoreGive(g.lock);
+        stream_release(s);
         return;
     }
 
@@ -955,14 +1014,9 @@ static void do_request(stream_t *s)
         }
         free(body);
     direct_done:
-        xSemaphoreTake(g.lock, portMAX_DELAY);
-        stream_free(s);
-        xSemaphoreGive(g.lock);
+        stream_release(s);
         return;
     }
-
-    snprintf(url, sizeof(url), "http://%s:%u%s",
-             g.cfg.host, (unsigned) g.cfg.port, s->path ? s->path : "/");
 
     uint8_t *body = NULL;
     size_t body_len = 0;
@@ -973,6 +1027,22 @@ static void do_request(stream_t *s)
      * while an upload went through. */
     bool collected = false;
     struct resp_ctx rctx = { .headers = cJSON_CreateObject() };
+    esp_http_client_handle_t c = NULL;
+
+    /* Sized to the path, which carries the query string and has no limit of
+     * its own. This was a fixed 512 that cut a long query off silently, and
+     * the app answered a request nobody sent. */
+    const char *path = s->path ? s->path : "/";
+    int url_len = snprintf(NULL, 0, "http://%s:%u%s",
+                           g.cfg.host, (unsigned) g.cfg.port, path);
+    url = (url_len > 0) ? malloc((size_t) url_len + 1) : NULL;
+    if (url == NULL) {
+        send_error(s, 500, "bridge: out of memory\n");
+        goto done;
+    }
+    snprintf(url, (size_t) url_len + 1, "http://%s:%u%s",
+             g.cfg.host, (unsigned) g.cfg.port, path);
+
     esp_http_client_config_t cc = {
         .url = url,
         .event_handler = on_client_event,
@@ -981,7 +1051,7 @@ static void do_request(stream_t *s)
         .disable_auto_redirect = true,   /* the browser follows its own */
     };
 
-    esp_http_client_handle_t c = esp_http_client_init(&cc);
+    c = esp_http_client_init(&cc);
     if (c == NULL) {
         send_error(s, 500, "bridge: client init failed\n");
         goto done;
@@ -1084,14 +1154,13 @@ static void do_request(stream_t *s)
 
 done:
     free(body);
+    free(url);
     cJSON_Delete(rctx.headers);
     if (c != NULL) {
         esp_http_client_close(c);
         esp_http_client_cleanup(c);
     }
-    xSemaphoreTake(g.lock, portMAX_DELAY);
-    stream_free(s);
-    xSemaphoreGive(g.lock);
+    stream_release(s);
 }
 
 /* What the worker pool actually uses, as opposed to what it reserves.
@@ -1115,10 +1184,12 @@ done:
  * these cannot.
  *
  * Logged only when a number worsens, since each matters once and a line per
- * request would bury everything else. The updates race across four workers,
- * which costs an occasional duplicate line and never a wrong decision. */
+ * request would bury everything else. The busy count is atomic, since a lost
+ * update there would drift for good. The stack minimum still races across
+ * workers, which costs an occasional duplicate line and never a wrong
+ * decision. */
 static volatile uint32_t s_worker_stack_min = UINT32_MAX;
-static volatile uint32_t s_workers_busy, s_workers_busy_peak;
+static atomic_uint s_workers_busy, s_workers_busy_peak;
 
 static void worker_task(void *arg)
 {
@@ -1126,15 +1197,18 @@ static void worker_task(void *arg)
     for (;;) {
         stream_t *s = NULL;
         if (xQueueReceive(g.work_q, &s, portMAX_DELAY) == pdTRUE && s != NULL) {
-            uint32_t busy = ++s_workers_busy;
-            if (busy > s_workers_busy_peak) {
-                s_workers_busy_peak = busy;
+            unsigned busy = atomic_fetch_add(&s_workers_busy, 1) + 1;
+            unsigned peak = atomic_load(&s_workers_busy_peak);
+            while (busy > peak &&
+                   !atomic_compare_exchange_weak(&s_workers_busy_peak, &peak, busy)) {
+            }
+            if (busy > peak) {
                 ESP_LOGD(TAG, "workers busy at once: %u of %u",
                          (unsigned) busy, (unsigned) g.cfg.workers);
             }
 
             do_request(s);
-            s_workers_busy--;
+            atomic_fetch_sub(&s_workers_busy, 1);
 
             uint32_t headroom = uxTaskGetStackHighWaterMark(NULL);
             if (headroom < s_worker_stack_min) {
@@ -1226,9 +1300,7 @@ static int on_syn(const char *peer_id, void *dc, uint32_t stream,
     if (!(flags & SWSP_FLAG_FIN)) {
         s->body_q = xQueueCreate(8, sizeof(struct body_chunk));
         if (s->body_q == NULL) {
-            xSemaphoreTake(g.lock, portMAX_DELAY);
-            stream_free(s);
-            xSemaphoreGive(g.lock);
+            stream_release(s);
             return -1;
         }
     }
@@ -1236,9 +1308,7 @@ static int on_syn(const char *peer_id, void *dc, uint32_t stream,
     if (xQueueSend(g.work_q, &s, 0) != pdTRUE) {
         ESP_LOGW(TAG, "stream %u: work queue full", (unsigned) stream);
         send_error(s, 503, "bridge: too many requests in flight\n");
-        xSemaphoreTake(g.lock, portMAX_DELAY);
-        stream_free(s);
-        xSemaphoreGive(g.lock);
+        stream_release(s);
         return -1;
     }
     return 0;
@@ -1266,30 +1336,48 @@ int bitbang_httpd_on_frame(const char *peer_id, void *dc, uint32_t stream,
 
     xSemaphoreTake(g.lock, portMAX_DELAY);
     stream_t *s = stream_find(peer_id ? peer_id : "", stream);
-    QueueHandle_t q = (s != NULL) ? s->body_q : NULL;
-    xSemaphoreGive(g.lock);
-    if (q == NULL) {
+    if (s == NULL || s->body_q == NULL) {
+        xSemaphoreGive(g.lock);
         return -1;
     }
+    if (s->done) {
+        /* Answered already, without reading the rest of the body: a 403, a
+         * 404. What is left of it has nowhere to go. */
+        xSemaphoreGive(g.lock);
+        return 0;
+    }
+    /* Held, so the worker cannot free the queue while this sends into it.
+     * The wait below is backpressure from a worker still reading; one that
+     * lets go empties the queue on its way out, which ends the wait. */
+    s->users++;
+    QueueHandle_t q = s->body_q;
+    xSemaphoreGive(g.lock);
 
-    struct body_chunk chunk = { .data = NULL, .len = 0 };
+    int rc = 0;
     if (len > 0) {
-        chunk.data = malloc(len);
+        struct body_chunk chunk = { .data = malloc(len), .len = len };
         if (chunk.data == NULL) {
-            return -1;
-        }
-        memcpy(chunk.data, payload, len);
-        chunk.len = len;
-        if (xQueueSend(q, &chunk, pdMS_TO_TICKS(5000)) != pdTRUE) {
-            free(chunk.data);
-            return -1;
+            rc = -1;
+        } else {
+            memcpy(chunk.data, payload, len);
+            if (xQueueSend(q, &chunk, pdMS_TO_TICKS(5000)) != pdTRUE) {
+                free(chunk.data);
+                rc = -1;
+            }
         }
     }
-    if (flags & SWSP_FLAG_FIN) {
+    if (rc == 0 && (flags & SWSP_FLAG_FIN)) {
         struct body_chunk end = { .data = NULL, .len = 0 };
         xQueueSend(q, &end, pdMS_TO_TICKS(5000));
     }
-    return 0;
+
+    xSemaphoreTake(g.lock, portMAX_DELAY);
+    s->users--;
+    if (s->done && s->users == 0) {
+        stream_free(s);         /* the worker let go while this was sending */
+    }
+    xSemaphoreGive(g.lock);
+    return rc;
 }
 
 void bitbang_httpd_forget_peer(const char *peer_id)
@@ -1302,11 +1390,14 @@ void bitbang_httpd_forget_peer(const char *peer_id)
         stream_t *s = &g.streams[i];
         if (s->in_use && strncmp(s->peer_id, peer_id, PEER_ID_MAX) == 0) {
             /* The worker owns the slot; ask it to stop rather than freeing
-             * underneath it. */
+             * underneath it. The entry only wakes a worker waiting on the
+             * queue: next_chunk sees cancelled and reports a departure,
+             * never the end of the body. With the queue full there is no
+             * need, since the worker has entries to wake on. */
             s->cancelled = true;
-            if (s->body_q != NULL) {
-                struct body_chunk end = { .data = NULL, .len = 0 };
-                xQueueSend(s->body_q, &end, 0);
+            if (s->body_q != NULL && !s->done) {
+                struct body_chunk wake = { .data = NULL, .len = 0 };
+                xQueueSend(s->body_q, &wake, 0);
             }
         }
     }
@@ -1356,6 +1447,11 @@ esp_err_t bitbang_httpd_bridge_start(const bitbang_httpd_config_t *cfg)
     }
     g.started = true;
     bitbang_swsp_set_stream_handler(bitbang_httpd_on_frame);
+    /* Without this a worker waiting on the body of a browser that has gone
+     * sits out the whole 30 s timeout holding one of the few workers. */
+    if (bitbang_add_peer_gone_handler(bitbang_httpd_forget_peer) != ESP_OK) {
+        ESP_LOGW(TAG, "no peer-gone slot; a departed uploader holds its worker until the body times out");
+    }
     switch (g.cfg.mode) {
     case BITBANG_HTTPD_DIRECT:
         ESP_LOGI(TAG, "bridging by direct injection, %u workers",

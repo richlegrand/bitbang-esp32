@@ -322,9 +322,11 @@ static void console_pump(void *arg)
             }
 
             /* Write back only if this is still the same viewer: the slot may
-             * have been freed and reused while the lock was down. */
+             * have been freed and reused while the lock was down. Stream ids
+             * are per peer, so the id alone can match another browser's. */
             xSemaphoreTake(s_lock, portMAX_DELAY);
-            if (s_viewers[i].in_use && s_viewers[i].stream == v.stream) {
+            if (s_viewers[i].in_use && s_viewers[i].stream == v.stream &&
+                strcmp(s_viewers[i].peer, v.peer) == 0) {
                 s_viewers[i].cursor = v.cursor;
                 s_viewers[i].announced_live = v.announced_live;
                 s_viewers[i].syn_owed = v.syn_owed;

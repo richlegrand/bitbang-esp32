@@ -21,6 +21,7 @@
 #include <stdlib.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "freertos/task.h"
 #include "esp_log.h"
 #include "esp_heap_caps.h"
 #include "esp_random.h"
@@ -101,6 +102,13 @@ static struct {
     volatile bool shutting_down;
     /* The websocket client's own task, which can't close its client. */
     TaskHandle_t  ws_task;
+
+    /* The server said this firmware speaks too old a protocol. Terminal:
+       the socket is stopped and connect refuses until the next init. */
+    volatile bool too_old;
+    /* A task of its own is stopping the client (too_old_stop), and free
+       has to wait for it before destroying what it is stopping. */
+    volatile bool stopping;
 } g;
 
 /* Widen the backoff and give the client the next jittered wait.
@@ -151,6 +159,18 @@ void bitbang_protocol_set_observer(bitbang_state_cb_t on_state,
     g.obs_user  = user;
 }
 
+/* The other half of protocol_too_old, in a task of its own. The stop waits
+ * for the websocket task to end, which can sit out up to half a reconnect
+ * wait first, so not on the esp_timer task, whose callbacks it would hold up
+ * system-wide. */
+static void too_old_stop(void *arg)
+{
+    (void) arg;
+    esp_websocket_client_stop(g.ws);
+    g.stopping = false;
+    vTaskDelete(NULL);
+}
+
 /* Returns true when the message was for us alone and must not go further. */
 static bool consume_device_message(const char *json, size_t len)
 {
@@ -195,12 +215,30 @@ static bool consume_device_message(const char *json, size_t len)
         const cJSON *m = cJSON_GetObjectItem(root, "message");
         const char *s = cJSON_IsString(m) ? cJSON_GetStringValue(m) : "(none)";
         ESP_LOGE(TAG, "server error: %s", s);
-        /* protocol_too_old is terminal: a retry cannot fix a version. */
-        if (strcmp(s, "protocol_too_old") == 0) {
+        /* protocol_too_old is terminal: a retry cannot fix a version. This
+           is the websocket task, which the client won't let stop itself, so
+           push the next attempt back and stop it from a task of its own. */
+        if (strcmp(s, "protocol_too_old") == 0 && !g.too_old) {
             ESP_LOGE(TAG, "this build is too old for %s; not retrying",
                      g.cfg.server);
-            esp_websocket_client_stop(g.ws);
+            g.too_old = true;
+            /* Past the stop, which comes at once. Not longer: the client
+               sleeps half of this between checks, and the stop waits for
+               that sleep to end. */
+            esp_websocket_client_set_reconnect_timeout(g.ws, BB_RECONNECT_MAX_MS);
+            g.stopping = true;
+            if (xTaskCreate(too_old_stop, "bb_ws_stop", 3072, NULL, 5, NULL) != pdPASS) {
+                g.stopping = false;
+                /* Nothing will stop it, so an hour between tries instead. */
+                esp_websocket_client_set_reconnect_timeout(g.ws, 60 * 60 * 1000);
+                ESP_LOGE(TAG, "no memory to stop the socket; retrying hourly instead");
+            }
+            set_state(BITBANG_PROTO_DISCONNECTED);
         }
+        /* Logged once, here. The peer connection has nothing to do with it,
+           and passed on it would only be logged again and reported to the
+           SDK as a rejected message. */
+        swallow = true;
     }
 
     cJSON_Delete(root);
@@ -294,8 +332,12 @@ static void ws_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         if (g.shutting_down) {
             break;
         }
-        ESP_LOGW(TAG, "websocket down");
         g.rx_len = 0;
+        if (g.too_old) {
+            /* The stop is on its way; no backoff, no news. */
+            break;
+        }
+        ESP_LOGW(TAG, "websocket down");
         /* Set before the client consults it: this runs on the websocket task
            itself, ahead of the wait it is about to begin. */
         reconnect_backoff();
@@ -367,8 +409,9 @@ static void protocol_shutdown(void)
 {
     /* Not from an interrupt, before the scheduler, or from a handler of this
      * socket's own events (an app restarting from a signaling callback):
-     * none of those can wait for the close, so they get the old way. */
-    if (g.ws == NULL || xPortInIsrContext() ||
+     * none of those can wait for the close, so they get the old way. And not
+     * after protocol_too_old, which has stopped the socket already. */
+    if (g.ws == NULL || g.too_old || xPortInIsrContext() ||
         xTaskGetSchedulerState() != taskSCHEDULER_RUNNING ||
         xTaskGetCurrentTaskHandle() == g.ws_task) {
         return;
@@ -464,13 +507,20 @@ int bitbang_protocol_connect(void)
     if (g.ws == NULL) {
         return -1;
     }
+    if (g.too_old) {
+        /* The SDK retries a signaling client that went quiet; this one
+           stays quiet until new firmware. */
+        ESP_LOGD(TAG, "not connecting: this build is too old for the server");
+        return -1;
+    }
     set_state(BITBANG_PROTO_CONNECTING);
     return esp_websocket_client_start(g.ws) == ESP_OK ? 0 : -1;
 }
 
 void bitbang_protocol_disconnect(void)
 {
-    if (g.ws) {
+    /* Too old means already stopped, and a second stop only logs. */
+    if (g.ws && !g.too_old) {
         esp_websocket_client_stop(g.ws);
     }
     set_state(BITBANG_PROTO_DISCONNECTED);
@@ -479,6 +529,11 @@ void bitbang_protocol_disconnect(void)
 void bitbang_protocol_free(void)
 {
     esp_unregister_shutdown_handler(protocol_shutdown);
+    /* too_old_stop may still be inside the stop of the client destroyed
+     * below. */
+    while (g.stopping) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
     if (g.ws) {
         esp_websocket_client_destroy(g.ws);
     }

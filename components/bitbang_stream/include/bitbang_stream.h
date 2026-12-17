@@ -296,6 +296,10 @@ bool bitbang_stream_has_subscribers(bitbang_stream_t *s);
  * BITBANG_STREAM_FLAG_CONFIG, as its own message, ahead of frames. Set it again
  * to replace it; pass NULL to clear.
  *
+ * Producer task only: call it from the task that calls bitbang_stream_send
+ * for this stream. The send reads the preamble after letting go of the lock,
+ * so replacing it from another task can free it partway through a send.
+ *
  * Nothing calls this for MJPEG, where every frame carries its own tables.
  */
 int bitbang_stream_set_preamble(bitbang_stream_t *s, const void *bytes, size_t len);

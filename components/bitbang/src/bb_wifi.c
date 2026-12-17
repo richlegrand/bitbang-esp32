@@ -81,6 +81,9 @@ static struct {
     const bitbang_config_t *cfg;
     EventGroupHandle_t ev;
     SemaphoreHandle_t  mu;          /* the strings below */
+    /* bb_wifi_scan's list, asked for by both the portal's server and the
+       serial reader. Its own lock: a scan holds it for seconds. */
+    SemaphoreHandle_t  scan_mu;
     esp_timer_handle_t retry;
 
     /* In force, and stored. */
@@ -674,6 +677,11 @@ int bb_wifi_scan(bb_wifi_net_t *out, int max)
     static int  ncached;
     static wifi_ap_record_t recs[24];   /* static: 2 KB is too much for a handler's stack */
 
+    /* The serial setup is listening a moment before Wi-Fi is up. */
+    if (s.scan_mu == NULL) {
+        return 0;
+    }
+    xSemaphoreTake(s.scan_mu, portMAX_DELAY);
     if (!s.testing) {
         wifi_scan_config_t sc = { 0 };
         esp_err_t err = esp_wifi_scan_start(&sc, true);
@@ -724,6 +732,7 @@ int bb_wifi_scan(bb_wifi_net_t *out, int max)
     }
     int count = ncached < max ? ncached : max;
     memcpy(out, cached, (size_t) count * sizeof(out[0]));
+    xSemaphoreGive(s.scan_mu);
     return count;
 }
 
@@ -776,7 +785,7 @@ static void provision(void)
                       "nothing will answer a phone on it", esp_err_to_name(err));
     }
     ESP_LOGW(TAG, "provisioning: join Wi-Fi \"%s\"%s and open %s",
-             s.ap_ssid, pw ? " (password set by the firmware)" : "", bb_portal_home());
+             s.ap_ssid, pw && pw[0] ? " (password set by the firmware)" : "", bb_portal_home());
     notify(BITBANG_NET_PROVISIONING);
 
     for (;;) {
@@ -851,18 +860,42 @@ void bb_wifi_set_sketch_server(void *server)
 esp_err_t bb_wifi_up(const bitbang_config_t *cfg)
 {
     s.cfg = cfg;
-    s.ev = xEventGroupCreate();
-    s.mu = xSemaphoreCreateMutex();
-    if (s.ev == NULL || s.mu == NULL) {
+    /* Each only if missing: a bitbang_init that failed here for memory can
+     * be called again, and must not leave the first attempt's behind. */
+    if (s.ev == NULL) {
+        s.ev = xEventGroupCreate();
+    }
+    if (s.mu == NULL) {
+        s.mu = xSemaphoreCreateMutex();
+    }
+    if (s.scan_mu == NULL) {
+        s.scan_mu = xSemaphoreCreateMutex();
+    }
+    if (s.ev == NULL || s.mu == NULL || s.scan_mu == NULL) {
         return ESP_ERR_NO_MEM;
     }
-    const esp_timer_create_args_t ta = { .callback = retry_fired, .name = "bb_wifi_retry" };
-    ESP_ERROR_CHECK(esp_timer_create(&ta, &s.retry));
-    const esp_timer_create_args_t to = { .callback = outage_fired, .name = "bb_wifi_outage" };
-    ESP_ERROR_CHECK(esp_timer_create(&to, &s.outage));
+    if (s.retry == NULL) {
+        const esp_timer_create_args_t ta = { .callback = retry_fired, .name = "bb_wifi_retry" };
+        esp_err_t err = esp_timer_create(&ta, &s.retry);
+        if (err != ESP_OK) {
+            return err;
+        }
+    }
+    if (s.outage == NULL) {
+        const esp_timer_create_args_t to = { .callback = outage_fired, .name = "bb_wifi_outage" };
+        esp_err_t err = esp_timer_create(&to, &s.outage);
+        if (err != ESP_OK) {
+            return err;
+        }
+    }
 
     ESP_ERROR_CHECK(esp_netif_init());
-    ESP_ERROR_CHECK(esp_event_loop_create_default());
+    /* The app may have made the default loop already, which is fine: any
+     * default loop will do. */
+    esp_err_t loop = esp_event_loop_create_default();
+    if (loop != ESP_OK && loop != ESP_ERR_INVALID_STATE) {
+        ESP_ERROR_CHECK(loop);
+    }
     esp_netif_create_default_wifi_sta();
     /* Created now and used only if provisioning: an access point's netif
      * starts its DHCP server only when the access point starts. */
@@ -962,6 +995,45 @@ esp_err_t bb_wifi_up(const bitbang_config_t *cfg)
 
 /* -- the settings -- */
 
+static bool all_hex(const char *v)
+{
+    for (; *v; v++) {
+        if (!((*v >= '0' && *v <= '9') || (*v >= 'a' && *v <= 'f') ||
+              (*v >= 'A' && *v <= 'F'))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+#define BB_STR_(x) #x
+#define BB_STR(x)  BB_STR_(x)
+
+bool bb_wifi_check(const char *ssid, const char *pass, const char **why)
+{
+    const char *bad = NULL;
+    if (ssid != NULL) {
+        size_t len = strlen(ssid);
+        if (len == 0) {
+            bad = "choose a network";
+        } else if (len > BB_WIFI_SSID_MAX) {
+            bad = "a network name is at most " BB_STR(BB_WIFI_SSID_MAX) " characters";
+        }
+    }
+    if (bad == NULL && pass != NULL) {
+        /* WPA2 takes a passphrase of 8 to 63 characters, or the key itself
+         * as 64 hex digits; empty is an open network. */
+        size_t len = strlen(pass);
+        if (!(len == 0 || (len >= 8 && len <= 63) || (len == 64 && all_hex(pass)))) {
+            bad = "a Wi-Fi password is 8 to 63 characters, or none for an open network";
+        }
+    }
+    if (why != NULL) {
+        *why = bad;
+    }
+    return bad == NULL;
+}
+
 static const char *ssid_get(void)     { return s.ssid; }
 static const char *ssid_pending(void) { return s.st_ssid_set ? s.st_ssid : NULL; }
 static const char *pass_get(void)     { return s.pass; }
@@ -970,9 +1042,9 @@ static const char *result_get(void)   { return s.result; }
 
 static esp_err_t ssid_set(const char *v, char *err, size_t n)
 {
-    size_t len = strlen(v);
-    if (len == 0 || len > BB_WIFI_SSID_MAX) {
-        snprintf(err, n, "a network name is 1 to %d characters", BB_WIFI_SSID_MAX);
+    const char *why;
+    if (!bb_wifi_check(v, NULL, &why)) {
+        snprintf(err, n, "%s", why);
         return ESP_ERR_INVALID_ARG;
     }
     if (s.applying) {
@@ -987,24 +1059,11 @@ static esp_err_t ssid_set(const char *v, char *err, size_t n)
     return ESP_OK;
 }
 
-static bool all_hex(const char *v)
-{
-    for (; *v; v++) {
-        if (!((*v >= '0' && *v <= '9') || (*v >= 'a' && *v <= 'f') ||
-              (*v >= 'A' && *v <= 'F'))) {
-            return false;
-        }
-    }
-    return true;
-}
-
 static esp_err_t pass_set(const char *v, char *err, size_t n)
 {
-    size_t len = strlen(v);
-    bool ok = len == 0 || (len >= 8 && len <= 63) || (len == 64 && all_hex(v));
-    if (!ok) {
-        snprintf(err, n, "a Wi-Fi password is 8 to 63 characters, or empty "
-                         "for an open network");
+    const char *why;
+    if (!bb_wifi_check(NULL, v, &why)) {
+        snprintf(err, n, "%s", why);
         return ESP_ERR_INVALID_ARG;
     }
     if (s.applying) {

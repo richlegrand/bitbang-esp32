@@ -85,7 +85,8 @@ bool bitbang_ota_accept(void);
 
 /* Open the inactive slot. Nothing is erased yet -- see bitbang_ota_feed.
  * ESP_ERR_NOT_SUPPORTED when the table has no second app slot or
- * CONFIG_BITBANG_OTA is off. */
+ * CONFIG_BITBANG_OTA is off; ESP_ERR_INVALID_STATE while another upload is
+ * open, or after a commit while the device waits to restart. */
 esp_err_t bitbang_ota_begin(char *err, size_t errlen);
 
 /* The next piece of the image, in order.
@@ -103,7 +104,8 @@ esp_err_t bitbang_ota_feed(const void *data, size_t len, char *err, size_t errle
  * whether a reply still has to reach anyone. */
 esp_err_t bitbang_ota_commit(char *err, size_t errlen);
 
-/* End the session without selecting anything. Safe with no session open. */
+/* End the session without selecting anything. Safe with no session open,
+ * when it does nothing. */
 void bitbang_ota_cancel(void);
 
 /* Bytes fed so far, and the slot they are going to. Valid until the session

@@ -68,15 +68,9 @@ int bitbang_json_to_webrtc_message(const char *json, size_t json_len,
         out->message_type = WEBRTC_MESSAGE_TYPE_ANSWER;
     } else if (strcmp(t, "candidate") == 0) {
         out->message_type = WEBRTC_MESSAGE_TYPE_ICE_CANDIDATE;
-    } else if (strcmp(t, "error") == 0) {
-        const cJSON *m = cJSON_GetObjectItem(root, "message");
-        ESP_LOGE(TAG, "server error: %s",
-                 cJSON_IsString(m) ? cJSON_GetStringValue(m) : "(none)");
-        cJSON_Delete(root);
-        return -1;
     } else {
-        /* registered, code_issued, pair_* and anything a newer server adds:
-         * handled by the protocol layer, not the peer connection. */
+        /* registered, error, code_issued, pair_* and anything a newer server
+         * adds: handled by the protocol layer, not the peer connection. */
         cJSON_Delete(root);
         return 1;
     }

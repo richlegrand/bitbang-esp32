@@ -406,7 +406,7 @@ static void on_registered(void)
 
     /* The installer, if it is the one that just gave this device its network,
      * is waiting on the serial port for the owner link. */
-    bb_serial_registered();
+    bb_serial_registered(true);
 
     if (s_cfg.print_url) {
         print_box(owner, share);
@@ -445,6 +445,9 @@ static void observe_state(bitbang_protocol_state_t state, void *user)
     }
     if (pub == BITBANG_STATE_CONNECTED) {
         on_registered();
+    } else {
+        /* So the serial `hello` stops offering a link nobody can reach. */
+        bb_serial_registered(false);
     }
     /* Every third attempt in a row that couldn't look up the server, about
      * 45 s: a lease whose DNS server never answers -- seen after a cold

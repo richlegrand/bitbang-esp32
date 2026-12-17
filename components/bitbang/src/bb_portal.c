@@ -190,20 +190,14 @@ static esp_err_t connect_post(httpd_req_t *req)
     const cJSON *pass = cJSON_GetObjectItem(in, "pass");
     cJSON *o = cJSON_CreateObject();
     const char *status = "202 Accepted";
-    if (!cJSON_IsString(ssid) || ssid->valuestring[0] == '\0' ||
-        strlen(ssid->valuestring) > BB_WIFI_SSID_MAX) {
-        cJSON_AddStringToObject(o, "error", "choose a network");
+    const char *pw = cJSON_IsString(pass) ? pass->valuestring : "";
+    const char *why = NULL;
+    if (!bb_wifi_check(cJSON_IsString(ssid) ? ssid->valuestring : "", pw, &why)) {
+        cJSON_AddStringToObject(o, "error", why);
         status = "400 Bad Request";
-    } else {
-        const char *pw = cJSON_IsString(pass) ? pass->valuestring : "";
-        size_t pl = strlen(pw);
-        if (pl != 0 && (pl < 8 || pl > BB_WIFI_PASS_MAX)) {
-            cJSON_AddStringToObject(o, "error", "a Wi-Fi password is 8 to 63 characters");
-            status = "400 Bad Request";
-        } else if (bb_wifi_try(ssid->valuestring, pw) != ESP_OK) {
-            cJSON_AddStringToObject(o, "error", "already trying a network");
-            status = "409 Conflict";
-        }
+    } else if (bb_wifi_try(ssid->valuestring, pw) != ESP_OK) {
+        cJSON_AddStringToObject(o, "error", "already trying a network");
+        status = "409 Conflict";
     }
     cJSON_Delete(in);
     return send_json(req, o, status);

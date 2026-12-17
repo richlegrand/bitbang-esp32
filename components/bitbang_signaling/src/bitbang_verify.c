@@ -21,6 +21,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/queue.h"
+#include "freertos/task.h"
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "esp_log.h"
@@ -712,11 +713,42 @@ static void bb_sender_task(void *arg)
     }
 }
 
+/* Started by the first send, from whichever producer that is, so two first
+ * sends at once must not both build a queue and a task. One claims the start
+ * under the spinlock; any other waits for it to finish. */
+enum { SENDER_NONE, SENDER_STARTING, SENDER_READY };
+static volatile int s_sender_state;
+static portMUX_TYPE s_sender_claim = portMUX_INITIALIZER_UNLOCKED;
+
+static int bb_sender_create(void);
+
 static int bb_sender_start(void)
 {
-    if (s_send_q != NULL) {
+    if (s_sender_state == SENDER_READY) {
         return 0;
     }
+    taskENTER_CRITICAL(&s_sender_claim);
+    bool mine = s_sender_state == SENDER_NONE;
+    if (mine) {
+        s_sender_state = SENDER_STARTING;
+    }
+    taskEXIT_CRITICAL(&s_sender_claim);
+
+    if (!mine) {
+        while (s_sender_state == SENDER_STARTING) {
+            vTaskDelay(1);
+        }
+        return s_sender_state == SENDER_READY ? 0 : -1;
+    }
+    int rc = bb_sender_create();
+    taskENTER_CRITICAL(&s_sender_claim);
+    s_sender_state = rc == 0 ? SENDER_READY : SENDER_NONE;
+    taskEXIT_CRITICAL(&s_sender_claim);
+    return rc;
+}
+
+static int bb_sender_create(void)
+{
     s_send_q = xQueueCreate(BB_SEND_Q_DEPTH, sizeof(bb_send_item_t));
     if (s_send_q == NULL) {
         return -1;
@@ -751,6 +783,12 @@ int bitbang_swsp_send_frame(const char *peer_id, void *dc,
                             uint32_t stream, uint16_t flags,
                             const char *payload, size_t plen)
 {
+    /* The header holds the length in 16 bits. */
+    if (plen > UINT16_MAX) {
+        ESP_LOGE(TAG, "stream %u frame of %u bytes is over the 64 KB limit",
+                 (unsigned) stream, (unsigned) plen);
+        return -1;
+    }
     if (bb_sender_start() != 0) {
         return -1;
     }
@@ -1249,9 +1287,10 @@ bitbang_peer_gone_fn bitbang_get_peer_gone_handler(void)
     return s_peer_gone_fn;
 }
 
-/* Components' listeners, beside the application's one. Four is the console
- * and room to spare. */
-#define MAX_PEER_GONE_LISTENERS 4
+/* Components' listeners, beside the application's one. Five register today
+ * (access, PIN auth, streams, the console and the HTTP bridge), so eight
+ * leaves room to spare. */
+#define MAX_PEER_GONE_LISTENERS 8
 static bitbang_peer_gone_fn s_peer_gone_listeners[MAX_PEER_GONE_LISTENERS];
 static int s_peer_gone_listener_count;
 

@@ -233,14 +233,13 @@ static void do_set(const cJSON *in)
         emit_error("not_provisioning");
         return;
     }
-    if (wifi != NULL && (!cJSON_IsString(ssid) || ssid->valuestring[0] == '\0' ||
-                         strlen(ssid->valuestring) > BB_WIFI_SSID_MAX)) {
+    if (wifi != NULL && (!cJSON_IsString(ssid) ||
+                         !bb_wifi_check(ssid->valuestring, NULL, NULL))) {
         emit_error("bad_ssid");
         return;
     }
     const char *pw = cJSON_IsString(pass) ? pass->valuestring : "";
-    size_t pl = strlen(pw);
-    if (wifi != NULL && pl != 0 && (pl < 8 || pl > BB_WIFI_PASS_MAX)) {
+    if (wifi != NULL && !bb_wifi_check(NULL, pw, NULL)) {
         emit_error("bad_password");
         return;
     }
@@ -304,11 +303,11 @@ void bb_serial_start(void)
 #endif
 }
 
-void bb_serial_registered(void)
+void bb_serial_registered(bool registered)
 {
 #if CONFIG_BITBANG_SERIAL_SETUP
-    s_registered = true;
-    if (!s_awaiting_url) {
+    s_registered = registered;
+    if (!registered || !s_awaiting_url) {
         return;
     }
     s_awaiting_url = false;

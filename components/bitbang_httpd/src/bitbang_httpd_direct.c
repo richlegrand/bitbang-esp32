@@ -83,6 +83,7 @@ typedef enum {
 
 typedef struct {
     bool      in_use;
+    uint32_t  gen;          /* which use of this slot, for session_gone */
     int       fd;
     char      peer[64];
     void     *dc;
@@ -122,6 +123,7 @@ static struct {
     httpd_handle_t    server;
     SemaphoreHandle_t lock;
     direct_t          d[MAX_DIRECT];
+    uint32_t          gen;
 } g;
 
 /* httpd_sess_new is internal to esp_http_server -- sessions normally only
@@ -174,6 +176,17 @@ static int recv_fn(httpd_handle_t hd, int fd, char *buf, size_t len, int flags)
         return HTTPD_SOCK_ERR_INVALID;
     }
     size_t avail = d->req_len - d->req_off;
+    if (avail == 0 && (d->state != R_HEAD || d->head_len > 0)) {
+        /* A response has started and httpd is back for the next request,
+         * so the handler has returned and the response is all there is.
+         * This is the only end a body with no Content-Length and no chunking
+         * gets: it runs "to EOF", and EOF is the handler returning. Finishing
+         * here, before httpd answers the spent request with a 408, also keeps
+         * that 408 out of the body. */
+        finish(d);
+        xSemaphoreGive(g.lock);
+        return HTTPD_SOCK_ERR_TIMEOUT;
+    }
     if (avail == 0) {
         xSemaphoreGive(g.lock);
         /* The request is fully delivered. Not an error and not EOF: EOF
@@ -188,6 +201,34 @@ static int recv_fn(httpd_handle_t hd, int fd, char *buf, size_t len, int flags)
     }
     xSemaphoreGive(g.lock);
     return (int) n;
+}
+
+/* A response header into the SYN's headers object. A name seen before
+ * becomes an array of every value, in order: a JSON object holds a key once,
+ * so the second Set-Cookie would otherwise replace the first in the browser
+ * and a login that sets two cookies would keep one. */
+void bitbang_httpd_add_header(cJSON *headers, const char *name, const char *value)
+{
+    cJSON *prev = cJSON_GetObjectItem(headers, name);    /* any case */
+    if (prev == NULL) {
+        cJSON_AddStringToObject(headers, name, value);
+        return;
+    }
+    if (cJSON_IsString(prev)) {
+        cJSON *arr = cJSON_CreateArray();
+        if (arr == NULL) {
+            return;
+        }
+        cJSON_AddItemToArray(arr, cJSON_CreateString(prev->valuestring));
+        if (!cJSON_ReplaceItemInObjectCaseSensitive(headers, prev->string, arr)) {
+            cJSON_Delete(arr);
+            return;
+        }
+        prev = arr;
+    }
+    if (cJSON_IsArray(prev)) {
+        cJSON_AddItemToArray(prev, cJSON_CreateString(value));
+    }
 }
 
 /* Emits the SWSP response SYN once the head is complete. */
@@ -228,12 +269,12 @@ static void emit_head(direct_t *d)
                 }
             } else if (strcasecmp(p, "Content-Length") == 0) {
                 d->body_left = atol(v);
-                cJSON_AddStringToObject(headers, p, v);
+                bitbang_httpd_add_header(headers, p, v);
             } else if (strcasecmp(p, "Connection") != 0 &&
                        strcasecmp(p, "Keep-Alive") != 0) {
                 /* Hop-by-hop headers describe a connection that does not
                  * exist here, and SWSP does its own framing. */
-                cJSON_AddStringToObject(headers, p, v);
+                bitbang_httpd_add_header(headers, p, v);
             }
         }
         p = line_end + 2;
@@ -359,11 +400,14 @@ static void feed(direct_t *d, const char *buf, size_t len)
                        a head that was never assembled cannot become a SWSP
                        SYN, and a malformed SYN is worse than none. So the
                        stream ends with no response rather than a wrong one,
-                       and the FIN that follows tells the browser the request
-                       failed. */
+                       and the FIN tells the browser the request failed.
+                       finish() also gives the slot back; whatever httpd
+                       writes after this finds no slot and fails, which ends
+                       the session. */
                     ESP_LOGE(TAG, "stream %u: no memory for the response head",
                              (unsigned) d->stream);
                     d->state = R_DONE;
+                    finish(d);
                     return;
                 }
             }
@@ -375,6 +419,7 @@ static void feed(direct_t *d, const char *buf, size_t len)
                 ESP_LOGE(TAG, "stream %u: response head longer than %d bytes",
                          (unsigned) d->stream, HEAD_MAX - 1);
                 d->state = R_DONE;
+                finish(d);
                 return;
             }
             size_t n = MIN(room, len - off);
@@ -484,6 +529,33 @@ static int send_fn(httpd_handle_t hd, int fd, const char *buf, size_t len, int f
     return (int) len;
 }
 
+/* httpd has deleted a session of ours, whatever the reason: the spent
+ * request's 408, an error, an LRU purge, the server stopping. Normally the
+ * response finished first and the slot is already free. When it did not, this
+ * is the last chance to tell the browser and give the slot back, so no exit
+ * from httpd leaves one of MAX_DIRECT held forever.
+ *
+ * The context is the slot's index and generation rather than a pointer or
+ * the fd. The slot may have been reused since, and the fd is closed by now,
+ * so another stream may hold the same number. */
+#define CTX_IDX_BITS 3          /* enough for MAX_DIRECT */
+_Static_assert(MAX_DIRECT <= (1 << CTX_IDX_BITS), "slot index must fit the context");
+
+static void session_gone(void *ctx)
+{
+    uintptr_t v = (uintptr_t) ctx;
+    direct_t *d = &g.d[v & ((1u << CTX_IDX_BITS) - 1)];
+    uint32_t gen = (uint32_t) (v >> CTX_IDX_BITS);
+
+    xSemaphoreTake(g.lock, portMAX_DELAY);
+    if (d->in_use && d->gen == gen) {
+        ESP_LOGW(TAG, "stream %u: httpd closed the session before the response ended",
+                 (unsigned) d->stream);
+        finish(d);
+    }
+    xSemaphoreGive(g.lock);
+}
+
 /* Runs on the httpd task. Registers the session and rings the doorbell;
  * the select that follows this callback includes the new descriptor. */
 static void inject_work(void *arg)
@@ -502,6 +574,12 @@ static void inject_work(void *arg)
     }
     httpd_sess_set_recv_override(g.server, fd, recv_fn);
     httpd_sess_set_send_override(g.server, fd, send_fn);
+    /* The transport context, as esp_https_server uses it for TLS state, for
+     * its free callback: httpd calls it when the session goes, however it
+     * goes. The application's own session context stays theirs. Never NULL,
+     * since gen starts at 1, so httpd always calls back. */
+    uintptr_t ctx = ((uintptr_t) d->gen << CTX_IDX_BITS) | (uintptr_t) (d - g.d);
+    httpd_sess_set_transport_ctx(g.server, fd, (void *) ctx, session_gone);
 
     uint64_t one = 1;
     write(fd, &one, sizeof(one));
@@ -555,6 +633,10 @@ int bitbang_httpd_direct_submit(const char *peer_id, void *dc, uint32_t stream,
     }
     memset(d, 0, sizeof(*d));
     d->in_use = true;
+    if (++g.gen >= (UINT32_MAX >> CTX_IDX_BITS)) {
+        g.gen = 1;              /* wraps within what the context can carry */
+    }
+    d->gen = g.gen;
     d->fd = -1;
     d->stream = stream;
     d->dc = dc;
@@ -563,8 +645,13 @@ int bitbang_httpd_direct_submit(const char *peer_id, void *dc, uint32_t stream,
     d->t0 = t0;
     xSemaphoreGive(g.lock);
 
-    /* Serialise the whole request up front so recv_fn never has to wait. */
-    size_t cap = 512 + body_len;
+    /* Serialise the whole request up front so recv_fn never has to wait.
+     * The path comes from the browser and carries the query string, so it
+     * counts toward the size like everything else; 512 covers the fixed
+     * text around it. */
+    if (method == NULL) method = "GET";
+    if (path == NULL) path = "/";
+    size_t cap = 512 + strlen(method) + strlen(path) + body_len;
     const cJSON *h = NULL;
     cJSON_ArrayForEach(h, headers) {
         if (h->string && cJSON_IsString(h)) {
@@ -584,7 +671,7 @@ int bitbang_httpd_direct_submit(const char *peer_id, void *dc, uint32_t stream,
 
     int n = snprintf((char *) req, cap,
                      "%s %s HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n",
-                     method ? method : "GET", path ? path : "/");
+                     method, path);
     cJSON_ArrayForEach(h, headers) {
         if (h->string == NULL || !cJSON_IsString(h)) continue;
         if (strcasecmp(h->string, "Host") == 0 ||
@@ -635,17 +722,4 @@ int bitbang_httpd_direct_submit(const char *peer_id, void *dc, uint32_t stream,
         return -1;
     }
     return 0;
-}
-
-void bitbang_httpd_direct_finish(int fd)
-{
-    xSemaphoreTake(g.lock, portMAX_DELAY);
-    direct_t *d = by_fd(fd);
-    if (d != NULL) {
-        if (d->state != R_DONE) {
-            bitbang_swsp_send_frame(d->peer, d->dc, d->stream, SWSP_FLAG_FIN, "", 0);
-        }
-        direct_free(d);
-    }
-    xSemaphoreGive(g.lock);
 }

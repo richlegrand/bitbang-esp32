@@ -16,4 +16,7 @@ int bitbang_httpd_direct_submit(const char *peer_id, void *dc, uint32_t stream,
                                 const uint8_t *body, size_t body_len,
                                 int64_t t0);
 
-void bitbang_httpd_direct_finish(int fd);
+/* Adds a response header to a SWSP SYN's headers object, turning a repeated
+ * name (Set-Cookie, say) into an array of its values. Shared by both bridge
+ * modes. */
+void bitbang_httpd_add_header(cJSON *headers, const char *name, const char *value);

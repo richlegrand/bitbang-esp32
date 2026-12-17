@@ -27,6 +27,12 @@ void bb_wifi_set_sketch_server(void *server);
 #define BB_WIFI_SSID_MAX 32   /* the 802.11 limit, NUL not included */
 #define BB_WIFI_PASS_MAX 64   /* WPA2: 8 to 63 characters, or 64 hex digits */
 
+/* Whether a network name and password are ones Wi-Fi can take, for the
+ * settings page, the portal and the serial setup alike. Either may be NULL to
+ * check only the other. On false, `why` (if given) is a short sentence for a
+ * person. */
+bool bb_wifi_check(const char *ssid, const char *pass, const char **why);
+
 /* A network in range: its name, signal in dBm, and wifi_auth_mode_t. */
 typedef struct {
     char    ssid[BB_WIFI_SSID_MAX + 1];

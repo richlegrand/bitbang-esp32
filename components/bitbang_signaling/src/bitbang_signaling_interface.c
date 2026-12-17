@@ -37,14 +37,18 @@ static struct {
      * connection" turned out to be. */
     QueueHandle_t offer_q;
     TaskHandle_t  offer_task;
-    StaticTask_t *offer_tcb;
-    void         *offer_stack;
 
     uint64_t custom_data;
     WEBRTC_STATUS (*on_msg_received)(uint64_t, webrtc_message_t *);
     WEBRTC_STATUS (*on_state_changed)(uint64_t, webrtc_signaling_state_t);
     WEBRTC_STATUS (*on_error)(uint64_t, WEBRTC_STATUS, char *, uint32_t);
 } g;
+
+/* The offer task's control block and stack. Outside g, which bbInit and
+ * bbFree wipe: allocated once and reused by every init after, rather than
+ * leaked by each free. */
+static StaticTask_t *s_offer_tcb;
+static void         *s_offer_stack;
 
 static void on_dc_open(uint64_t custom, void *dc, const char *peer_id);
 static void on_dc_message(uint64_t custom, void *dc, const char *peer_id,
@@ -164,26 +168,15 @@ static void offer_task_fn(void *arg)
              * public entry point is app_webrtc_trigger_offer. */
             ESP_LOGD(TAG, "offering to %s", msg.peer_client_id);
             int orc = app_webrtc_trigger_offer(msg.peer_client_id);
-            if (orc != 0) {
+            if (orc == WEBRTC_STATUS_SESSIONS_FULL) {
+                /* Said, rather than left for the browser to time out and
+                 * report the device as not responding: it is responding, it
+                 * just has no room. Other failures are internal and stay in
+                 * the log. */
+                ESP_LOGW(TAG, "refusing %s: every session slot in use", msg.peer_client_id);
+                send_peer_error(msg.peer_client_id, "device_busy");
+            } else if (orc != 0) {
                 ESP_LOGE(TAG, "trigger_offer failed: %d", orc);
-                /* Say why, when the why is worth saying.
-                 *
-                 * Failing here used to be the end of it: no offer was sent
-                 * and nothing was told to the browser, which waited out its
-                 * timeout and reported the device as not responding. For a
-                 * device that is simply full that is both wrong and unhelpful
-                 * -- it is responding, it has no room, and those want
-                 * different things from whoever is looking at the screen.
-                 *
-                 * Only capacity is reported. The other ways this call fails
-                 * are internal, and a browser can do nothing useful with
-                 * them; they stay in the log where they belong. */
-                uint32_t active = 0, max = 0;
-                if (app_webrtc_at_capacity(&active, &max)) {
-                    ESP_LOGW(TAG, "refusing %s: %u of %u sessions in use",
-                             msg.peer_client_id, (unsigned) active, (unsigned) max);
-                    send_peer_error(msg.peer_client_id, "device_busy");
-                }
             }
         } else if (g.on_msg_received) {
             g.on_msg_received(g.custom_data, &msg);
@@ -449,6 +442,42 @@ static void on_ws_state(bitbang_protocol_state_t state, void *user)
 
 /* -- the interface -- */
 
+/* Stop the offer task and drop its queue, leaving the task's buffers free to
+ * reuse at once.
+ *
+ * vTaskDelete alone isn't enough for that: a task deleted while it runs on
+ * the other core is only cleaned up later, by the idle task, and a new task
+ * built on the same buffers before then would be the one cleaned up. So it is
+ * suspended first and waited off every core, which makes the delete finish
+ * before it returns -- what vTaskDeleteWithCaps does for the same reason. */
+static void offer_task_end(void)
+{
+    TaskHandle_t t = g.offer_task;
+    if (t != NULL && t != xTaskGetCurrentTaskHandle()) {
+        vTaskSuspend(t);
+        for (;;) {
+            bool running = false;
+            for (int core = 0; core < configNUMBER_OF_CORES; core++) {
+                running |= xTaskGetCurrentTaskHandleForCore(core) == t;
+            }
+            if (!running) {
+                break;
+            }
+            taskYIELD();
+        }
+        vTaskDelete(t);
+    }
+    g.offer_task = NULL;
+    if (g.offer_q != NULL) {
+        bb_work_t w;
+        while (xQueueReceive(g.offer_q, &w, 0) == pdTRUE) {
+            free(w.json);
+        }
+        vQueueDelete(g.offer_q);
+        g.offer_q = NULL;
+    }
+}
+
 static WEBRTC_STATUS bbInit(void *signaling_cfg, void **ppClient)
 {
     if (signaling_cfg == NULL || ppClient == NULL) {
@@ -460,6 +489,9 @@ static WEBRTC_STATUS bbInit(void *signaling_cfg, void **ppClient)
         return WEBRTC_STATUS_INVALID_ARG;
     }
 
+    /* An init without a free in between would otherwise build a new task on
+     * the buffers the old one is still running on. */
+    offer_task_end();
     memset(&g, 0, sizeof(g));
     g.cfg = *cfg;
     /* VIEWER, not MASTER. The enum names who starts the SDP exchange, not
@@ -480,28 +512,34 @@ static WEBRTC_STATUS bbInit(void *signaling_cfg, void **ppClient)
      * MALLOC_CAP_8BIT on both: on the original ESP32, MALLOC_CAP_INTERNAL
      * alone can return spare IRAM, which takes only 32-bit accesses, and the
      * first byte FreeRTOS writes into the TCB faults (LoadStoreError). */
-    if (g.offer_tcb == NULL) {
-        g.offer_tcb = heap_caps_calloc(1, sizeof(StaticTask_t),
+    if (s_offer_tcb == NULL) {
+        s_offer_tcb = heap_caps_calloc(1, sizeof(StaticTask_t),
                                        MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     }
-    if (g.offer_stack == NULL) {
-        g.offer_stack = heap_caps_calloc_prefer(1, BB_OFFER_STACK, 2,
+    if (s_offer_stack == NULL) {
+        s_offer_stack = heap_caps_calloc_prefer(1, BB_OFFER_STACK, 2,
                                                 MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT,
                                                 MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     }
-    if (g.offer_tcb == NULL || g.offer_stack == NULL) {
+    if (s_offer_tcb == NULL || s_offer_stack == NULL) {
         ESP_LOGE(TAG, "offer task buffers alloc failed");
+        offer_task_end();
         return WEBRTC_STATUS_NOT_ENOUGH_MEMORY;
     }
     g.offer_task = xTaskCreateStatic(offer_task_fn, "bb_offer", BB_OFFER_STACK,
                                      NULL, BB_OFFER_PRIO,
-                                     (StackType_t *) g.offer_stack, g.offer_tcb);
+                                     (StackType_t *) s_offer_stack, s_offer_tcb);
     if (g.offer_task == NULL) {
         ESP_LOGE(TAG, "offer task create failed");
+        offer_task_end();
         return WEBRTC_STATUS_INTERNAL_ERROR;
     }
 
+    /* The SDK doesn't call free after a failed init, so undo it here: a
+     * retry must not find the task still running on its buffers. */
     if (bitbang_protocol_init(&g.cfg, on_ws_message, on_ws_state, NULL) != 0) {
+        bitbang_protocol_free();
+        offer_task_end();
         return WEBRTC_STATUS_INTERNAL_ERROR;
     }
 
@@ -579,12 +617,7 @@ static WEBRTC_STATUS bbFree(void *pClient)
         return WEBRTC_STATUS_NULL_ARG;
     }
     bitbang_protocol_free();
-    if (g.offer_task) {
-        vTaskDelete(g.offer_task);
-    }
-    if (g.offer_q) {
-        vQueueDelete(g.offer_q);
-    }
+    offer_task_end();
     memset(&g, 0, sizeof(g));
     return WEBRTC_STATUS_SUCCESS;
 }
