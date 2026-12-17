@@ -4,6 +4,12 @@
 #include <stdint.h>
 #include "esp_err.h"
 #include "bitbang_access.h"
+#include "bitbang_swsp.h"
+
+/* The longest client id this device serves, with its NUL. The signaling
+ * layer refuses a peer whose id doesn't fit, so a buffer of this size holds
+ * any peer id the device is ever asked about. */
+#define BITBANG_PEER_ID_MAX 64
 
 /* What a session may do: its permission mask (bitbang_access.h), set at
  * verify from the code it presented and held until the peer is gone. 0 for a
@@ -23,8 +29,8 @@ static inline bool bitbang_access_peer_has(const char *peer_id, uint64_t need)
 #define BITBANG_CHALLENGE_B64_LEN 25
 int  bitbang_verify_issue_challenge(const char *peer, char out[BITBANG_CHALLENGE_B64_LEN]);
 
-/* Decrypt and check the answer's encrypted_request: the code, then that the
- * payload belongs to this connection (its challenge and its DTLS
+/* Decrypt and check a parsed answer's encrypted_request: the code, then that
+ * the payload belongs to this connection (its challenge and its DTLS
  * fingerprint). 0 on success; the nonce is held until the data channel
  * opens. The two failures the browser is told about, being the person's to
  * act on: BITBANG_VERIFY_BAD_CODE when the code is none of the device's (a
@@ -32,17 +38,16 @@ int  bitbang_verify_issue_challenge(const char *peer, char out[BITBANG_CHALLENGE
  * code and the owner has turned the share link off. */
 #define BITBANG_VERIFY_BAD_CODE (-2)
 #define BITBANG_VERIFY_SHARE_OFF (-3)
+struct cJSON;
+int  bitbang_verify_handle_answer(const struct cJSON *answer);
 
 /* Close every session that came in on the share link, for turning the share
  * link off. Returns how many. */
 int bitbang_verify_close_share_sessions(void);
-int  bitbang_verify_handle_answer(const char *answer_json, size_t len);
 
 /* Send sha256(nonce) as a stream-0 SYN frame. Call when the data channel
  * opens; the browser shows nothing until it arrives. */
 int  bitbang_verify_send_reply(const char *peer_id, void *data_channel);
-
-void bitbang_verify_reset(void);
 
 /* The data-channel wire protocol version this device speaks.
  *
@@ -117,9 +122,10 @@ int bitbang_swsp_handle_control(const char *peer_id, void *dc,
                                 const uint8_t *frame, size_t len);
 
 /* Take over non-zero streams. The bridge in bitbang_httpd registers itself
- * here; the built-in hello-world answer below is what runs when nothing
- * does. Registration rather than a direct call because bitbang_httpd
- * depends on this component, and the dependency cannot run both ways.
+ * here, and bitbang_start always starts it; with nothing registered, frames
+ * on other streams are dropped. Registration rather than a direct call
+ * because bitbang_httpd depends on this component, and the dependency cannot
+ * run both ways.
  *
  * Called on the data-channel task: park work, do not do it here. */
 typedef int (*bitbang_swsp_stream_fn)(const char *peer_id, void *dc,
@@ -127,11 +133,6 @@ typedef int (*bitbang_swsp_stream_fn)(const char *peer_id, void *dc,
                                       const uint8_t *payload, size_t len);
 void bitbang_swsp_set_stream_handler(bitbang_swsp_stream_fn fn);
 bitbang_swsp_stream_fn bitbang_swsp_get_stream_handler(void);
-
-/* Answer a request that arrived as a SYN on its own stream. */
-int bitbang_http_handle_request(const char *peer_id, void *dc,
-                                uint32_t stream,
-                                const uint8_t *frame, size_t len);
 
 int bitbang_swsp_send_frame(const char *peer_id, void *dc,
                             uint32_t stream, uint16_t flags,
@@ -182,19 +183,15 @@ bitbang_channel_open_fn bitbang_get_channel_open_handler(void);
  *
  * Fires on DISCONNECTED and on FAILED, so it can arrive for a peer that was
  * never fully up, and it may arrive more than once. Handlers should be happy
- * to be told about a peer they are holding nothing for. */
+ * to be told about a peer they are holding nothing for.
+ *
+ * Any number of listeners, components' and the application's alike: the
+ * console uses this to close a viewer the moment its session ends, instead of
+ * finding out by sending to it for five seconds and logging every failure.
+ * Registering twice is harmless; ESP_ERR_NO_MEM when the few slots are full. */
 typedef void (*bitbang_peer_gone_fn)(const char *peer_id);
-void bitbang_set_peer_gone_handler(bitbang_peer_gone_fn fn);
-bitbang_peer_gone_fn bitbang_get_peer_gone_handler(void);
-
-/* The same notice for a component, beside the application's handler rather
- * than in place of it -- set_ above takes one handler, and a component taking
- * it would silently take it from the application. The console uses this to
- * close a viewer the moment its session ends, instead of finding out by
- * sending to it for five seconds and logging every failure. Registering twice
- * is harmless; ESP_ERR_NO_MEM when the few slots are full. */
 esp_err_t bitbang_add_peer_gone_handler(bitbang_peer_gone_fn fn);
 
-/* Tell the application's handler and every component's. For the signaling
- * layer, which hears about the disconnect. */
+/* Tell every listener, then forget what the signaling layer held for the
+ * peer. For the signaling layer, which hears about the disconnect. */
 void bitbang_peer_gone_notify(const char *peer_id);

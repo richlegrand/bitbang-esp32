@@ -91,13 +91,9 @@ static void on_state(bitbang_protocol_state_t state, void *user)
         ESP_LOGI(TAG, "signaling: connecting");
         break;
     case BITBANG_PROTO_CONNECTED: {
-        const char *code = bitbang_protocol_pairing_code();
         ESP_LOGI(TAG, "signaling: registered");
         ESP_LOGI(TAG, "  URL:  https://%s/%s#%s", BB_SERVER, BB_UID,
-                 bitbang_identity_access_code());
-        if (code && code[0]) {
-            ESP_LOGI(TAG, "  code: %s", code);
-        }
+                 bitbang_identity_share_code());
         ESP_LOGI(TAG, "  open that URL to reach the device");
         break;
     }
@@ -170,7 +166,6 @@ void app_main(void)
     cfg.uid                = BB_UID;
     cfg.public_key_b64     = BB_PUBKEY;
     cfg.protocol_version   = CONFIG_BITBANG_PROTOCOL_VERSION;
-    cfg.want_code          = true;
     cfg.connect_timeout_ms = 10000;
 
     app_webrtc_config_t wcfg = APP_WEBRTC_CONFIG_DEFAULT();

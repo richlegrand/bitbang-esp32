@@ -9,8 +9,8 @@
  *
  * They were one file, and by the end of a day's work on persistence that file
  * was four concerns and fourteen hundred lines. The seam below is where it came
- * apart cleanly: eight functions, each of which is genuinely wanted on the
- * other side, and no shared state at all -- persist.c keeps its own list of the
+ * apart cleanly: a handful of functions, each of which is genuinely wanted on
+ * the other side, and no shared state at all -- persist.c keeps its own list of the
  * tables it was handed rather than reaching into the registry's.
  *
  * Neither half is reachable from outside the component. bitbang_settings.h is
@@ -62,9 +62,18 @@ const char *bb_persist_default(const bitbang_setting_t *s);
 bool bb_setting_writable(const bitbang_setting_t *s);
 
 /* Text as a value of the setting's declared type, or NULL for text that cannot
- * be one. The inverse of persist.c's own formatter, and shared because a reset
- * parses a declared default with it while a restore parses a saved one. */
+ * be one. Shared because a reset parses a declared default with it while a
+ * restore parses a saved one. */
 cJSON *bb_setting_text_as_value(const bitbang_setting_t *s, const char *text);
+
+/* The inverse: a value as the text a setting keeps, "true", "42" or the
+ * string, into buf as snprintf would, returning the length it needed. -1 for a
+ * value with no such text: not a bool, a whole number or a string. */
+int bb_value_text(const cJSON *v, char *buf, size_t n);
+
+/* The setting's current value in its own type, which the caller deletes; NULL
+ * when there is nothing to read it with, or for an ACTION. */
+cJSON *bb_setting_value(const bitbang_setting_t *s);
 
 /* The one door every write goes through: dispatch to the setter, check the
  * range, bump the revision, keep the value. A restore uses it so that a value

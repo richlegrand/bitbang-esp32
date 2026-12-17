@@ -17,10 +17,7 @@
 #include <stdio.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "nvs_flash.h"
-#include "esp_app_desc.h"
 #include "esp_log.h"
-#include "esp_heap_caps.h"
 #include "bitbang.h"
 #include "bitbang_settings.h"
 #include "file_serving_example_common.h"
@@ -37,38 +34,13 @@ static void on_state(bitbang_state_t state, void *user)
     }
 }
 
-/* Internal RAM and PSRAM: free now, and the lowest either has been. The low
- * marks are the ones to watch -- a session peaks and then frees. */
-static void heap_report(void)
-{
-    ESP_LOGI(TAG, "heap: internal %u/%u free (low %u) | psram %u/%u free (low %u)",
-             (unsigned) heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-             (unsigned) heap_caps_get_total_size(MALLOC_CAP_INTERNAL),
-             (unsigned) heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
-             (unsigned) heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
-             (unsigned) heap_caps_get_total_size(MALLOC_CAP_SPIRAM),
-             (unsigned) heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM));
-}
-
 void app_main(void)
 {
     /* bitbang_init will not erase NVS, since a library should not throw away
      * a sketch's data. This one keeps only its identity there, so it makes
      * that call. */
-    esp_err_t err = nvs_flash_init();
-    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_ERROR_CHECK(nvs_flash_erase());
-        ESP_ERROR_CHECK(nvs_flash_init());
-    }
-
-    /* The ELF hash, which changes on every link, unlike the boot banner's
-     * compile time. Compare it with what `idf.py build` printed. */
-    const esp_app_desc_t *desc = esp_app_get_description();
-    char build_id[17];
-    for (int i = 0; i < 8; i++) {
-        snprintf(build_id + i * 2, 3, "%02x", desc->app_elf_sha256[i]);
-    }
-    ESP_LOGI(TAG, "bitBang file server, build %s", build_id);
+    ESP_ERROR_CHECK(bitbang_nvs_init());
+    ESP_LOGI(TAG, "bitBang file server, build %s", bitbang_build_id());
 
     bitbang_config_t cfg = BITBANG_CONFIG_DEFAULT();
     cfg.on_state = on_state;
@@ -82,7 +54,7 @@ void app_main(void)
     ESP_ERROR_CHECK(bitbang_start(example_file_server_handle));
 
     while (1) {
-        heap_report();
+        bitbang_log_heap(TAG);
         vTaskDelay(pdMS_TO_TICKS(10000));
     }
 }

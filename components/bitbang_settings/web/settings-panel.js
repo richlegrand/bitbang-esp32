@@ -24,12 +24,14 @@
  * device with nothing injected. That is the same reason the settings page worked
  * before ws-shim existed -- see the note in sw.js.
  *
- * The settings plugin's, with settings.html; both listed in plugin.json.
+ * The settings component's, with settings.html, both compiled into the
+ * firmware from its web/.
  */
 
-import { foldable, FOLD_CSS } from './panel-fold.js';
-import { drawer, DRAWER_CSS, DRAWER_BUTTONS } from './panel-drawer.js';
-import { control, absorb, ask, access, may, THEME_CSS, CONTROL_CSS } from './setting-control.js';
+import { foldable } from './panel-fold.js';
+import { drawer, DRAWER_BUTTONS } from './panel-drawer.js';
+import { control, absorb, ask, access, may } from './setting-control.js';
+import { panelShell, autoMount } from './panel-shell.js';
 
 const STYLE = `
   /* :host, not :root. Inside a shadow root these declarations have to land on
@@ -162,26 +164,15 @@ export function mount(host, opts = {}) {
   const actions = opts.actions !== false;
   const asDrawer = opts.drawer === true;
   const collapsible = opts.collapsible === true && !asDrawer;
-  /* Marks the host so the stylesheet can drop the page padding and the reading
-     width cap: embedded, the sketch chose the column. */
-  if (!title) host.setAttribute('data-bb-embedded', '');
 
-  const root = host.attachShadow({ mode: 'open' });
-  const style = document.createElement('style');
-  /* The shared pieces first, so this panel's own rules can refine them. The
-     drawer's last, as it places the host over the embedded rules. */
-  style.textContent = THEME_CSS + CONTROL_CSS + STYLE + FOLD_CSS + (asDrawer ? DRAWER_CSS : '');
-  root.appendChild(style);
-
-  const frag = document.createElement('div');
   /* One row holds the toggle or the drawer's buttons, and the actions, and
      exists if any of them does. */
   const top = (collapsible ? TOGGLE : '') + (asDrawer ? DRAWER_BUTTONS : '')
             + (actions ? ACTIONS : '');
-  frag.innerHTML = (title ? TITLE : '')
-                 + (top ? `<div id="top">${top}</div>` : '')
-                 + PANEL;
-  while (frag.firstChild) root.appendChild(frag.firstChild);
+  const root = panelShell(host, {
+    title, css: STYLE, drawer: asDrawer,
+    html: (title ? TITLE : '') + (top ? `<div id="top">${top}</div>` : '') + PANEL,
+  });
 
   const SRC = new URLSearchParams(location.search).get('src') || '/__bitbang/settings';
   /* SRC without any query it arrived with, which is what everything but load()
@@ -713,10 +704,4 @@ function mountDeclared() {
     }
 }
 
-/* A module script is deferred, so the document is normally parsed by the time
-   this runs. The check is for a page that imports it dynamically and early. */
-if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', mountDeclared);
-} else {
-    mountDeclared();
-}
+autoMount(mountDeclared);

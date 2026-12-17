@@ -23,13 +23,11 @@ void bitbang_protocol_free(void);
 /* 0 sent, 1 queued (not connected), negative on failure. */
 int  bitbang_protocol_send(const char *json, size_t len);
 
-int  bitbang_protocol_get_ice_servers(uint32_t *count, void *array);
-
 /* Watch state and traffic without owning the callbacks.
  *
  * app_webrtc installs the real handlers through the vtable, so an
  * application that also wants to know when registration lands -- to print
- * the URL and pairing code, say -- observes rather than competes. Called
+ * the URL, say -- observes rather than competes. Called
  * after the owning callback. */
 void bitbang_protocol_set_observer(bitbang_state_cb_t on_state,
                                    bitbang_msg_cb_t on_msg, void *user);
@@ -39,7 +37,3 @@ void bitbang_protocol_set_observer(bitbang_state_cb_t on_state,
  * reports DISCONNECTED: a network that hands out a DNS server which never
  * answers leaves the device here until something renews its lease. */
 int bitbang_protocol_dns_failures(void);
-
-/* The 6-digit pairing code from `registered`, or "" if the server issued
- * none. Valid after the state callback reports CONNECTED. */
-const char *bitbang_protocol_pairing_code(void);

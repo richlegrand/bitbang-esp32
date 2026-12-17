@@ -50,9 +50,6 @@
 
 static const char *TAG = "bb_direct";
 
-#define SWSP_FLAG_SYN   0x0001
-#define SWSP_FLAG_FIN   0x0004
-#define SWSP_FLAG_DAT   0x0000
 #define MAX_DIRECT      8
 #define HEAD_MAX        2048
 
@@ -231,6 +228,49 @@ void bitbang_httpd_add_header(cJSON *headers, const char *name, const char *valu
     }
 }
 
+/* Hop-by-hop headers describe a connection that does not exist past the
+ * bridge, and SWSP does its own framing: passing Transfer-Encoding through
+ * would tell the browser to expect an encoding that is no longer there. */
+bool bitbang_httpd_hop_by_hop(const char *name)
+{
+    return strcasecmp(name, "Transfer-Encoding") == 0 ||
+           strcasecmp(name, "Connection") == 0 ||
+           strcasecmp(name, "Keep-Alive") == 0;
+}
+
+/* Host names the local server, which the browser's would not. Connection and
+ * Content-Length describe the request as the bridge sends it: one request per
+ * connection, with the body it collected or streams. A browser never sends
+ * the last two, which fetch forbids. */
+bool bitbang_httpd_skip_request_header(const char *name)
+{
+    return strcasecmp(name, "Host") == 0 ||
+           strcasecmp(name, "Connection") == 0 ||
+           strcasecmp(name, "Content-Length") == 0;
+}
+
+int bitbang_httpd_send_head(const char *peer_id, void *dc, uint32_t stream,
+                            int status, cJSON *headers)
+{
+    cJSON *meta = cJSON_CreateObject();
+    if (meta == NULL) {
+        cJSON_Delete(headers);
+        return -1;
+    }
+    cJSON_AddNumberToObject(meta, "status", status);
+    if (headers != NULL) {
+        cJSON_AddItemToObject(meta, "headers", headers);   /* meta owns it now */
+    }
+    char *s = cJSON_PrintUnformatted(meta);
+    cJSON_Delete(meta);
+    if (s == NULL) {
+        return -1;
+    }
+    int rc = bitbang_swsp_send_frame(peer_id, dc, stream, BB_SWSP_SYN, s, strlen(s));
+    cJSON_free(s);
+    return rc;
+}
+
 /* Emits the SWSP response SYN once the head is complete. */
 static void emit_head(direct_t *d)
 {
@@ -263,36 +303,20 @@ static void emit_head(direct_t *d)
             *colon = '\0';
             char *v = colon + 1;
             while (*v == ' ') v++;
-            if (strcasecmp(p, "Transfer-Encoding") == 0) {
-                if (strcasestr(v, "chunked") != NULL) {
-                    d->chunked = true;
-                }
+            if (strcasecmp(p, "Transfer-Encoding") == 0 &&
+                strcasestr(v, "chunked") != NULL) {
+                d->chunked = true;
             } else if (strcasecmp(p, "Content-Length") == 0) {
                 d->body_left = atol(v);
-                bitbang_httpd_add_header(headers, p, v);
-            } else if (strcasecmp(p, "Connection") != 0 &&
-                       strcasecmp(p, "Keep-Alive") != 0) {
-                /* Hop-by-hop headers describe a connection that does not
-                 * exist here, and SWSP does its own framing. */
+            }
+            if (!bitbang_httpd_hop_by_hop(p)) {
                 bitbang_httpd_add_header(headers, p, v);
             }
         }
         p = line_end + 2;
     }
 
-    cJSON *meta = cJSON_CreateObject();
-    if (meta == NULL) {
-        cJSON_Delete(headers);
-        return;
-    }
-    cJSON_AddNumberToObject(meta, "status", status);
-    cJSON_AddItemToObject(meta, "headers", headers);
-    char *s = cJSON_PrintUnformatted(meta);
-    cJSON_Delete(meta);
-    if (s != NULL) {
-        bitbang_swsp_send_frame(d->peer, d->dc, d->stream, SWSP_FLAG_SYN, s, strlen(s));
-        cJSON_free(s);
-    }
+    bitbang_httpd_send_head(d->peer, d->dc, d->stream, status, headers);
     ESP_LOGD(TAG, "stream %u: status %d, %s", (unsigned) d->stream, status,
              d->chunked ? "chunked" : (d->body_left >= 0 ? "content-length" : "to-eof"));
     d->state = d->chunked ? R_CHUNK_LEN : R_BODY;
@@ -319,7 +343,7 @@ static void out_flush(direct_t *d)
     if (d->out_len == 0) {
         return;
     }
-    bitbang_swsp_send_frame(d->peer, d->dc, d->stream, SWSP_FLAG_DAT,
+    bitbang_swsp_send_frame(d->peer, d->dc, d->stream, BB_SWSP_DAT,
                             (const char *) d->out, d->out_len);
     d->frames++;
     d->out_len = 0;
@@ -336,7 +360,7 @@ static void out_write(direct_t *d, const char *buf, size_t len)
         if (d->out == NULL) {          /* no buffer: forward as-is, still capped */
             while (len > 0) {
                 size_t n = MIN(len, (size_t) OUT_MAX);
-                bitbang_swsp_send_frame(d->peer, d->dc, d->stream, SWSP_FLAG_DAT, buf, n);
+                bitbang_swsp_send_frame(d->peer, d->dc, d->stream, BB_SWSP_DAT, buf, n);
                 d->frames++;
                 buf += n;
                 len -= n;
@@ -366,7 +390,7 @@ static void finish(direct_t *d)
     ESP_LOGD(TAG, "stream %u: %u body bytes in %u frames | direct %.1f ms end to end",
              (unsigned) d->stream, (unsigned) d->body_sent, (unsigned) d->frames,
              (esp_timer_get_time() - d->t0) / 1000.0);
-    bitbang_swsp_send_frame(d->peer, d->dc, d->stream, SWSP_FLAG_FIN, "", 0);
+    bitbang_swsp_send_frame(d->peer, d->dc, d->stream, BB_SWSP_FIN, "", 0);
     if (d->req) {
         heap_caps_free(d->req);
         d->req = NULL;
@@ -566,7 +590,7 @@ static void inject_work(void *arg)
     if (httpd_sess_new((struct httpd_data *) g.server, fd) != ESP_OK) {
         ESP_LOGE(TAG, "httpd_sess_new failed");
         xSemaphoreTake(g.lock, portMAX_DELAY);
-        bitbang_swsp_send_frame(d->peer, d->dc, d->stream, SWSP_FLAG_FIN, "", 0);
+        bitbang_swsp_send_frame(d->peer, d->dc, d->stream, BB_SWSP_FIN, "", 0);
         close(fd);
         direct_free(d);
         xSemaphoreGive(g.lock);
@@ -673,10 +697,8 @@ int bitbang_httpd_direct_submit(const char *peer_id, void *dc, uint32_t stream,
                      "%s %s HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n",
                      method, path);
     cJSON_ArrayForEach(h, headers) {
-        if (h->string == NULL || !cJSON_IsString(h)) continue;
-        if (strcasecmp(h->string, "Host") == 0 ||
-            strcasecmp(h->string, "Connection") == 0 ||
-            strcasecmp(h->string, "Content-Length") == 0) continue;
+        if (h->string == NULL || !cJSON_IsString(h) ||
+            bitbang_httpd_skip_request_header(h->string)) continue;
         n += snprintf((char *) req + n, cap - n, "%s: %s\r\n",
                       h->string, cJSON_GetStringValue(h));
     }

@@ -32,6 +32,7 @@
 #include "esp_log.h"
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
+#include "esp_app_desc.h"
 #include "nvs_flash.h"
 #include "bootloader_random.h"
 #include "qrcode.h"
@@ -68,6 +69,59 @@ esp_err_t bitbang_send_web(struct httpd_req *req, bitbang_web_fn find,
         httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
     }
     return httpd_resp_send(req, (const char *) data, (ssize_t) len);
+}
+
+esp_err_t bitbang_send_json(struct httpd_req *req, struct cJSON *o)
+{
+    char *s = o ? cJSON_PrintUnformatted(o) : NULL;
+    cJSON_Delete(o);
+    if (s == NULL) {
+        return httpd_resp_send_500(req);
+    }
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    esp_err_t err = httpd_resp_sendstr(req, s);
+    cJSON_free(s);
+    return err;
+}
+
+esp_err_t bitbang_nvs_init(void)
+{
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        err = nvs_flash_erase();
+        if (err == ESP_OK) {
+            err = nvs_flash_init();
+        }
+    }
+    return err;
+}
+
+const char *bitbang_build_id(void)
+{
+    static char id[17];
+    if (id[0] == '\0') {
+        const esp_app_desc_t *desc = esp_app_get_description();
+        for (int i = 0; i < 8; i++) {
+            snprintf(id + i * 2, 3, "%02x", desc->app_elf_sha256[i]);
+        }
+    }
+    return id;
+}
+
+void bitbang_log_heap(const char *tag)
+{
+    /* Internal RAM is several regions, and its "minimum free" adds up each
+     * region's own worst moment, which can be far below anything the device
+     * went through. The largest free block is the figure that decides whether
+     * an internal allocation fails. */
+    ESP_LOGI(tag, "heap: internal %u/%u free (largest block %u) | psram %u/%u free (low %u)",
+             (unsigned) heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned) heap_caps_get_total_size(MALLOC_CAP_INTERNAL),
+             (unsigned) heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+             (unsigned) heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+             (unsigned) heap_caps_get_total_size(MALLOC_CAP_SPIRAM),
+             (unsigned) heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM));
 }
 
 static const char *TAG = "bitbang";
@@ -107,6 +161,8 @@ esp_err_t bitbang_init(const bitbang_config_t *cfg)
     if (s_qr_lock == NULL) {
         s_qr_lock = xSemaphoreCreateMutex();
     }
+    /* The defaults BITBANG_CONFIG_DEFAULT leaves to here, for a config of
+     * the app's own with these unset too. */
     if (s_cfg.bridge_host == NULL) s_cfg.bridge_host = "127.0.0.1";
     if (s_cfg.bridge_port == 0)    s_cfg.bridge_port = 80;
     if (s_cfg.connect_timeout_ms == 0) s_cfg.connect_timeout_ms = 10000;
@@ -251,7 +307,7 @@ static size_t url_with(const char *code, char *buf, size_t cap)
 
 size_t bitbang_url(char *buf, size_t cap)
 {
-    return url_with(bitbang_identity_access_code(), buf, cap);
+    return url_with(bitbang_identity_share_code(), buf, cap);
 }
 
 size_t bitbang_owner_url(char *buf, size_t cap)
@@ -490,18 +546,6 @@ static int on_stream_control(const char *peer_id, void *dc, const char *type,
     return 0;
 }
 
-/* The control channel, then the streams, then the three events that drive
- * the streams' subscriber slots. All of it was the camera's to do until
- * bitbang_start did it here, so another app that registered a stream got
- * channels whose viewers never subscribed -- and lost its pages too: the SDK
- * declares the "bitbang" control channel itself only when nothing else is
- * declared, so the first stream took it away. Declared here every time, ahead
- * of the streams, which is the order the camera used.
- *
- * Peer-gone is a listener, so the application's own handler slot stays free.
- * Channel-open and the control handler are single slots the library now
- * takes; an app that sets either replaces stream handling. */
-
 /* The PIN, as a row on the Device tab. Only an owner sees it or changes it
  * (BB_ACCESS_CODES, like the share link: both decide who gets in). Saved like
  * any setting, so it outlives a restart; its default is the one it started
@@ -564,6 +608,15 @@ static void pin_init(void)
     bitbang_swsp_set_pin(s_pin);
 }
 
+/* The control channel, then the streams, then the three events that drive
+ * the streams' subscriber slots, so every app that registers a stream gets
+ * channels its viewers can subscribe on. The control channel is declared
+ * every time, ahead of the streams: the SDK declares it itself only when
+ * nothing else is declared, so the first stream would otherwise take it away.
+ *
+ * Peer-gone is a listener, one of several. Channel-open and the control
+ * handler are single slots the library takes; an app that sets either
+ * replaces stream handling. */
 static esp_err_t declare_channels(void)
 {
     if (app_webrtc_declare_data_channel(BITBANG_SWSP_CHANNEL, NULL) != WEBRTC_STATUS_SUCCESS) {
@@ -575,7 +628,6 @@ static esp_err_t declare_channels(void)
         return err;
     }
     bitbang_swsp_set_control_handler(on_stream_control, NULL);
-    pin_init();
     bitbang_set_channel_open_handler(bitbang_stream_on_channel_open);
     return bitbang_add_peer_gone_handler(bitbang_stream_on_peer_gone);
 }
@@ -622,7 +674,6 @@ esp_err_t bitbang_start(void *local_server)
     sig.uid                = bitbang_identity_uid();
     sig.public_key_b64     = bitbang_identity_public_b64();
     sig.protocol_version   = CONFIG_BITBANG_PROTOCOL_VERSION;
-    sig.want_code          = s_cfg.want_code;
     sig.connect_timeout_ms = s_cfg.connect_timeout_ms;
 
     app_webrtc_config_t wcfg = APP_WEBRTC_CONFIG_DEFAULT();
@@ -638,6 +689,8 @@ esp_err_t bitbang_start(void *local_server)
     if (err != ESP_OK) {
         return err;
     }
+    /* Before the first session, which is the first thing to ask for it. */
+    pin_init();
 
     /* kvs_webrtc logs two INFO lines per data-channel message. At 115200
      * that is ~15 ms of blocking UART per message -- measured as a 14.2 ms
@@ -662,11 +715,10 @@ esp_err_t bitbang_start(void *local_server)
     ESP_LOGW(TAG, "KVS debug logging on -- noisy, and it logs from the ICE task");
 #endif
 
-    /* After app_webrtc_init, not before: init runs bitbang_protocol_init,
-     * which zeroes the protocol state and would drop an observer set
-     * earlier. And before app_webrtc_run below, after which a browser may
-     * already be connecting. That window is why the observer is a config
-     * field rather than something the caller sets itself. */
+    /* Before app_webrtc_run below, after which registration may land at any
+     * moment and a browser may already be connecting. That is why the
+     * observer is a config field rather than something the caller sets
+     * itself. */
     bitbang_protocol_set_observer(observe_state, s_cfg.on_message,
                                   s_cfg.observer_user);
 
@@ -729,7 +781,7 @@ esp_err_t bitbang_start(void *local_server)
      * adding the first table is what puts "ui" in ready. Settings and the
      * console only when they are on; updates always, since that page is also
      * how a build without them says so. */
-    struct { bitbang_httpd_web_fn find; const char *build; bool on; } web[] = {
+    struct { bitbang_web_fn find; const char *build; bool on; } web[] = {
         { bitbang_web_find,          bitbang_web_build,          true },
         { bitbang_stream_web_find,   bitbang_stream_web_build,   true },
         { bitbang_settings_web_find, bitbang_settings_web_build, s_cfg.settings },
@@ -789,9 +841,9 @@ const char *bitbang_uid(void)
     return bitbang_identity_uid();
 }
 
-const char *bitbang_access_code(void)
+const char *bitbang_share_code(void)
 {
-    return bitbang_identity_access_code();
+    return bitbang_identity_share_code();
 }
 
 int bitbang_connections(void)

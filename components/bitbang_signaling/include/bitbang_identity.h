@@ -1,10 +1,10 @@
 /*
- * The device's identity: an RSA-2048 keypair and an access code, generated
- * once on first boot and kept in NVS.
+ * The device's identity: an RSA-2048 keypair and two access codes, the owner
+ * code and the share code, generated once on first boot and kept in NVS.
  *
  *   UID         = base64url(sha256(publicKeyDER)[:16])   -- 22 chars
  *   public_key  = base64(publicKeyDER)                   -- standard, padded
- *   access code = base64url(8 random bytes)              -- 11 chars
+ *   each code   = base64url(8 random bytes)              -- 11 chars
  *
  * publicKeyDER is SubjectPublicKeyInfo, matching x509.MarshalPKIXPublicKey
  * on the Go side. The two encodings differ on purpose and are not
@@ -33,16 +33,16 @@
  */
 esp_err_t bitbang_identity_init(void);
 
-/* All three are stable for the lifetime of the device and safe to hold a
- * pointer to. NULL before a successful bitbang_identity_init(). */
+/* Both are stable for the lifetime of the device and safe to hold a pointer
+ * to. NULL before a successful bitbang_identity_init(). */
 const char *bitbang_identity_uid(void);
 const char *bitbang_identity_public_b64(void);
 
-/* The access code that appears after '#' in the device URL: the share code
- * (bitbang-docs device-access.md). Survives reboots, so a link handed to
- * someone keeps working -- including across the reset that attaching a
- * serial monitor causes. NULL while the share link is off. */
-const char *bitbang_identity_access_code(void);
+/* The share code, which appears after '#' in the share link (bitbang-docs
+ * device-access.md). Survives reboots, so a link handed to someone keeps
+ * working -- including across the reset that attaching a serial monitor
+ * causes. NULL while the share link is off. */
+const char *bitbang_identity_share_code(void);
 
 /* The share link on or off: CONFIG_BITBANG_SHARE_LINK, then the Device tab's
  * switch. Off, the share code is kept but nothing hands it out or accepts
@@ -50,9 +50,8 @@ const char *bitbang_identity_access_code(void);
 void bitbang_identity_set_share(bool on);
 bool bitbang_identity_share_on(void);
 
-/* The owner code: the admin link's. Made at first boot, or at the first boot
- * of a device that predates it, and stable after. Never sent to the server,
- * and never to be written into the console ring. */
+/* The owner code: the owner link's. Made at first boot and stable after.
+ * Never sent to the server, and never to be written into the console ring. */
 const char *bitbang_identity_owner_code(void);
 
 /* A code by its role (bitbang_access.h), for looking a presented code up

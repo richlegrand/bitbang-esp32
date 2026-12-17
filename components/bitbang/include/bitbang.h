@@ -88,15 +88,6 @@ typedef struct {
      */
     esp_netif_t *netif;
 
-    /* Ask the server for a pairing code during registration. One extra field
-     * in the register message. Not the access code, which exists whether or
-     * not anyone asked -- see bitbang_access_code().
-     *
-     * Off by default, and leave it off: this firmware does not answer the
-     * pair_request a code leads to, so a connector given the code waits and
-     * gets nothing. It is here for when pairing by code is implemented. */
-    bool want_code;
-
     /* Whether to start each module. Not whether to link it: a runtime flag
      * cannot make --gc-sections drop code that a reachable branch calls, and
      * these are small. What the flag saves is the starting -- a UART claimed,
@@ -121,7 +112,8 @@ typedef struct {
     const char *bridge_host; /* loopback only; default "127.0.0.1" */
     uint16_t    bridge_port; /* loopback only; default 80 */
 
-    /* How long to wait for signaling before giving up. 0 for the default. */
+    /* How long to wait for signaling before giving up. 0 for the default,
+     * 10 s. */
     uint32_t connect_timeout_ms;
 
     /* Watch connection state and inbound control messages, without owning
@@ -130,11 +122,9 @@ typedef struct {
      * on CONNECTED the device is reachable at bitbang_url(), and the library
      * has printed it (print_url, below).
      *
-     * Here rather than a call of your own because the window is narrow and
-     * entirely inside bitbang_start: the observer has to go in after
-     * app_webrtc_init, which zeroes the protocol state and would drop one set
-     * earlier, and before app_webrtc_run, after which a browser may already
-     * be connecting. Both of those happen in there. */
+     * Here rather than a call of your own because the observer has to be in
+     * place before app_webrtc_run, which bitbang_start calls and after which
+     * registration may land at any moment. */
     bitbang_on_state_t   on_state;
     bitbang_on_message_t on_message;
     void                *observer_user;
@@ -202,15 +192,12 @@ typedef struct {
 #define BITBANG_PRINT_QR_DEFAULT false
 #endif
 
+/* The defaults a zero can't express. A field left 0 or NULL takes its
+ * default in bitbang_init: bridge_host, bridge_port, connect_timeout_ms. */
 #define BITBANG_CONFIG_DEFAULT() (bitbang_config_t){  \
-    .netif = NULL,                                    \
-    .want_code = false,                               \
     .console = true,                                  \
     .settings = true,                                 \
     .bridge = true,                                   \
-    .bridge_host = "127.0.0.1",                       \
-    .bridge_port = 80,                                \
-    .connect_timeout_ms = 10000,                      \
     .print_url = true,                                \
     .print_qr = BITBANG_PRINT_QR_DEFAULT,             \
 }
@@ -292,7 +279,7 @@ esp_err_t bitbang_start(void *local_server);
  * anyone who sees it in.
  *
  * Empty, returning 0, while the share link is off (the Device tab's switch,
- * or CONFIG_BITBANG_SHARE_LINK), and so is bitbang_access_code.
+ * or CONFIG_BITBANG_SHARE_LINK), and so is bitbang_share_code.
  */
 size_t bitbang_url(char *buf, size_t cap);
 
@@ -343,7 +330,7 @@ uint8_t *bitbang_qr_encode(const char *text, int *size);
 /* The device's uid, and the share code that goes after '#' in its share link.
  * Valid after bitbang_init. */
 const char *bitbang_uid(void);
-const char *bitbang_access_code(void);
+const char *bitbang_share_code(void);
 
 /* How many browsers are connected now, on either link: each one counts from
  * the moment it gets through until it leaves or its connection fails. For a
@@ -369,9 +356,7 @@ int bitbang_connections(void);
  * It sets the Content-Type, and Content-Encoding: gzip for a file stored
  * gzipped, which browsers decompress; nothing is decompressed on the device.
  * The same over bitBang and over the LAN. */
-typedef bool (*bitbang_web_fn)(const char *name, size_t name_len,
-                               const uint8_t **data, size_t *data_len,
-                               const char **type, bool *gzipped);
+#include "bitbang_web.h"    /* bitbang_web_fn, the lookup's type */
 
 #define BITBANG_WEB(prefix)                                                   \
     extern const char prefix##_web_build[];                                   \
@@ -384,6 +369,30 @@ typedef bool (*bitbang_web_fn)(const char *name, size_t name_len,
 struct httpd_req;
 esp_err_t bitbang_send_web(struct httpd_req *req, bitbang_web_fn find,
                            const char *name);
+
+/* Sends `o` as the whole response, as application/json with Cache-Control:
+ * no-store, since a handler's JSON is a reading of the moment. Takes `o` and
+ * deletes it; NULL, or one that will not print, answers 500. */
+struct cJSON;
+esp_err_t bitbang_send_json(struct httpd_req *req, struct cJSON *o);
+
+/* -- startup, for a sketch's app_main -- */
+
+/* nvs_flash_init, erasing and starting over when the partition is full or
+ * from a newer NVS version. bitbang_init initializes NVS but never erases it,
+ * since that would take a sketch's own data with it; a sketch that keeps
+ * nothing in NVS but bitBang's identity and settings may call this first. */
+esp_err_t bitbang_nvs_init(void);
+
+/* The running image's build: the first 16 hex digits of its ELF hash, which
+ * changes on every link, unlike the boot banner's compile time. Compare it
+ * with what `idf.py build` printed to know the flash took. */
+const char *bitbang_build_id(void);
+
+/* One line, at INFO under `tag`: internal RAM free of total and its largest
+ * free block, which is what decides whether an internal allocation fails,
+ * and PSRAM free of total and its low-water mark. */
+void bitbang_log_heap(const char *tag);
 
 #ifdef __cplusplus
 }

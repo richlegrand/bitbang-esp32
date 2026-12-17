@@ -21,12 +21,14 @@
  * puts ws-shim into the meta-page. Either way `new WebSocket(...)` here becomes
  * a stream to the right device with nothing passed in.
  *
- * The console plugin's, with console.html; both listed in plugin.json.
+ * The console component's, with console.html, both compiled into the
+ * firmware from its web/.
  */
 
-import { foldable, FOLD_CSS } from './panel-fold.js';
-import { drawer, DRAWER_CSS, DRAWER_BUTTONS, TERMINAL_SVG } from './panel-drawer.js';
-import { control, absorb, access, may, THEME_CSS, CONTROL_CSS } from './setting-control.js';
+import { foldable } from './panel-fold.js';
+import { drawer, DRAWER_BUTTONS, TERMINAL_SVG } from './panel-drawer.js';
+import { control, absorb, access, may } from './setting-control.js';
+import { panelShell, autoMount } from './panel-shell.js';
 
 /* After the drawer's: as a drawer the log scrolls inside, as it does
    embedded, rather than the panel as a whole. */
@@ -260,7 +262,6 @@ function mountNow(host, opts) {
   const collapsible = opts.collapsible === true && !asDrawer;
   const pageKeys = opts.keys === 'page';
   const noToolbar = opts.toolbar === 'none';
-  if (!title) host.setAttribute('data-bb-embedded', '');
   if (pageKeys) host.setAttribute('data-bb-keys', 'page');
   /* Page keys are heard on this document, so they reach the device only while
      it has focus. In bootstrap's iframe a click on the page around it, or
@@ -273,18 +274,12 @@ function mountNow(host, opts) {
   }
   if (noToolbar) host.setAttribute('data-bb-toolbar', 'none');
 
-  const root = host.attachShadow({ mode: 'open' });
-  const style = document.createElement('style');
-  /* The shared pieces first, so this panel's own rules can refine them. */
-  style.textContent = THEME_CSS + CONTROL_CSS + STYLE + FOLD_CSS
-                    + (asDrawer ? DRAWER_CSS + CONSOLE_DRAWER_CSS : '');
-  root.appendChild(style);
-
   /* The toggle first in the toolbar, which is the one part that does not
      fold -- so folded, it is the button left in the corner. As a drawer, its
      pin and Close there instead. */
-  const frag = document.createElement('div');
-  frag.innerHTML = `
+  const root = panelShell(host, {
+    title, css: STYLE, drawer: asDrawer, drawerCss: CONSOLE_DRAWER_CSS,
+    html: `
     <header>
       ${collapsible ? '<button id="fold" aria-expanded="true">Hide</button>' : ''}
       ${asDrawer ? DRAWER_BUTTONS : ''}
@@ -302,8 +297,8 @@ function mountNow(host, opts) {
     </div>
     <pre id="crash-log" hidden></pre>
     ${noToolbar ? '<div id="status" role="status">connecting</div>' : ''}
-    <div id="fold-wrap"><pre id="log"></pre></div>`;
-  while (frag.firstChild) root.appendChild(frag.firstChild);
+    <div id="fold-wrap"><pre id="log"></pre></div>`,
+  });
 
   /* -- the saved crash -------------------------------------------------------
 
@@ -1000,10 +995,4 @@ function mountDeclared() {
   }
 }
 
-/* A module script is deferred, so the document is normally parsed by the time
-   this runs -- but a page can also import it dynamically, early. */
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', mountDeclared);
-} else {
-  mountDeclared();
-}
+autoMount(mountDeclared);

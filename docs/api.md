@@ -86,11 +86,7 @@ The device is reachable when `on_state` reports `BITBANG_STATE_CONNECTED`.
 ```c
 void app_main(void)
 {
-    esp_err_t err = nvs_flash_init();       /* bitbang_init won't erase */
-    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_ERROR_CHECK(nvs_flash_erase());
-        ESP_ERROR_CHECK(nvs_flash_init());
-    }
+    ESP_ERROR_CHECK(bitbang_nvs_init());   /* bitbang_init won't erase */
 
     bitbang_config_t cfg = BITBANG_CONFIG_DEFAULT();
     cfg.on_state = on_state;
@@ -160,7 +156,6 @@ These decide what starts, not what is linked.
 | Field | Default | |
 |---|---|---|
 | `connect_timeout_ms` | 10000 | Signaling WebSocket network timeout. |
-| `want_code` | false | Ask the server for a pairing code. Leave off: the firmware doesn't answer pairing-code connections yet. |
 | `on_state` | NULL | `void (*)(bitbang_state_t, void *user)`: `DISCONNECTED`, `CONNECTING`, `CONNECTED`. |
 | `on_message` | NULL | `void (*)(const char *json, size_t len, void *user)`: each inbound signaling control message. |
 | `observer_user` | NULL | `user` for `on_state`, `on_message` and `on_net`. |
@@ -252,6 +247,9 @@ out with it. Adding a file needs no CMake change; the folder is read again
 when it changes. Known types: `.html`, `.js`, `.mjs`, `.css`, `.json`, `.txt`,
 `.svg`, `.png`, `.jpg`, `.gif`, `.webp`, `.ico`, `.woff2`, `.mp3`, `.wav`;
 anything else stops the build.
+
+`bitbang_send_json(req, o)` sends a cJSON object as the whole response, as
+`application/json` with `Cache-Control: no-store`, and deletes it.
 
 ### Reserved paths
 
@@ -379,7 +377,7 @@ size_t      bitbang_owner_url(char *buf, size_t cap);  /* owner link */
 uint8_t    *bitbang_qr(int *size);                     /* share link's QR */
 uint8_t    *bitbang_qr_encode(const char *text, int *size);   /* any text's */
 const char *bitbang_uid(void);
-const char *bitbang_access_code(void);                 /* share code */
+const char *bitbang_share_code(void);                  /* share code */
 int         bitbang_connections(void);                 /* browsers connected now */
 ```
 

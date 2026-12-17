@@ -22,7 +22,7 @@
  *
  * Its own file since it stopped being small. It shares no state with the
  * registry -- it keeps its own list of the tables it was handed -- and talks to
- * it through the eight functions in settings_private.h.
+ * it through the functions in settings_private.h.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -138,29 +138,20 @@ static bool saveable(const bitbang_setting_t *s)
  * the setting would refuse and the refusal would say nothing about why. */
 static bool value_text(const bitbang_setting_t *s, char *buf, size_t n)
 {
-    int len = -1;
-
-    switch (s->type) {
-    case BITBANG_SETTING_BOOL:
-        if (s->get_bool != NULL) {
-            len = snprintf(buf, n, "%s", s->get_bool() ? "true" : "false");
+    int len;
+    if ((s->type == BITBANG_SETTING_STR || s->type == BITBANG_SETTING_ENUM) &&
+        s->get_str != NULL) {
+        /* Read directly: through cJSON, running out of memory would look
+         * like a getter with nothing to say, and save the setting as empty. */
+        const char *str = s->get_str();
+        len = snprintf(buf, n, "%s", str != NULL ? str : "");
+    } else {
+        cJSON *v = bb_setting_value(s);
+        if (v == NULL) {
+            return false;
         }
-        break;
-    case BITBANG_SETTING_INT:
-        if (s->get_int != NULL) {
-            len = snprintf(buf, n, "%ld", s->get_int());
-        }
-        break;
-    case BITBANG_SETTING_ENUM:
-    case BITBANG_SETTING_STR:
-        if (s->get_str != NULL) {
-            const char *v = s->get_str();
-            len = snprintf(buf, n, "%s", v ? v : "");
-        }
-        break;
-    case BITBANG_SETTING_ACTION:
-    default:
-        break;
+        len = bb_value_text(v, buf, n);
+        cJSON_Delete(v);
     }
     return len >= 0 && len < (int) n;
 }
@@ -318,17 +309,6 @@ void bitbang_settings_flush(void)
     flush_dirty();
 }
 
-/*
- * Take the defaults, then put back what was saved. In that order.
- *
- * The order is the reason these are one function and not two. A setting with no
- * declared default takes the value it reads as now, and "now" has to mean
- * before any saved value is applied -- otherwise a device that has been
- * configured once has that configuration as its own default, "restore
- * defaults" restores it, and there is no way back to how the thing arrived.
- * Read first and the default is the factory state for the life of the device,
- * however many times it is set and rebooted.
- */
 /* Room for what this module remembers per row, if any row wants it.
  *
  * One allocation for the whole table, on the first row that needs it, so a
@@ -455,6 +435,17 @@ static void apply_wanted(size_t index, bitbang_settings_init_t init,
     }
 }
 
+/*
+ * Take the defaults, then put back what was saved. In that order.
+ *
+ * The order is the reason these are one function and not two. A setting with no
+ * declared default takes the value it reads as now, and "now" has to mean
+ * before any saved value is applied -- otherwise a device that has been
+ * configured once has that configuration as its own default, "restore
+ * defaults" restores it, and there is no way back to how the thing arrived.
+ * Read first and the default is the factory state for the life of the device,
+ * however many times it is set and rebooted.
+ */
 void bb_persist_adopt(const bitbang_setting_t *settings, size_t count,
                       bitbang_settings_init_t init)
 {

@@ -8,13 +8,10 @@
  * Two messages are consumed here rather than passed up, because they are
  * about this device rather than about a peer connection:
  *
- *   registered  carries the pairing code (and a version table we ignore)
- *   request     carries ice_servers the signaling server stamped on, which
- *               is where a device's relay config comes from -- not from
- *               `registered`, which is the natural guess and is wrong.
+ *   registered  the server has accepted the device: it is reachable now
+ *   error       logged; protocol_too_old stops the socket for good
  *
- * `request` is still forwarded after the stash, since the peer connection
- * needs it to know a connector arrived.
+ * Everything else goes up to the peer connection.
  */
 
 #include <string.h>
@@ -31,7 +28,6 @@
 #include "esp_crt_bundle.h"
 #include "cJSON.h"
 #include <stdbool.h>
-#include "app_webrtc.h"
 #include <inttypes.h>
 
 #include "bitbang_protocol.h"
@@ -85,9 +81,6 @@ static struct {
     bitbang_state_cb_t obs_state;
     bitbang_msg_cb_t   obs_msg;
     void              *obs_user;
-
-    char     pairing_code[8];
-    char    *ice_servers_json;   /* raw array from the last `request` */
 
     /* Unjittered backoff, doubling per failed attempt. The wait actually
        handed to the client is drawn from it; see reconnect_backoff. */
@@ -187,29 +180,13 @@ static bool consume_device_message(const char *json, size_t len)
     bool swallow = false;
 
     if (strcmp(t, "registered") == 0) {
-        const cJSON *code = cJSON_GetObjectItem(root, "code");
-        g.pairing_code[0] = '\0';
-        if (cJSON_IsString(code)) {
-            strncpy(g.pairing_code, cJSON_GetStringValue(code),
-                    sizeof(g.pairing_code) - 1);
-            ESP_LOGI(TAG, "registered, pairing code %s", g.pairing_code);
-        } else {
-            ESP_LOGI(TAG, "registered (no pairing code issued)");
-        }
+        ESP_LOGI(TAG, "registered");
         /* Here rather than on WEBSOCKET_EVENT_CONNECTED: this is the point
            the server has actually accepted the device, so it is the only
            evidence that retrying quickly is warranted. */
         reconnect_reset();
         set_state(BITBANG_PROTO_CONNECTED);
         swallow = true;
-
-    } else if (strcmp(t, "request") == 0) {
-        const cJSON *ice = cJSON_GetObjectItem(root, "ice_servers");
-        if (ice != NULL) {
-            free(g.ice_servers_json);
-            g.ice_servers_json = cJSON_PrintUnformatted(ice);
-        }
-        /* forwarded as well: the peer connection has to hear about it */
 
     } else if (strcmp(t, "error") == 0) {
         const cJSON *m = cJSON_GetObjectItem(root, "message");
@@ -300,9 +277,6 @@ static void send_register(void)
     cJSON_AddStringToObject(reg, "public_key", g.cfg.public_key_b64);
     cJSON_AddNumberToObject(reg, "protocol", g.cfg.protocol_version);
     cJSON_AddStringToObject(reg, "boot", boot_id());
-    if (g.cfg.want_code) {
-        cJSON_AddBoolToObject(reg, "want_code", true);
-    }
 
     char *s = cJSON_PrintUnformatted(reg);
     cJSON_Delete(reg);
@@ -468,8 +442,7 @@ int bitbang_protocol_init(const bitbang_signaling_config_t *cfg,
         .uri                 = g.uri,
         .crt_bundle_attach   = esp_crt_bundle_attach,
         .buffer_size         = 4096,
-        .network_timeout_ms  = cfg->connect_timeout_ms ? cfg->connect_timeout_ms
-                                                       : 10000,
+        .network_timeout_ms  = cfg->connect_timeout_ms,
         /* The floor; every later wait is set at runtime. See
            BB_RECONNECT_MIN_MS. */
         .reconnect_timeout_ms = BB_RECONNECT_MIN_MS,
@@ -541,7 +514,6 @@ void bitbang_protocol_free(void)
         vSemaphoreDelete(g.lock);
     }
     free(g.uri);
-    free(g.ice_servers_json);
     heap_caps_free(g.rx);
     memset(&g, 0, sizeof(g));
 }
@@ -564,82 +536,6 @@ int bitbang_protocol_send(const char *json, size_t len)
     xSemaphoreGive(g.lock);
 
     return sent < 0 ? -1 : 0;
-}
-
-/* One entry of the SDK's array, from one URL string plus the optional
- * credentials that came with it. */
-static void ice_fill(app_webrtc_ice_server_t *dst, const cJSON *url,
-                     const cJSON *user, const cJSON *cred)
-{
-    memset(dst, 0, sizeof(*dst));
-    strncpy(dst->urls, cJSON_GetStringValue(url), sizeof(dst->urls) - 1);
-    if (cJSON_IsString(user)) {
-        strncpy(dst->username, cJSON_GetStringValue(user),
-                sizeof(dst->username) - 1);
-    }
-    if (cJSON_IsString(cred)) {
-        strncpy(dst->credential, cJSON_GetStringValue(cred),
-                sizeof(dst->credential) - 1);
-    }
-}
-
-/* Copy the servers the signaling server stamped on the last `request` into
- * the SDK's array. `urls` is a string or an array of them, browser-native
- * shape; the SDK holds one URL per entry, so an array becomes several.
- * Silence here is not neutral: with no servers the SDK falls back to a
- * single hardcoded public STUN, which is a name it has to resolve before
- * it can gather anything. */
-int bitbang_protocol_get_ice_servers(uint32_t *count, void *array)
-{
-    if (count == NULL || array == NULL) {
-        return -1;
-    }
-    *count = 0;
-
-    app_webrtc_ice_server_t *out = (app_webrtc_ice_server_t *) array;
-    if (g.ice_servers_json == NULL) {
-        return 0;
-    }
-
-    cJSON *root = cJSON_Parse(g.ice_servers_json);
-    if (!cJSON_IsArray(root)) {
-        cJSON_Delete(root);
-        return 0;
-    }
-
-    uint32_t n = 0;
-    const cJSON *entry = NULL;
-    cJSON_ArrayForEach(entry, root) {
-        const cJSON *urls = cJSON_GetObjectItem(entry, "urls");
-        const cJSON *user = cJSON_GetObjectItem(entry, "username");
-        const cJSON *cred = cJSON_GetObjectItem(entry, "credential");
-
-        if (cJSON_IsString(urls)) {
-            if (n < APP_WEBRTC_MAX_ICE_SERVERS_COUNT) {
-                ice_fill(&out[n++], urls, user, cred);
-            }
-        } else if (cJSON_IsArray(urls)) {
-            const cJSON *u = NULL;
-            cJSON_ArrayForEach(u, urls) {
-                if (cJSON_IsString(u) && n < APP_WEBRTC_MAX_ICE_SERVERS_COUNT) {
-                    ice_fill(&out[n++], u, user, cred);
-                }
-            }
-        }
-    }
-    cJSON_Delete(root);
-
-    for (uint32_t i = 0; i < n; i++) {
-        ESP_LOGI(TAG, "ice server %u: %s%s", (unsigned) i, out[i].urls,
-                 out[i].username[0] ? " (with credentials)" : "");
-    }
-    *count = n;
-    return 0;
-}
-
-const char *bitbang_protocol_pairing_code(void)
-{
-    return g.pairing_code;
 }
 
 int bitbang_protocol_dns_failures(void)

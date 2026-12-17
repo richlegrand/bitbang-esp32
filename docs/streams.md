@@ -129,8 +129,8 @@ nothing here. It also declares the ordered, reliable `bitbang` control channel
 that pages, settings and subscribe messages travel on. Two of the hooks are
 single slots: an app that calls `bitbang_set_channel_open_handler` or
 `bitbang_swsp_set_control_handler` replaces stream handling. Peer-gone is
-added as a listener, so `bitbang_set_peer_gone_handler` stays free for the
-app.
+a listener, one of several, so an app can add its own with
+`bitbang_add_peer_gone_handler`.
 
 A page subscribes or unsubscribes with a control message on the `bitbang`
 channel (SWSP stream 0), not on the stream's own channel, which may lose it:

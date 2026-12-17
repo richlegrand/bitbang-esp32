@@ -18,8 +18,6 @@
 #include <stdio.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "nvs_flash.h"
-#include "esp_app_desc.h"
 #include "esp_log.h"
 #include "esp_heap_caps.h"
 #include "soc/soc_caps.h"
@@ -150,23 +148,13 @@ void app_main(void)
      * a sketch's own data with it, which is not a library's call to make.
      * This sketch keeps nothing in NVS but its identity, so it makes that
      * call here. */
-    esp_err_t err = nvs_flash_init();
-    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_ERROR_CHECK(nvs_flash_erase());
-        ESP_ERROR_CHECK(nvs_flash_init());
-    }
+    ESP_ERROR_CHECK(bitbang_nvs_init());
 
     /* The build's ELF hash, not its compile time. IDF only recompiles the
      * app descriptor when its own source changes, so the "Compile time" in
      * the boot banner can name an older build than the one running; the
-     * hash is regenerated on every link. Compare it against what the build
-     * printed to know the flash actually took. */
-    const esp_app_desc_t *desc = esp_app_get_description();
-    char build_id[17];
-    for (int i = 0; i < 8; i++) {
-        snprintf(build_id + i * 2, 3, "%02x", desc->app_elf_sha256[i]);
-    }
-    ESP_LOGI(TAG, "bitBang camera, build %s", build_id);
+     * hash is regenerated on every link. */
+    ESP_LOGI(TAG, "bitBang camera, build %s", bitbang_build_id());
 #if SOC_TEMP_SENSOR_SUPPORTED
     tsens_start();
 #endif

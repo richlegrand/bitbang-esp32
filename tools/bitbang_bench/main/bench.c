@@ -68,10 +68,6 @@ static void on_channel_open(void *dc, const char *label, const char *peer_id)
     }
 }
 
-#define SWSP_FLAG_SYN 0x0001
-#define SWSP_FLAG_DAT 0x0000
-#define SWSP_FLAG_FIN 0x0004
-
 /* Sizes swept, smallest first. The upper end is past a VGA JPEG on purpose:
  * we want to see where per-message cost stops mattering, not just cover the
  * sizes video happens to use. */
@@ -86,15 +82,6 @@ static void on_channel_open(void *dc, const char *label, const char *peer_id)
  * httpd, whose direct-injection path coalesces at OUT_MAX 8192, so its SWSP
  * messages are 8200 bytes regardless of frame size. The earlier sweeps used
  * 16 KB and were therefore not measuring the camera's configuration. */
-/* Sweeping the send buffer, at the message size the camera actually produces.
- *
- * Every SO_SNDBUF value tried so far was chosen with one channel and 8 KB
- * messages. The camera now sends whole frames on their own channel, so
- * messages are 15 to 20 KB and vary with the scene, and 48 KB holds only two
- * and a half of them. On a cellular link that was enough to stall the stream
- * completely -- the buffer never drained, every send hit the 5 s timeout, and
- * 125 of every 126 frames were dropped -- while the connection itself stayed
- * healthy. */
 /* Three whole SCTP fragments. 3996 was right when the fragment point was
  * 1332; the MTU came down to 1200 for the relayed path and this did not follow,
  * so every message was three full fragments plus a 480 byte runt and the bench
@@ -114,32 +101,10 @@ static const size_t k_message_size = 3 * 1172;   /* 3516 */
  * If srtt stays high even at 25 KB/s, it is the air or the peer's delayed
  * SACK, and per-packet cost barely matters.
  *
- * Read the assoc line at each rate; CONFIG_KVS_TRANSPORT_INSTRUMENTATION has
- * to be on or there is nothing to read. */
-/* BENCH_SWEEP_SNDBUF: sweep the send buffer flat out instead of sweeping rate.
- *
- * The send buffer was closed as a lever once already, on the grounds that cwnd
- * settled at 33-41 KB against a 48 KB buffer with room to spare. That was at
- * MTU 1360 with 19 KB messages. At MTU 1200 cwnd has been seen at 49508 --
- * level with the buffer -- so the buffer may now be what bounds bytes in
- * flight, and throughput is in-flight over srtt.
- *
- * Watch cwnd, not just throughput. If cwnd tracks the buffer upward the lever
- * is real; if it stalls at the same value regardless, congestion control is
- * finding its own ceiling and the buffer is irrelevant again.
- *
- * One caution: raising the buffer under load once stopped delivery outright,
- * partway through a sweep, and was never explained (see the design doc). The
- * per-window counters on the browser side are what would show it. */
-#define BENCH_SWEEP_SNDBUF 1
-
-#if BENCH_SWEEP_SNDBUF
-static const uint32_t k_sndbufs[] = {32768, 49152, 65536, 98304, 131072, 196608};
-#define N_SNDBUFS (sizeof(k_sndbufs) / sizeof(k_sndbufs[0]))
-#else
+ * Read srtt from the sctp health line at each rate, which needs debug logging
+ * compiled in (CONFIG_LOG_MAXIMUM_LEVEL) and the sctp tag at debug. */
 static const uint32_t k_rates_kbps[] = {25, 50, 100, 150, 200, 250, 0 /* flat out */};
 #define N_RATES (sizeof(k_rates_kbps) / sizeof(k_rates_kbps[0]))
-#endif
 
 
 #define SEQ_BYTES 4
@@ -398,18 +363,6 @@ static void bench_task(void *arg)
 
         uint32_t seq = 0;
         uint64_t total = 0;
-#if BENCH_SWEEP_SNDBUF
-        for (size_t i = 0; i < N_SNDBUFS; i++) {
-            if (app_webrtc_set_send_buffer(s_video_dc, (int) k_sndbufs[i]) != WEBRTC_STATUS_SUCCESS) {
-                ESP_LOGE(TAG, "could not set the send buffer to %u", (unsigned) k_sndbufs[i]);
-                break;
-            }
-            ESP_LOGW(TAG, "-- send buffer %u KB, %u B messages, flat out --",
-                     (unsigned) (k_sndbufs[i] / 1024), (unsigned) k_message_size);
-            total += blast(k_message_size, 0, CONFIG_BITBANG_BENCH_SECONDS_PER_SIZE, &seq);
-            vTaskDelay(pdMS_TO_TICKS(4000));
-        }
-#else
         for (size_t i = 0; i < N_RATES; i++) {
             if (k_rates_kbps[i] == 0) {
                 ESP_LOGW(TAG, "-- flat out, %u B messages --", (unsigned) k_message_size);
@@ -419,12 +372,10 @@ static void bench_task(void *arg)
             }
             total += blast(k_message_size, k_rates_kbps[i], CONFIG_BITBANG_BENCH_SECONDS_PER_SIZE, &seq);
             /* Let the queues drain so the next rate starts from rest rather
-             * than inheriting a backlog from the last one. Longer than the
-             * sndbuf sweep used, because a low rate after a high one has to
-             * let srtt settle before the next window is meaningful. */
+             * than inheriting a backlog from the last one, and let srtt
+             * settle before the next window is meaningful. */
             vTaskDelay(pdMS_TO_TICKS(4000));
         }
-#endif
 
         ESP_LOGW(TAG, "run complete: %llu bytes offered in %u sequence numbers",
                  (unsigned long long) total, (unsigned) seq);
@@ -436,7 +387,7 @@ static void bench_task(void *arg)
         snprintf(done, sizeof(done), "{\"ordered\":%s,\"lifetime_ms\":%u}",
                  CONFIG_BITBANG_BENCH_UNORDERED ? "false" : "true",
                  (unsigned) CONFIG_BITBANG_BENCH_LIFETIME_MS);
-        bitbang_swsp_send_frame(b.peer, b.dc, b.stream, SWSP_FLAG_FIN, done, strlen(done));
+        bitbang_swsp_send_frame(b.peer, b.dc, b.stream, BB_SWSP_FIN, done, strlen(done));
         b.running = false;
     }
 }
@@ -472,10 +423,10 @@ static void serve_page(const char *peer_id, void *dc, uint32_t stream)
     if (meta_s == NULL) {
         return;
     }
-    bitbang_swsp_send_frame(peer_id, dc, stream, SWSP_FLAG_SYN, meta_s, strlen(meta_s));
+    bitbang_swsp_send_frame(peer_id, dc, stream, BB_SWSP_SYN, meta_s, strlen(meta_s));
     cJSON_free(meta_s);
-    bitbang_swsp_send_frame(peer_id, dc, stream, SWSP_FLAG_DAT, BENCH_PAGE, sizeof(BENCH_PAGE) - 1);
-    bitbang_swsp_send_frame(peer_id, dc, stream, SWSP_FLAG_FIN, "", 0);
+    bitbang_swsp_send_frame(peer_id, dc, stream, BB_SWSP_DAT, BENCH_PAGE, sizeof(BENCH_PAGE) - 1);
+    bitbang_swsp_send_frame(peer_id, dc, stream, BB_SWSP_FIN, "", 0);
 }
 
 /* A run has to be asked for explicitly. The browser fetches a page before
@@ -484,7 +435,7 @@ static void serve_page(const char *peer_id, void *dc, uint32_t stream)
 static int on_stream(const char *peer_id, void *dc, uint32_t stream,
                      uint16_t flags, const uint8_t *payload, size_t len)
 {
-    if (!(flags & SWSP_FLAG_SYN)) {
+    if (!(flags & BB_SWSP_SYN)) {
         return 0;
     }
 

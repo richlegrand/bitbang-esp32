@@ -22,13 +22,9 @@
 
 static const char *TAG = "bb_console";
 
-#define SWSP_FLAG_SYN 0x0001
-#define SWSP_FLAG_FIN 0x0004
-#define SWSP_FLAG_DAT 0x0000
-
-/* Sized like the camera's viewer table and for the same reason: a viewer
- * cannot have a stream without a session, and sessions are capped. */
-#define MAX_VIEWERS 4
+/* Sized to the session cap, as bitbang_stream sizes its subscribers: a viewer
+ * cannot have a stream without a session. */
+#define MAX_VIEWERS CONFIG_KVS_MAX_CONCURRENT_STREAMS
 
 /* Each DAT frame carries one tag byte, matching the convention the Go
  * listener's shell already uses. History and live are told apart because a log
@@ -148,7 +144,7 @@ static int send_tagged(const viewer_t *v, uint8_t tag, size_t len)
         len = CHUNK;
     }
     s_frame[0] = (char) tag;
-    return bitbang_swsp_send_frame(v->peer, v->dc, v->stream, SWSP_FLAG_DAT,
+    return bitbang_swsp_send_frame(v->peer, v->dc, v->stream, BB_SWSP_DAT,
                                    s_frame, len + 1);
 }
 
@@ -202,8 +198,7 @@ static void console_pump(void *arg)
         for (int i = 0; i < MAX_VIEWERS; i++) {
             /* Snapshot, send, write back. Never send while holding the lock:
              * the send blocks for queue space, and the failure handler needs
-             * this lock, so the two would wait on each other. The camera's
-             * viewer table learned the same lesson. */
+             * this lock, so the two would wait on each other. */
             viewer_t v;
             xSemaphoreTake(s_lock, portMAX_DELAY);
             if (!s_viewers[i].in_use) {
@@ -224,7 +219,7 @@ static void console_pump(void *arg)
                     uint32_t gone = s->stream;
                     drop_locked(s);
                     xSemaphoreGive(s_lock);
-                    bitbang_swsp_send_frame(peer, dc, gone, SWSP_FLAG_FIN, "", 0);
+                    bitbang_swsp_send_frame(peer, dc, gone, BB_SWSP_FIN, "", 0);
                     ESP_LOGI(TAG, "viewer on stream %u closed: sends failing for %d ms",
                              (unsigned) gone, GIVE_UP_MS);
                     continue;
@@ -251,27 +246,22 @@ static void console_pump(void *arg)
                  * "boot" and "crash" whether there is a saved crash to offer,
                  * without the viewer having to ask (device-console.md, "Where
                  * a saved crash is shown"). */
-                char crash[160] = "";
-                bitbang_console_crash_t c;
-                if (bitbang_console_crash(&c)) {
-                    snprintf(crash, sizeof(crash),
-                             ",\"crash\":{\"boot\":%u,\"reason\":\"%s\",\"uptime_ms\":%u,"
-                             "\"in_a_row\":%u,\"seen\":%s}",
-                             (unsigned) c.boot, bitbang_console_reason_name(c.reason),
-                             (unsigned) c.uptime_ms, (unsigned) c.in_a_row,
-                             c.seen ? "true" : "false");
-                }
+                cJSON *cj = bitbang_console_crash_json(false);
+                char *crash = cj ? cJSON_PrintUnformatted(cj) : NULL;
+                cJSON_Delete(cj);
                 int m = snprintf(s_frame, sizeof(s_frame),
                                  "{\"first_seq\":%llu,\"head\":%llu,\"from\":%llu,"
-                                 "\"input\":%s,\"boot\":%u%s}",
+                                 "\"input\":%s,\"boot\":%u%s%s}",
                                  (unsigned long long) v.first,
                                  (unsigned long long) v.live_at,
                                  (unsigned long long) v.cursor,
                                  bitbang_console_input_enabled() &&
                                  bitbang_access_peer_has(v.peer, BB_ACCESS_CONSOLE_INPUT)
                                      ? "true" : "false",
-                                 (unsigned) bitbang_console_boot(), crash);
-                if (bitbang_swsp_send_frame(v.peer, v.dc, v.stream, SWSP_FLAG_SYN,
+                                 (unsigned) bitbang_console_boot(),
+                                 crash ? ",\"crash\":" : "", crash ? crash : "");
+                cJSON_free(crash);
+                if (bitbang_swsp_send_frame(v.peer, v.dc, v.stream, BB_SWSP_SYN,
                                             s_frame, (size_t) m) == 0) {
                     v.syn_owed = false;
                 } else {
@@ -359,23 +349,16 @@ int bitbang_console_stream_open(const char *peer_id, void *dc, uint32_t stream,
         }
     }
 
-    uint64_t head  = bitbang_console_head();
-    uint64_t first = bitbang_console_first();
-
     /* `since` resumes where a previous stream left off; `tail` is how much
      * history a fresh viewer wants. A `since` older than the ring is clamped
      * by the reader, which reports the gap rather than hiding it. */
-    uint64_t cursor;
     const cJSON *since = cJSON_GetObjectItem(root, "since");
+    const cJSON *t = cJSON_GetObjectItem(root, "tail");
+    uint64_t head, first;
+    uint64_t cursor = bitbang_console_tail_cursor(
+        cJSON_IsNumber(t) ? (uint64_t) t->valuedouble : UINT64_MAX, &head, &first);
     if (cJSON_IsNumber(since)) {
         cursor = (uint64_t) since->valuedouble;
-    } else {
-        uint64_t tail = head - first;
-        const cJSON *t = cJSON_GetObjectItem(root, "tail");
-        if (cJSON_IsNumber(t) && (uint64_t) t->valuedouble < tail) {
-            tail = (uint64_t) t->valuedouble;
-        }
-        cursor = head - tail;
     }
 
     xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -462,7 +445,7 @@ bool bitbang_console_stream_frame(const char *peer_id, uint32_t stream,
         if (v->in_use && v->stream == stream &&
             strcmp(v->peer, peer_id ? peer_id : "") == 0) {
             ours = true;
-            if (flags & SWSP_FLAG_FIN) {
+            if (flags & BB_SWSP_FIN) {
                 drop_locked(v);
             }
             break;
@@ -474,7 +457,7 @@ bool bitbang_console_stream_frame(const char *peer_id, uint32_t stream,
      * is a queue and this is the thread that receives every packet. With input
      * off it is still claimed, so it is not mistaken for a request and
      * answered with a 404 -- and dropped, which is what the firmware chose. */
-    if (ours && !(flags & SWSP_FLAG_FIN) && len > 1 &&
+    if (ours && !(flags & BB_SWSP_FIN) && len > 1 &&
         payload[0] == IN_TAG_STDIN && bitbang_console_input_enabled() &&
         bitbang_access_peer_has(peer_id, BB_ACCESS_CONSOLE_INPUT)) {
         bitbang_console_input_push(payload + 1, len - 1);

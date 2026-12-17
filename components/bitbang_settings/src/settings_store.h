@@ -4,7 +4,7 @@
  * Two lines of it, so that everything interesting stays portable. Which values
  * are worth keeping, what they look like as text, when they are read back and
  * in what order relative to taking defaults -- all of that is policy, it is all
- * in bitbang_settings.c, and it all runs on the linux target under Unity. What
+ * in persist.c, and it all runs on the linux target under Unity. What
  * is left here is a key and a string going to flash and coming back, which is
  * the only part that needs a device.
  *
@@ -81,7 +81,7 @@ bool bb_store_get(const char *key, char *buf, size_t n);
  * linux target has esp_timer's header and not its implementation, which is a
  * fair hint that a portable file should not be calling it. What is portable is
  * everything above this line: which settings are pending, how long to wait, and
- * what to do when the wait is over. That all stays in bitbang_settings.c.
+ * what to do when the wait is over. That all stays in persist.c.
  *
  * False means no callback is coming and the caller should write straight
  * through -- losing the batching, which is a cost, rather than the value, which

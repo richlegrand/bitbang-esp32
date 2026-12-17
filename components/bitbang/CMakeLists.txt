@@ -1,7 +1,5 @@
 # This component's Kconfig.projbuild holds the whole BitBang menu and sources
-# the other components' Kconfig.in. (It was a Kconfig per component until
-# 2026-11-11; this comment also makes an older build folder reconfigure, since
-# it would otherwise still list those files and fail.)
+# the other components' Kconfig.in.
 idf_component_register(
     SRCS "src/bitbang.c" "src/bb_wifi.c" "src/bb_portal.c" "src/bb_serial.c"
          "src/bb_memory.c"
@@ -11,8 +9,8 @@ idf_component_register(
     EMBED_TXTFILES "src/portal.html"
     REQUIRES bitbang_signaling bitbang_stream bitbang_httpd bitbang_settings
              bitbang_console bitbang_ota app_webrtc kvs_webrtc
-             esp_wifi esp_netif esp_event nvs_flash esp_driver_gpio
-             esp_http_server esp_timer json lwip bootloader_support
+             esp_wifi esp_netif esp_event nvs_flash
+             esp_http_server esp_timer json lwip bootloader_support esp_app_format
              espressif__qrcode
 )
 

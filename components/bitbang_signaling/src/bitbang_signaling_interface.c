@@ -21,14 +21,11 @@
 #include "app_webrtc.h"
 #include "bitbang_protocol.h"
 #include "bitbang_verify.h"
+#include "bb_peer.h"
 
 static const char *TAG = "bitbang_signaling_if";
 
 static struct {
-    bitbang_signaling_config_t cfg;
-    bool connected;
-    webrtc_channel_role_type_t role;
-
     /* Offers are made on our own task, never on the websocket event task.
      * Creating a peer connection generates a DTLS certificate and starts
      * ICE -- seconds of work. Doing that inside the event callback holds
@@ -70,7 +67,7 @@ static void on_dc_message(uint64_t custom, void *dc, const char *peer_id,
 /* Creating a peer connection is the deepest thing this component does:
  * DTLS setup, the ICE agent, and SDP generation. 8 KB corrupted the
  * scheduler's lists silently; 16 KB tripped the canary by name. The stack
- * lives in PSRAM, so headroom is nearly free.
+ * lives in PSRAM where there is some, so headroom is nearly free.
  *
  * Measured peak is 19,088 bytes, identical across 462 samples, so 48K is
  * about 2.6x what the offer path needs. Kept anyway: the high-water mark
@@ -122,24 +119,34 @@ static void offer_task_fn(void *arg)
             continue;
         }
 
+        /* Parsed once, here, for both the conversion and the verify. */
         webrtc_message_t msg;
-        const char *w_json_for_verify = w.json;
-        size_t      w_len_for_verify  = w.len;
-        int rc = bitbang_json_to_webrtc_message(w.json, w.len, &msg);
+        cJSON *root = cJSON_ParseWithLength(w.json, w.len);
+        int rc = root != NULL ? bitbang_json_to_webrtc_message(root, w.json, w.len, &msg) : -1;
         if (rc != 0) {
+            if (root == NULL) {
+                ESP_LOGE(TAG, "signaling message is not JSON");
+            }
             if (rc < 0 && g.on_error) {
                 g.on_error(g.custom_data, WEBRTC_STATUS_INTERNAL_ERROR,
                            "signaling message rejected", 0);
             }
+            cJSON_Delete(root);
             free(w.json);
             continue;
+        }
+        /* Only an answer needs the parse past here, for its verify. */
+        if (msg.message_type != WEBRTC_MESSAGE_TYPE_ANSWER) {
+            cJSON_Delete(root);
+            root = NULL;
         }
 
         if (msg.message_type == WEBRTC_MESSAGE_TYPE_ANSWER) {
             /* Decrypt and check the verify payload before the SDK sets the
              * remote description, so a bad access code never reaches the
              * peer connection. The nonce is held for the data channel. */
-            int vrc = bitbang_verify_handle_answer(w_json_for_verify, w_len_for_verify);
+            int vrc = bitbang_verify_handle_answer(root);
+            cJSON_Delete(root);
             if (vrc != 0) {
                 ESP_LOGE(TAG, "verify failed; dropping answer from %s",
                          msg.peer_client_id);
@@ -193,54 +200,28 @@ static void offer_task_fn(void *arg)
 /* -- who is connected --
  *
  * A peer counts from its bitBang channel opening, the point a browser has
- * actually got through, to the SDK reporting it gone. Eight slots against a
- * cap of a few sessions; a departure reported twice, or for a peer never
- * counted, finds nothing to remove. */
-
-#define SESSION_SLOTS 8
-
-static char s_session[SESSION_SLOTS][APP_WEBRTC_MAX_SIGNALING_CLIENT_ID_LEN + 1];
-static portMUX_TYPE s_session_lock = portMUX_INITIALIZER_UNLOCKED;
+ * actually got through, to its departure (bitbang_peer_gone_notify), as a
+ * mark on its record in the peer table. A departure reported twice, or for a
+ * peer never counted, finds nothing to remove. */
 
 static void session_add(const char *peer)
 {
-    portENTER_CRITICAL(&s_session_lock);
-    int free_at = -1;
-    bool have = false;
-    for (int i = 0; i < SESSION_SLOTS && !have; i++) {
-        if (s_session[i][0] == '\0') {
-            if (free_at < 0) {
-                free_at = i;
-            }
-        } else if (strcmp(s_session[i], peer) == 0) {
-            have = true;
-        }
+    portENTER_CRITICAL(&bb_peer_lock);
+    bb_peer_t *p = bb_peer_get(peer, BB_PEER_MAKE);
+    if (p != NULL) {
+        p->has |= BB_PEER_SESSION;
     }
-    if (!have && free_at >= 0) {
-        strlcpy(s_session[free_at], peer, sizeof(s_session[free_at]));
-    }
-    portEXIT_CRITICAL(&s_session_lock);
-}
-
-static void session_remove(const char *peer)
-{
-    portENTER_CRITICAL(&s_session_lock);
-    for (int i = 0; i < SESSION_SLOTS; i++) {
-        if (strcmp(s_session[i], peer) == 0) {
-            s_session[i][0] = '\0';
-        }
-    }
-    portEXIT_CRITICAL(&s_session_lock);
+    portEXIT_CRITICAL(&bb_peer_lock);
 }
 
 int bitbang_signaling_sessions(void)
 {
     int n = 0;
-    portENTER_CRITICAL(&s_session_lock);
-    for (int i = 0; i < SESSION_SLOTS; i++) {
-        n += s_session[i][0] != '\0';
+    portENTER_CRITICAL(&bb_peer_lock);
+    for (int i = 0; i < BB_PEER_SLOTS; i++) {
+        n += (bb_peers[i].has & BB_PEER_SESSION) != 0;
     }
-    portEXIT_CRITICAL(&s_session_lock);
+    portEXIT_CRITICAL(&bb_peer_lock);
     return n;
 }
 
@@ -290,46 +271,41 @@ static void on_webrtc_event(app_webrtc_event_data_t *ev, void *ctx)
         return;
     }
 
-    session_remove(ev->peer_id);
-    /* The application's handler and any component's. */
+    /* Every listener, and the peer's record. */
     bitbang_peer_gone_notify(ev->peer_id);
 }
 
 static void on_dc_message(uint64_t custom, void *dc, const char *peer_id,
                           bool is_binary, uint8_t *msg, uint32_t len)
 {
-    (void) custom; (void) dc; (void) peer_id; (void) is_binary;
-    /* Every frame's header, at DEBUG: stream id, flags, length. */
-    if (len >= 8) {
-        uint32_t sid = msg[0] | (msg[1] << 8) | (msg[2] << 16) | ((uint32_t) msg[3] << 24);
-        uint16_t flags = msg[4] | (msg[5] << 8);
-        uint16_t plen  = msg[6] | (msg[7] << 8);
-        ESP_LOGD(TAG, "swsp in: stream=%u flags=0x%04x len=%u (%u bytes total)",
-                 (unsigned) sid, flags, plen, (unsigned) len);
-        if (sid == 0) {
-            bitbang_swsp_handle_control(peer_id, dc, msg, len);
-        } else if (!bitbang_swsp_peer_authed(peer_id)) {
-            /* No PIN yet: nothing on any stream does any work. See "the PIN"
-             * in bitbang_verify.c. */
-            ESP_LOGW(TAG, "stream %u from %s before the PIN; dropped",
-                     (unsigned) sid, peer_id);
-        } else {
-            /* The bridge wants every frame on a stream, not just the SYN --
-             * a request body arrives as DAT frames after it. Without a
-             * bridge, only the SYN means anything to the built-in answer. */
-            bitbang_swsp_stream_fn fn = bitbang_swsp_get_stream_handler();
-            if (fn != NULL) {
-                /* plen, not len - 8: the header's length is authoritative
-                 * and a frame can arrive with padding after it. */
-                size_t avail = len - 8;
-                fn(peer_id, dc, sid, flags, msg + 8,
-                   plen < avail ? plen : avail);
-            } else if (flags & 0x0001) {
-                bitbang_http_handle_request(peer_id, dc, sid, msg, len);
-            }
-        }
-    } else {
+    (void) custom; (void) is_binary;
+    uint32_t sid;
+    uint16_t flags, plen;
+    if (!bb_swsp_get_header(msg, len, &sid, &flags, &plen)) {
         ESP_LOGI(TAG, "swsp in: runt frame, %u bytes", (unsigned) len);
+        return;
+    }
+    /* Every frame's header, at DEBUG: stream id, flags, length. */
+    ESP_LOGD(TAG, "swsp in: stream=%u flags=0x%04x len=%u (%u bytes total)",
+             (unsigned) sid, flags, plen, (unsigned) len);
+    if (sid == BB_SWSP_STREAM_CONTROL) {
+        bitbang_swsp_handle_control(peer_id, dc, msg, len);
+    } else if (!bitbang_swsp_peer_authed(peer_id)) {
+        /* No PIN yet: nothing on any stream does any work. See "the PIN"
+         * in bitbang_verify.c. */
+        ESP_LOGW(TAG, "stream %u from %s before the PIN; dropped",
+                 (unsigned) sid, peer_id);
+    } else {
+        /* The bridge wants every frame on a stream, not just the SYN -- a
+         * request body arrives as DAT frames after it. */
+        bitbang_swsp_stream_fn fn = bitbang_swsp_get_stream_handler();
+        if (fn != NULL) {
+            /* plen, not len minus the header: the header's length is
+             * authoritative and a frame can arrive with padding after it. */
+            size_t avail = len - BB_SWSP_HEADER;
+            fn(peer_id, dc, sid, flags, msg + BB_SWSP_HEADER,
+               plen < avail ? plen : avail);
+        }
     }
 }
 
@@ -342,8 +318,8 @@ static void on_dc_message(uint64_t custom, void *dc, const char *peer_id,
  * nothing to notice it.
  *
  * Scanned rather than parsed, because this runs on the websocket task -- the
- * task whose 4 KB stack is the reason messages are queued instead of handled
- * here. Tolerant of whitespace around the colon so that a server that starts
+ * task whose 6 KB stack (bitbang_protocol.c) is the reason messages are
+ * queued instead of handled here. Tolerant of whitespace around the colon so that a server that starts
  * pretty-printing does not silently turn every answer into a droppable
  * candidate, which is exactly the failure this exists to prevent. */
 static bool is_candidate(const char *json)
@@ -367,8 +343,7 @@ static void on_ws_message(const char *json, size_t len, void *user)
 
     /* Copy and queue, nothing else. Answers and candidates reach the peer
      * connection, and SetRemoteDescription plus ICE setup is far more than
-     * esp_websocket_client's task can carry -- it gets 4 KB by default, and
-     * doing the work here overflowed it. */
+     * esp_websocket_client's task can carry on its 6 KB. */
     bb_work_t w;
     w.len  = len;
     w.json = heap_caps_calloc(1, len + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -425,8 +400,6 @@ static void on_ws_message(const char *json, size_t len, void *user)
 static void on_ws_state(bitbang_protocol_state_t state, void *user)
 {
     (void) user;
-    g.connected = (state == BITBANG_PROTO_CONNECTED);
-
     if (g.on_state_changed == NULL) {
         return;
     }
@@ -493,12 +466,6 @@ static WEBRTC_STATUS bbInit(void *signaling_cfg, void **ppClient)
      * the buffers the old one is still running on. */
     offer_task_end();
     memset(&g, 0, sizeof(g));
-    g.cfg = *cfg;
-    /* VIEWER, not MASTER. The enum names who starts the SDP exchange, not
-     * who gets reached: in KVS the viewer offers and the master answers. A
-     * BitBang device offers, so it is the viewer here even though it is the
-     * end someone connects to. */
-    g.role = WEBRTC_CHANNEL_ROLE_TYPE_VIEWER;
 
     g.offer_q = xQueueCreate(BB_OFFER_Q_LEN, sizeof(bb_work_t));
     if (g.offer_q == NULL) {
@@ -506,8 +473,8 @@ static WEBRTC_STATUS bbInit(void *signaling_cfg, void **ppClient)
         return WEBRTC_STATUS_INTERNAL_ERROR;
     }
     /* Stack in PSRAM, control block internal -- the allocation the SDK uses
-     * for its own task, so 16 KB does not come out of the internal heap the
-     * session needs.
+     * for its own task, so BB_OFFER_STACK does not come out of the internal
+     * heap the session needs.
      *
      * MALLOC_CAP_8BIT on both: on the original ESP32, MALLOC_CAP_INTERNAL
      * alone can return spare IRAM, which takes only 32-bit accesses, and the
@@ -537,7 +504,7 @@ static WEBRTC_STATUS bbInit(void *signaling_cfg, void **ppClient)
 
     /* The SDK doesn't call free after a failed init, so undo it here: a
      * retry must not find the task still running on its buffers. */
-    if (bitbang_protocol_init(&g.cfg, on_ws_message, on_ws_state, NULL) != 0) {
+    if (bitbang_protocol_init(cfg, on_ws_message, on_ws_state, NULL) != 0) {
         bitbang_protocol_free();
         offer_task_end();
         return WEBRTC_STATUS_INTERNAL_ERROR;
@@ -570,7 +537,6 @@ static WEBRTC_STATUS bbDisconnect(void *pClient)
         return WEBRTC_STATUS_NULL_ARG;
     }
     bitbang_protocol_disconnect();
-    g.connected = false;
     return WEBRTC_STATUS_SUCCESS;
 }
 
@@ -637,50 +603,24 @@ static WEBRTC_STATUS bbSetCallbacks(void *pClient, uint64_t customData,
     return WEBRTC_STATUS_SUCCESS;
 }
 
+/* VIEWER, whatever is asked. The enum names who starts the SDP exchange, not
+ * who gets reached: in KVS the viewer offers and the master answers. A
+ * bitBang device offers, so it is the viewer even though it is the end
+ * someone connects to, and answering instead would leave both ends waiting.
+ * Nothing here depends on the role, so there is nothing to store. */
 static WEBRTC_STATUS bbSetRoleType(void *pClient, webrtc_channel_role_type_t role)
 {
     if (pClient == NULL) {
         return WEBRTC_STATUS_NULL_ARG;
     }
     if (role != WEBRTC_CHANNEL_ROLE_TYPE_VIEWER) {
-        /* The device generates the offer, which is the viewer's job in this
-         * SDK. Answering instead would leave both ends waiting. */
         ESP_LOGD(TAG, "forcing VIEWER; a bitBang device offers");
-        role = WEBRTC_CHANNEL_ROLE_TYPE_VIEWER;
     }
-    g.role = role;
     return WEBRTC_STATUS_SUCCESS;
 }
 
-static WEBRTC_STATUS bbGetIceServers(void *pClient, uint32_t *pCount, void *pArray)
-{
-    if (pClient == NULL || pCount == NULL) {
-        return WEBRTC_STATUS_NULL_ARG;
-    }
-    /* They arrive on `request`, not on `registered`, and the protocol layer
-     * stashes them there. Same list a Go listener gets. */
-    return bitbang_protocol_get_ice_servers(pCount, pArray) == 0
-               ? WEBRTC_STATUS_SUCCESS
-               : WEBRTC_STATUS_INTERNAL_ERROR;
-}
-
-/* Without this slot the SDK never asks us for servers at all: it sets one
- * hardcoded public STUN, looks for a refresh hook, finds none, and logs
- * "Will use default STUN only". app_webrtc_update_ice_servers is what calls
- * back into get_ice_servers and pushes the result onto live sessions.
- *
- * Called from inside the offer and answer paths, so this runs on those
- * tasks. It takes no lock the caller holds, and the caller has already made
- * the same set_ice_servers call with its default one line earlier. */
-__attribute__((unused))
-static WEBRTC_STATUS bbRefreshIceConfiguration(void *pClient)
-{
-    if (pClient == NULL) {
-        return WEBRTC_STATUS_NULL_ARG;
-    }
-    return app_webrtc_update_ice_servers();
-}
-
+/* No get_ice_servers and no refresh_ice_configuration: the SDK sets its
+ * default STUN server and gathers against that. */
 static webrtc_signaling_client_if_t g_if = {
     .init           = bbInit,
     .connect        = bbConnect,
@@ -689,12 +629,6 @@ static webrtc_signaling_client_if_t g_if = {
     .free           = bbFree,
     .set_callbacks  = bbSetCallbacks,
     .set_role_type  = bbSetRoleType,
-    .get_ice_servers = bbGetIceServers,
-    /* Off while we find out whether it caused a regression. With it, the
-     * device gathers against turn.bitba.ng and 0 of 4 connections came
-     * up; without it the SDK's own default STUN is used and 7 of 8 did.
-     * bbGetIceServers stays implemented -- unhooked, nothing calls it. */
-    /* .refresh_ice_configuration = bbRefreshIceConfiguration, */
 };
 
 webrtc_signaling_client_if_t *bitbang_signaling_client_if_get(void)

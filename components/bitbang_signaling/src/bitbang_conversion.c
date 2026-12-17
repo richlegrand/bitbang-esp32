@@ -29,35 +29,38 @@ static char *dup_psram(const char *src, size_t len)
     return p;
 }
 
-int bitbang_json_to_webrtc_message(const char *json, size_t json_len,
-                                   webrtc_message_t *out)
+int bitbang_json_to_webrtc_message(const cJSON *root, const char *json,
+                                   size_t json_len, webrtc_message_t *out)
 {
-    if (json == NULL || out == NULL) {
-        return -1;
-    }
-
-    cJSON *root = cJSON_Parse(json);
-    if (root == NULL) {
-        ESP_LOGE(TAG, "not JSON");
+    if (root == NULL || json == NULL || out == NULL) {
         return -1;
     }
 
     const cJSON *type = cJSON_GetObjectItem(root, "type");
     if (!cJSON_IsString(type)) {
         ESP_LOGE(TAG, "no 'type'");
-        cJSON_Delete(root);
         return -1;
     }
     const char *t = cJSON_GetStringValue(type);
 
     memset(out, 0, sizeof(*out));
 
-    /* BitBang addresses peers by client_id; the SDK calls it peer_client_id. */
+    /* BitBang addresses peers by client_id; the SDK calls it peer_client_id.
+     *
+     * Every table that holds something per peer keeps the id in
+     * BITBANG_PEER_ID_MAX bytes, so a longer one is refused here, before it
+     * gets an offer, rather than cut short somewhere further in, where the
+     * shortened id names no session and the browser waits out its timeout.
+     * It waits out the same timeout now, having cost nothing. */
     const cJSON *cid = cJSON_GetObjectItem(root, "client_id");
     if (cJSON_IsString(cid)) {
-        strncpy(out->peer_client_id, cJSON_GetStringValue(cid),
-                APP_WEBRTC_MAX_SIGNALING_CLIENT_ID_LEN);
-        out->peer_client_id[APP_WEBRTC_MAX_SIGNALING_CLIENT_ID_LEN] = '\0';
+        const char *id = cJSON_GetStringValue(cid);
+        if (strlen(id) >= BITBANG_PEER_ID_MAX) {
+            ESP_LOGW(TAG, "%s from a client id of %u characters; serving at most %u",
+                     t, (unsigned) strlen(id), (unsigned) (BITBANG_PEER_ID_MAX - 1));
+            return -1;
+        }
+        strlcpy(out->peer_client_id, id, sizeof(out->peer_client_id));
     }
 
     if (strcmp(t, "request") == 0) {
@@ -69,9 +72,7 @@ int bitbang_json_to_webrtc_message(const char *json, size_t json_len,
     } else if (strcmp(t, "candidate") == 0) {
         out->message_type = WEBRTC_MESSAGE_TYPE_ICE_CANDIDATE;
     } else {
-        /* registered, error, code_issued, pair_* and anything a newer server
-         * adds: handled by the protocol layer, not the peer connection. */
-        cJSON_Delete(root);
+        /* Anything else a server sends is not the peer connection's. */
         return 1;
     }
 
@@ -93,7 +94,6 @@ int bitbang_json_to_webrtc_message(const char *json, size_t json_len,
          * and the SDK would report it as an error. */
         if (!cJSON_IsString(str) || cJSON_GetStringValue(str)[0] == '\0') {
             ESP_LOGD(TAG, "candidate with no candidate string; ignored");
-            cJSON_Delete(root);
             return 1;
         }
     }
@@ -102,7 +102,6 @@ int bitbang_json_to_webrtc_message(const char *json, size_t json_len,
         char *init = cJSON_PrintUnformatted(cJSON_GetObjectItem(root, "candidate"));
         if (init == NULL) {
             ESP_LOGE(TAG, "candidate: out of memory");
-            cJSON_Delete(root);
             return -1;
         }
         out->payload = dup_psram(init, strlen(init));
@@ -110,22 +109,17 @@ int bitbang_json_to_webrtc_message(const char *json, size_t json_len,
         cJSON_free(init);
         if (out->payload == NULL) {
             ESP_LOGE(TAG, "payload alloc failed");
-            cJSON_Delete(root);
             return -1;
         }
-        cJSON_Delete(root);
         return 0;
     }
 
     out->payload = dup_psram(json, json_len);
     if (out->payload == NULL) {
         ESP_LOGE(TAG, "payload alloc failed (%u bytes)", (unsigned) json_len);
-        cJSON_Delete(root);
         return -1;
     }
     out->payload_len = (uint32_t) json_len;
-
-    cJSON_Delete(root);
     return 0;
 }
 
@@ -209,8 +203,7 @@ char *bitbang_webrtc_message_to_json(const webrtc_message_t *msg)
         /* A fresh challenge per offer, which the answer's encrypted payload
          * has to name: a payload captured on its way out of the device page
          * is then good for this connection only. Without a peer to hold it
-         * for there is nothing to answer it, so the offer goes without, and
-         * only an old-form payload can answer it. */
+         * for, the offer goes without one, and no answer to it can verify. */
         char challenge[BITBANG_CHALLENGE_B64_LEN];
         if (bitbang_verify_issue_challenge(msg->peer_client_id, challenge) == 0) {
             cJSON_AddStringToObject(root, "challenge", challenge);

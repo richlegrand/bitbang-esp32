@@ -30,13 +30,8 @@ extern "C" {
 #define BB_ACCESS_WIFI           (1ull << 7)   /* Wi-Fi credentials and apply */
 #define BB_ACCESS_BACKUP         (1ull << 8)   /* export and import (an export never carries secrets) */
 #define BB_ACCESS_CODES          (1ull << 9)   /* who gets in: the share link, the PIN */
-/* 10: unused. It was a factory reset's, which needs no bit of its own: the
- * owner can already erase the board with an update, no other link should
- * ever be able to strand it off the network, and a reset can't be done
- * usefully from afar anyway. Left empty rather than reused, so a mask from
- * before still means what it meant. */
 #define BB_ACCESS_SETTINGS_ADMIN (1ull << 11)  /* changing the privileged settings: every row not marked .guest */
-/* 12-15: core, spare */
+/* 10, 12-15: core, spare */
 
 /* -- modules, 16-31 -- */
 #define BB_ACCESS_CAMERA         (1ull << 16)  /* the camera's video and audio streams */
@@ -58,8 +53,7 @@ extern "C" {
 #define BB_ACCESS_SHARE          (BB_ACCESS_APP | BB_ACCESS_SETTINGS_READ | \
                                   BB_ACCESS_SETTINGS | BB_ACCESS_MODULES)
 
-/* The device's codes, by role. The owner code is the admin link's; the
- * share code is the one device URLs have always carried. */
+/* The device's codes, by role: the owner link's and the share link's. */
 typedef enum {
     BB_CODE_OWNER = 0,
     BB_CODE_SHARE = 1,

@@ -11,8 +11,8 @@
  * browser shows nothing -- which is what makes a relay that swapped the
  * fingerprints visible.
  *
- * SWSP frame: 4-byte stream id, 2-byte flags, 2-byte length, all little
- * endian, then the payload.
+ * What is held per browser between those steps (its challenge, its nonce,
+ * its mask) is its record in the peer table, bb_peer.c.
  */
 
 #include <string.h>
@@ -25,7 +25,6 @@
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "esp_log.h"
-#include "esp_heap_caps.h"
 #include "esp_random.h"
 #include "mbedtls/base64.h"
 #include "mbedtls/sha256.h"
@@ -33,82 +32,24 @@
 #include "app_webrtc.h"
 #include "bitbang_identity.h"
 #include "bitbang_verify.h"
+#include "bb_peer.h"
 #include "verify_binding.h"
 
 static const char *TAG = "bitbang_verify";
 
-#define SWSP_FLAG_SYN   0x0001
-#define SWSP_FLAG_FIN   0x0004
-#define SWSP_HEADER     8
-#define SWSP_STREAM_CTL 0        /* stream 0 carries control */
-
 /*
- * One pending verify per browser whose answer has been accepted and whose data
- * channel has not opened yet.
- *
- * This was a single struct, on the assumption that one browser connects at a
- * time. Two at once is ordinary -- two tabs, two people, or every open window
- * reloading together because the device has just reset -- and with one slot
- * the second answer overwrote the first's nonce. The first browser's channel
- * then opened, was sent the hash of the *second* browser's nonce, and closed
- * with "device identity could not be verified": a device that holds the right
- * key, reported to a person as possibly not being the device. The struct even
- * carried a `peer` field, but nothing ever compared it.
- *
- * Keyed by the client id the answer names, which is the same string the data
- * channel opens under. Written only once an answer is accepted, so a rejected
- * answer -- a wrong access code, a bad decrypt -- can no longer disturb another
- * browser's pending verify, which it could before because the peer was copied
- * in first. Locked, because answers arrive on the signaling task and channels
- * open on the WebRTC one.
- *
- * Four, against a cap of two sessions: the spare slots cover an answer whose
- * channel never opens, and if all four are somehow in use the oldest goes,
- * since a verify nobody has claimed in the time three more arrived is not
- * going to be.
+ * The verify held for a browser whose answer has been accepted and whose data
+ * channel has not opened yet, keyed by the client id the answer names: two
+ * browsers at once is ordinary (two tabs, two people, or every open window
+ * reloading together because the device has just reset), and each must be
+ * sent the hash of its own nonce. Written only once an answer is accepted in
+ * full, so a rejected answer cannot disturb another browser's verify.
  */
-#define VERIFY_SLOTS 4
-
-typedef struct {
-    bool    used;
-    int64_t at;                 /* esp_timer_get_time() when accepted */
-    char    peer[APP_WEBRTC_MAX_SIGNALING_CLIENT_ID_LEN + 1];
-    uint8_t nonce[64];
-    size_t  nonce_len;
-} pending_verify_t;
-
-static pending_verify_t s_pending[VERIFY_SLOTS];
-static portMUX_TYPE     s_pending_lock = portMUX_INITIALIZER_UNLOCKED;
-
-/* Hold a verify for `peer`, replacing one already held for the same peer. */
-static void pending_put(const char *peer, const uint8_t *nonce, size_t n)
+static void pending_put(bb_peer_t *p, const uint8_t *nonce, size_t n)
 {
-    portENTER_CRITICAL(&s_pending_lock);
-    pending_verify_t *slot = NULL;
-    for (int i = 0; i < VERIFY_SLOTS && slot == NULL; i++) {
-        if (s_pending[i].used && strcmp(s_pending[i].peer, peer) == 0) {
-            slot = &s_pending[i];
-        }
-    }
-    for (int i = 0; i < VERIFY_SLOTS && slot == NULL; i++) {
-        if (!s_pending[i].used) {
-            slot = &s_pending[i];
-        }
-    }
-    if (slot == NULL) {
-        slot = &s_pending[0];
-        for (int i = 1; i < VERIFY_SLOTS; i++) {
-            if (s_pending[i].at < slot->at) {
-                slot = &s_pending[i];
-            }
-        }
-    }
-    slot->used = true;
-    slot->at = esp_timer_get_time();
-    strlcpy(slot->peer, peer, sizeof(slot->peer));
-    memcpy(slot->nonce, nonce, n);
-    slot->nonce_len = n;
-    portEXIT_CRITICAL(&s_pending_lock);
+    memcpy(p->nonce, nonce, n);
+    p->nonce_len = (uint8_t) n;
+    p->has |= BB_PEER_VERIFIED;
 }
 
 /* Take the verify held for `peer`, if there is one. One use: a channel opening
@@ -116,35 +57,17 @@ static void pending_put(const char *peer, const uint8_t *nonce, size_t n)
 static bool pending_take(const char *peer, uint8_t *nonce, size_t *n)
 {
     bool found = false;
-    portENTER_CRITICAL(&s_pending_lock);
-    for (int i = 0; i < VERIFY_SLOTS; i++) {
-        if (s_pending[i].used && strcmp(s_pending[i].peer, peer) == 0) {
-            memcpy(nonce, s_pending[i].nonce, s_pending[i].nonce_len);
-            *n = s_pending[i].nonce_len;
-            s_pending[i].used = false;
-            found = true;
-            break;
-        }
+    portENTER_CRITICAL(&bb_peer_lock);
+    bb_peer_t *p = bb_peer_get(peer, BB_PEER_FIND);
+    if (p != NULL && (p->has & BB_PEER_VERIFIED)) {
+        memcpy(nonce, p->nonce, p->nonce_len);
+        *n = p->nonce_len;
+        bb_peer_drop(p, BB_PEER_VERIFIED);
+        found = true;
     }
-    portEXIT_CRITICAL(&s_pending_lock);
+    portEXIT_CRITICAL(&bb_peer_lock);
     return found;
 }
-
-/*
- * The challenge each offer carried, per peer, until that peer's answer spends
- * it. Kept apart from s_pending, which holds only accepted answers: a
- * challenge is held from the offer, before anything has been accepted. The
- * same lock, the same keys, and the same reasoning about how many: four
- * against a cap of two sessions, oldest out if all are in use.
- */
-typedef struct {
-    bool    used;
-    int64_t at;
-    char    peer[APP_WEBRTC_MAX_SIGNALING_CLIENT_ID_LEN + 1];
-    uint8_t bytes[VERIFY_CHALLENGE_LEN];
-} held_challenge_t;
-
-static held_challenge_t s_challenge[VERIFY_SLOTS];
 
 int bitbang_verify_issue_challenge(const char *peer, char out[BITBANG_CHALLENGE_B64_LEN])
 {
@@ -161,190 +84,108 @@ int bitbang_verify_issue_challenge(const char *peer, char out[BITBANG_CHALLENGE_
     }
     out[olen] = '\0';
 
-    portENTER_CRITICAL(&s_pending_lock);
-    held_challenge_t *slot = NULL;
-    for (int i = 0; i < VERIFY_SLOTS && slot == NULL; i++) {
-        if (s_challenge[i].used && strcmp(s_challenge[i].peer, peer) == 0) {
-            slot = &s_challenge[i];
-        }
+    portENTER_CRITICAL(&bb_peer_lock);
+    bb_peer_t *p = bb_peer_get(peer, BB_PEER_MAKE_OR_EVICT);
+    if (p != NULL) {
+        memcpy(p->challenge, c, sizeof(c));
+        p->has |= BB_PEER_CHALLENGE;
     }
-    for (int i = 0; i < VERIFY_SLOTS && slot == NULL; i++) {
-        if (!s_challenge[i].used) {
-            slot = &s_challenge[i];
-        }
-    }
-    if (slot == NULL) {
-        slot = &s_challenge[0];
-        for (int i = 1; i < VERIFY_SLOTS; i++) {
-            if (s_challenge[i].at < slot->at) {
-                slot = &s_challenge[i];
-            }
-        }
-    }
-    slot->used = true;
-    slot->at = esp_timer_get_time();
-    strlcpy(slot->peer, peer, sizeof(slot->peer));
-    memcpy(slot->bytes, c, sizeof(c));
-    portEXIT_CRITICAL(&s_pending_lock);
+    portEXIT_CRITICAL(&bb_peer_lock);
     return 0;
 }
 
-/* Take the challenge held for `peer` out of its slot, if there is one. Called
- * as soon as that peer's answer arrives, whatever then happens to the answer,
- * so no second answer can name the same challenge. */
+/* Take the challenge held for `peer`, if there is one. Called as soon as that
+ * peer's answer arrives, whatever then happens to the answer, so no second
+ * answer can name the same challenge. */
 static bool challenge_take(const char *peer, uint8_t out[VERIFY_CHALLENGE_LEN])
 {
     bool found = false;
-    portENTER_CRITICAL(&s_pending_lock);
-    for (int i = 0; i < VERIFY_SLOTS; i++) {
-        if (s_challenge[i].used && strcmp(s_challenge[i].peer, peer) == 0) {
-            memcpy(out, s_challenge[i].bytes, VERIFY_CHALLENGE_LEN);
-            memset(s_challenge[i].bytes, 0, VERIFY_CHALLENGE_LEN);
-            s_challenge[i].used = false;
-            found = true;
-            break;
-        }
+    portENTER_CRITICAL(&bb_peer_lock);
+    bb_peer_t *p = bb_peer_get(peer, BB_PEER_FIND);
+    if (p != NULL && (p->has & BB_PEER_CHALLENGE)) {
+        memcpy(out, p->challenge, VERIFY_CHALLENGE_LEN);
+        bb_peer_drop(p, BB_PEER_CHALLENGE);
+        found = true;
     }
-    portEXIT_CRITICAL(&s_pending_lock);
+    portEXIT_CRITICAL(&bb_peer_lock);
     return found;
 }
 
 /*
  * Each verified peer's permission mask, from the code its answer carried
- * (device-access.md, *Authentication is separate from authorization*).
- *
- * Written when an answer is accepted, which is before the data channel opens
- * and so before any door can be asked; forgotten when the peer is gone. Eight,
- * against a cap of two sessions, for the same reason the verify slots have
- * spares: an answer whose channel never opens leaves an entry no departure will
- * clear. When all eight are in use the oldest goes, and a session that loses
- * its entry that way is left with no access, never someone else's.
+ * (device-access.md, *Authentication is separate from authorization*), and
+ * that code's role. Written when an answer is accepted, which is before the
+ * data channel opens and so before any door can be asked; forgotten when the
+ * peer is gone.
  */
-#define ACCESS_SLOTS 8
-
-typedef struct {
-    bool     used;
-    int64_t  at;
-    char     peer[APP_WEBRTC_MAX_SIGNALING_CLIENT_ID_LEN + 1];
-    uint64_t mask;
-} peer_access_t;
-
-static peer_access_t s_access[ACCESS_SLOTS];
-
-static void access_forget(const char *peer)
+uint64_t bitbang_access_mask(const char *peer_id)
 {
-    if (peer == NULL) {
-        return;
+    uint64_t mask = 0;
+    portENTER_CRITICAL(&bb_peer_lock);
+    bb_peer_t *p = bb_peer_get(peer_id, BB_PEER_FIND);
+    if (p != NULL && (p->has & BB_PEER_ACCESS)) {
+        mask = p->mask;
     }
-    portENTER_CRITICAL(&s_pending_lock);
-    for (int i = 0; i < ACCESS_SLOTS; i++) {
-        if (s_access[i].used && strcmp(s_access[i].peer, peer) == 0) {
-            memset(&s_access[i], 0, sizeof(s_access[i]));
-        }
-    }
-    portEXIT_CRITICAL(&s_pending_lock);
+    portEXIT_CRITICAL(&bb_peer_lock);
+    return mask;
 }
 
-static void access_put(const char *peer, uint64_t mask)
+/* Close a session: tell the peer-gone listeners first when `notify`, then
+ * have the SDK end it. */
+static void close_session(const char *peer, const char *why, bool notify)
 {
-    static bool listening;
-    if (!listening) {
-        listening = bitbang_add_peer_gone_handler(access_forget) == ESP_OK;
+    ESP_LOGW(TAG, "%s: %s; closing the session", peer, why);
+    if (notify) {
+        bitbang_peer_gone_notify(peer);
     }
-    portENTER_CRITICAL(&s_pending_lock);
-    peer_access_t *slot = NULL;
-    for (int i = 0; i < ACCESS_SLOTS && slot == NULL; i++) {
-        if (s_access[i].used && strcmp(s_access[i].peer, peer) == 0) {
-            slot = &s_access[i];
-        }
-    }
-    for (int i = 0; i < ACCESS_SLOTS && slot == NULL; i++) {
-        if (!s_access[i].used) {
-            slot = &s_access[i];
-        }
-    }
-    if (slot == NULL) {
-        slot = &s_access[0];
-        for (int i = 1; i < ACCESS_SLOTS; i++) {
-            if (s_access[i].at < slot->at) {
-                slot = &s_access[i];
-            }
-        }
-    }
-    slot->used = true;
-    slot->at = esp_timer_get_time();
-    strlcpy(slot->peer, peer, sizeof(slot->peer));
-    slot->mask = mask;
-    portEXIT_CRITICAL(&s_pending_lock);
+    app_webrtc_close_peer(peer);
 }
 
 int bitbang_verify_close_share_sessions(void)
 {
-    /* Copied out under the lock and closed after it: closing reports the
-     * peer gone, which comes back here to forget it. */
-    char peers[ACCESS_SLOTS][APP_WEBRTC_MAX_SIGNALING_CLIENT_ID_LEN + 1];
+    /* Copied out under the lock and closed after it. Closed without telling
+     * the peer-gone listeners, as it always has been: the SDK reports the
+     * departure, if at all, when the session ends. */
+    char peers[BB_PEER_SLOTS][BITBANG_PEER_ID_MAX];
     int n = 0;
-    portENTER_CRITICAL(&s_pending_lock);
-    for (int i = 0; i < ACCESS_SLOTS; i++) {
-        if (s_access[i].used && s_access[i].mask == BB_ACCESS_SHARE) {
-            strlcpy(peers[n++], s_access[i].peer, sizeof(peers[0]));
+    portENTER_CRITICAL(&bb_peer_lock);
+    for (int i = 0; i < BB_PEER_SLOTS; i++) {
+        if ((bb_peers[i].has & BB_PEER_ACCESS) && bb_peers[i].role == BB_CODE_SHARE) {
+            strlcpy(peers[n++], bb_peers[i].id, sizeof(peers[0]));
         }
     }
-    portEXIT_CRITICAL(&s_pending_lock);
+    portEXIT_CRITICAL(&bb_peer_lock);
     for (int i = 0; i < n; i++) {
-        ESP_LOGI(TAG, "share link off: closing %s", peers[i]);
-        app_webrtc_close_peer(peers[i]);
+        close_session(peers[i], "the share link is off", false);
     }
     return n;
 }
 
-uint64_t bitbang_access_mask(const char *peer_id)
+int bitbang_verify_handle_answer(const cJSON *root)
 {
-    if (peer_id == NULL) {
-        return 0;
-    }
-    uint64_t mask = 0;
-    portENTER_CRITICAL(&s_pending_lock);
-    for (int i = 0; i < ACCESS_SLOTS; i++) {
-        if (s_access[i].used && strcmp(s_access[i].peer, peer_id) == 0) {
-            mask = s_access[i].mask;
-            break;
-        }
-    }
-    portEXIT_CRITICAL(&s_pending_lock);
-    return mask;
-}
-
-int bitbang_verify_handle_answer(const char *answer_json, size_t len)
-{
-    int rc = -1;
-    cJSON *root = cJSON_ParseWithLength(answer_json, len);
-    if (root == NULL) {
-        return -1;
-    }
-
     const cJSON *enc = cJSON_GetObjectItem(root, "encrypted_request");
     const cJSON *cid = cJSON_GetObjectItem(root, "client_id");
     if (!cJSON_IsString(enc)) {
         /* Verify is required: a browser that sends no payload is either far
          * older than this device or not a browser. */
         ESP_LOGE(TAG, "answer carries no encrypted_request");
-        goto done;
+        return -1;
     }
     /* The key the pending verify is held under. The server stamps it on
      * every relayed message, so an answer without one is not from a server
-     * this firmware knows how to talk to -- and a verify that cannot be
+     * this firmware knows how to talk to, and a verify that cannot be
      * matched to a data channel is one that could be handed to the wrong
-     * browser, which is the bug this used to have. */
+     * browser. */
     if (!cJSON_IsString(cid) || cJSON_GetStringValue(cid)[0] == '\0') {
         ESP_LOGE(TAG, "answer carries no client_id");
-        goto done;
+        return -1;
     }
+    const char *peer = cJSON_GetStringValue(cid);
 
     /* Spent by this answer whatever becomes of it, before anything can fail:
      * no second answer gets to name it. */
     uint8_t issued[VERIFY_CHALLENGE_LEN];
-    bool have_issued = challenge_take(cJSON_GetStringValue(cid), issued);
+    bool have_issued = challenge_take(peer, issued);
 
     const cJSON *sdp = cJSON_GetObjectItem(root, "sdp");
 
@@ -356,7 +197,7 @@ int bitbang_verify_handle_answer(const char *answer_json, size_t len)
     if (ct == NULL || pt == NULL) {
         ESP_LOGE(TAG, "no memory for verify payload");
         free(ct); free(pt);
-        goto done;
+        return -1;
     }
 
     size_t ct_len = 0;
@@ -364,7 +205,7 @@ int bitbang_verify_handle_answer(const char *answer_json, size_t len)
                               (const unsigned char *) b64, b64_len) != 0) {
         ESP_LOGE(TAG, "encrypted_request is not base64");
         free(ct); free(pt);
-        goto done;
+        return -1;
     }
 
     int pt_len = bitbang_identity_decrypt_oaep(ct, ct_len, pt, 512);
@@ -372,16 +213,17 @@ int bitbang_verify_handle_answer(const char *answer_json, size_t len)
     if (pt_len < 0) {
         ESP_LOGE(TAG, "decrypt failed -- wrong key for this UID?");
         free(pt);
-        goto done;
+        return -1;
     }
 
     cJSON *req = cJSON_ParseWithLength((const char *) pt, pt_len);
     free(pt);
     if (req == NULL) {
         ESP_LOGE(TAG, "verify payload is not JSON");
-        goto done;
+        return -1;
     }
 
+    int rc = -1;
     const cJSON *code  = cJSON_GetObjectItem(req, "code");
     const cJSON *nonce = cJSON_GetObjectItem(req, "nonce");
 
@@ -400,7 +242,6 @@ int bitbang_verify_handle_answer(const char *answer_json, size_t len)
         ? verify_code_lookup(cJSON_GetStringValue(code), codes, BB_CODE_COUNT) : -1;
     if (role < 0) {
         ESP_LOGE(TAG, "bad access code");
-        cJSON_Delete(req);
         rc = BITBANG_VERIFY_BAD_CODE;
         goto done;
     }
@@ -408,8 +249,7 @@ int bitbang_verify_handle_answer(const char *answer_json, size_t len)
      * code, since the link is fine and only switched off. A build without a
      * share link at all has none to switch, so there it's just wrong. */
     if (role == BB_CODE_SHARE && !bitbang_identity_share_on()) {
-        ESP_LOGW(TAG, "share link is off; refusing %s", cJSON_GetStringValue(cid));
-        cJSON_Delete(req);
+        ESP_LOGW(TAG, "share link is off; refusing %s", peer);
 #if CONFIG_BITBANG_SHARE_LINK
         rc = BITBANG_VERIFY_SHARE_OFF;
 #else
@@ -417,58 +257,57 @@ int bitbang_verify_handle_answer(const char *answer_json, size_t len)
 #endif
         goto done;
     }
-    ESP_LOGI(TAG, "%s came in on the %s link", cJSON_GetStringValue(cid),
+    ESP_LOGI(TAG, "%s came in on the %s link", peer,
              role == BB_CODE_OWNER ? "owner" : "share");
 
     /* Then that the payload is this connection's: its form, its challenge,
      * and its fingerprint against the answer SDP's. */
     const char *why = NULL;
-    binding_result_t bind = verify_check_binding(
-        req, cJSON_IsString(sdp) ? cJSON_GetStringValue(sdp) : NULL,
-        have_issued ? issued : NULL, &why);
-    if (bind == BINDING_REJECT) {
-        ESP_LOGE(TAG, "verify payload rejected for %s: %s",
-                 cJSON_GetStringValue(cid), why);
-        cJSON_Delete(req);
+    if (!verify_check_binding(req, cJSON_IsString(sdp) ? cJSON_GetStringValue(sdp) : NULL,
+                              have_issued ? issued : NULL, &why)) {
+        ESP_LOGE(TAG, "verify payload rejected for %s: %s", peer, why);
         goto done;
     }
 
     if (!cJSON_IsString(nonce)) {
         ESP_LOGE(TAG, "verify payload has no nonce");
-        cJSON_Delete(req);
         goto done;
     }
 
     /* The nonce is base64 in the payload; the reply is base64 of its
      * sha-256, over the raw bytes. */
-    uint8_t nbuf[64];
+    uint8_t nbuf[BB_PEER_NONCE_MAX];
     size_t n = 0;
     const char *nb64 = cJSON_GetStringValue(nonce);
     if (mbedtls_base64_decode(nbuf, sizeof(nbuf), &n,
                               (const unsigned char *) nb64, strlen(nb64)) != 0) {
         ESP_LOGE(TAG, "nonce is not base64");
-        cJSON_Delete(req);
         goto done;
     }
-    cJSON_Delete(req);
 
     /* Only now, with the answer accepted in full, does anything get held. */
-    pending_put(cJSON_GetStringValue(cid), nbuf, n);
-    access_put(cJSON_GetStringValue(cid), bb_access_for_role(role));
+    portENTER_CRITICAL(&bb_peer_lock);
+    bb_peer_t *p = bb_peer_get(peer, BB_PEER_MAKE_OR_EVICT);
+    if (p != NULL) {
+        pending_put(p, nbuf, n);
+        p->mask = bb_access_for_role(role);
+        p->role = (uint8_t) role;
+        p->has |= BB_PEER_ACCESS;
+    }
+    portEXIT_CRITICAL(&bb_peer_lock);
 
-    ESP_LOGD(TAG, "verify payload accepted (%u-byte nonce) for %s, code ok, %s",
-             (unsigned) n, cJSON_GetStringValue(cid),
-             bind == BINDING_OK ? "challenge and fingerprint ok" : "fingerprint ok");
+    ESP_LOGD(TAG, "verify payload accepted (%u-byte nonce) for %s: code, challenge "
+                  "and fingerprint ok", (unsigned) n, peer);
     rc = 0;
 
 done:
-    cJSON_Delete(root);
+    cJSON_Delete(req);
     return rc;
 }
 
 int bitbang_verify_send_reply(const char *peer_id, void *data_channel)
 {
-    uint8_t nonce[64];
+    uint8_t nonce[BB_PEER_NONCE_MAX];
     size_t  nonce_len = 0;
 
     /* The verify for *this* browser, or none. There is no fallback to some
@@ -503,20 +342,20 @@ int bitbang_verify_send_reply(const char *peer_id, void *data_channel)
     }
     size_t plen = strlen(payload);
 
-    uint8_t *frame = malloc(SWSP_HEADER + plen);
+    uint8_t *frame = malloc(BB_SWSP_HEADER + plen);
     if (frame == NULL) {
         cJSON_free(payload);
         return -1;
     }
-    /* stream id (LE32) | flags (LE16) | length (LE16) | payload */
-    frame[0] = SWSP_STREAM_CTL & 0xff; frame[1] = 0; frame[2] = 0; frame[3] = 0;
-    frame[4] = SWSP_FLAG_SYN & 0xff;   frame[5] = (SWSP_FLAG_SYN >> 8) & 0xff;
-    frame[6] = plen & 0xff;            frame[7] = (plen >> 8) & 0xff;
-    memcpy(frame + SWSP_HEADER, payload, plen);
+    bb_swsp_put_header(frame, BB_SWSP_STREAM_CONTROL, BB_SWSP_SYN, (uint16_t) plen);
+    memcpy(frame + BB_SWSP_HEADER, payload, plen);
     cJSON_free(payload);
 
+    /* Straight to the transport rather than through the sender task below:
+     * it is the first frame on this peer's channel, so nothing of the peer's
+     * can be queued ahead of it. */
     WEBRTC_STATUS st = app_webrtc_send_data_channel_message(
-        peer_id, data_channel, true, frame, SWSP_HEADER + plen);
+        peer_id, data_channel, true, frame, BB_SWSP_HEADER + plen);
     free(frame);
 
     if (st != WEBRTC_STATUS_SUCCESS) {
@@ -524,19 +363,9 @@ int bitbang_verify_send_reply(const char *peer_id, void *data_channel)
         return -1;
     }
     ESP_LOGD(TAG, "verify_nonce_hash sent to %s (%u bytes)",
-             peer_id, (unsigned) (SWSP_HEADER + plen));
+             peer_id, (unsigned) (BB_SWSP_HEADER + plen));
     return 0;
 }
-
-void bitbang_verify_reset(void)
-{
-    portENTER_CRITICAL(&s_pending_lock);
-    memset(s_pending, 0, sizeof(s_pending));
-    memset(s_challenge, 0, sizeof(s_challenge));
-    memset(s_access, 0, sizeof(s_access));
-    portEXIT_CRITICAL(&s_pending_lock);
-}
-
 
 /* -- the stream-0 handshake --
  *
@@ -558,12 +387,13 @@ void bitbang_swsp_set_send_failed_handler(bitbang_send_failed_fn fn)
     s_send_failed_fn = fn;
 }
 
-/* Every frame on the SWSP channel goes through one sender task.
+/* Every frame bitbang_swsp_send_frame sends goes through one sender task.
  *
- * Not every frame on the connection. A media channel is declared separately --
- * cam/video is unordered with no retransmits -- and its sender writes to it
- * directly. Queueing droppable frames behind 8 KB slots would put back the
- * standing latency the transport work removed, so it should not use this.
+ * Not every frame on the connection. The verify reply goes straight out, being
+ * first on its channel. A media channel is declared separately -- cam/video is
+ * unordered with no retransmits -- and its sender writes to it directly:
+ * queueing droppable frames behind whole responses would put back the
+ * standing latency the transport work removed.
  *
  * Why a queue rather than a mutex around the send: serialising with a lock
  * puts the data-channel receive task behind whatever a worker is doing, and
@@ -574,22 +404,18 @@ void bitbang_swsp_set_send_failed_handler(bitbang_send_failed_fn fn)
  * ordering without that coupling: producers hand over a copy and move on, and
  * the depth bounds how far ahead they can run.
  *
- * It used to say sends had to be serialised at all, because
- * sctpSessionWriteMessage built its parameters in pSctpSession->spa, shared
- * across the session, so two senders overwrote each other's stream id and
- * payload type. Our fork moved spa onto the stack, which is what makes the
- * direct video path safe alongside this one. */
-/* Four, not thirty-two.
+ * Sends on one session from two tasks are safe at all because our fork builds
+ * sctpSessionWriteMessage's parameters on the stack rather than in the
+ * session's shared pSctpSession->spa, which is what lets the direct video
+ * path run beside this one. */
+/* Four slots.
  *
- * This queue is pure latency when it is full. At 8200 bytes a slot, 32 slots
- * hold 262 KB, which at the rate this link carries is most of a second of
- * video sitting in RAM going stale. Four slots hold 33 KB, about a tenth of a
- * second, which is enough to absorb jitter between the producer and the sender
- * task without storing a backlog.
+ * This queue is pure latency when it is full: each slot is a whole frame,
+ * waiting. Four is enough to absorb jitter between the producers and the
+ * sender task without storing a backlog that goes stale in RAM.
  *
- * It only fills when the producer outruns the transport, which the byte-rate
- * cap is there to prevent -- so this is what bounds the damage when the link
- * degrades below what the cap assumed. */
+ * It only fills when the producers outrun the transport, so this is what
+ * bounds the damage when the link degrades. */
 #define BB_SEND_Q_DEPTH   4
 
 /* app_webrtc_send_data_channel_message descends through SCTP and DTLS, and
@@ -599,9 +425,9 @@ void bitbang_swsp_set_send_failed_handler(bitbang_send_failed_fn fn)
 #define BB_SEND_STACK     (24 * 1024)
 
 typedef struct {
-    char     peer[64];
+    char     peer[BITBANG_PEER_ID_MAX];
     void    *dc;
-    uint8_t *frame;    /* PSRAM, owned by the sender once queued */
+    uint8_t *frame;    /* owned by the sender once queued */
     size_t   len;
 } bb_send_item_t;
 
@@ -627,10 +453,10 @@ static void close_if_dead(const char *peer, void *dc)
         l.ack_wait_ms < APP_WEBRTC_ACK_DEAD_MS) {
         return;
     }
-    ESP_LOGW(TAG, "%s: nothing acknowledged for %u ms (last heard from %u ms ago); closing it",
-             peer, (unsigned) l.ack_wait_ms, (unsigned) l.quiet_ms);
-    bitbang_peer_gone_notify(peer);
-    app_webrtc_close_peer(peer);
+    char why[80];
+    snprintf(why, sizeof(why), "nothing acknowledged for %u ms (last heard from %u ms ago)",
+             (unsigned) l.ack_wait_ms, (unsigned) l.quiet_ms);
+    close_session(peer, why, true);
 }
 
 static void bb_sender_task(void *arg)
@@ -670,8 +496,8 @@ static void bb_sender_task(void *arg)
              * returned success long before the send was attempted. The stream
              * id is in the frame we built. */
             if (s_send_failed_fn != NULL) {
-                uint32_t sid = it.frame[0] | (it.frame[1] << 8) |
-                               (it.frame[2] << 16) | ((uint32_t) it.frame[3] << 24);
+                uint32_t sid = 0;
+                bb_swsp_get_header(it.frame, it.len, &sid, NULL, NULL);
                 s_send_failed_fn(it.peer, it.dc, sid, (int) st);
             }
             close_if_dead(it.peer, it.dc);
@@ -795,23 +621,16 @@ int bitbang_swsp_send_frame(const char *peer_id, void *dc,
 
     /* Internal RAM: what usrsctp does with the buffer before it drains is
      * not something to find out the hard way. */
-    uint8_t *frame = malloc(SWSP_HEADER + plen);
+    uint8_t *frame = malloc(BB_SWSP_HEADER + plen);
     if (frame == NULL) {
         return -1;
     }
-    frame[0] = stream & 0xff;
-    frame[1] = (stream >> 8) & 0xff;
-    frame[2] = (stream >> 16) & 0xff;
-    frame[3] = (stream >> 24) & 0xff;
-    frame[4] = flags & 0xff;
-    frame[5] = (flags >> 8) & 0xff;
-    frame[6] = plen & 0xff;
-    frame[7] = (plen >> 8) & 0xff;
-    memcpy(frame + SWSP_HEADER, payload, plen);
+    bb_swsp_put_header(frame, stream, flags, (uint16_t) plen);
+    memcpy(frame + BB_SWSP_HEADER, payload, plen);
 
-    bb_send_item_t it = { .dc = dc, .frame = frame, .len = SWSP_HEADER + plen };
+    bb_send_item_t it = { .dc = dc, .frame = frame, .len = BB_SWSP_HEADER + plen };
     if (peer_id != NULL) {
-        strncpy(it.peer, peer_id, sizeof(it.peer) - 1);
+        strlcpy(it.peer, peer_id, sizeof(it.peer));
     }
 
     /* A full queue means the sender is behind. Waiting here is the
@@ -889,87 +708,43 @@ void bitbang_swsp_set_control_handler(bitbang_swsp_control_fn fn, void *user)
  *
  * The pause on a wrong PIN bounds guessing at a few a minute. It is a timer,
  * not a sleep: this runs on the task that receives every packet, and sleeping
- * there would stall every session's inbound traffic for the pause. */
+ * there would stall every session's inbound traffic for the pause.
+ *
+ * Each peer's PIN state is in its record (bb_peer.h), made at its connect
+ * and cleared when it's gone. A connect that finds no record and no free one
+ * is not tracked: with a PIN set it is never let in, which is the safe way
+ * round. */
 
-#define BB_AUTH_PEERS     8
 #define BB_AUTH_MAX_FAILS 3
 #define BB_AUTH_FAIL_MS   2000
 
-typedef struct {
-    char    peer[64];
-    bool    authed;
-    bool    pending;    /* a failure's reply is waiting out its pause */
-    uint8_t fails;
-    int     version;    /* from connect, for the ready that follows auth */
-} bb_auth_t;
-
-static bool         s_pin_set;
-static uint8_t      s_pin_hash[32];
-static bb_auth_t    s_auth[BB_AUTH_PEERS];
-static portMUX_TYPE s_auth_lock = portMUX_INITIALIZER_UNLOCKED;
+static bool    s_pin_set;
+static uint8_t s_pin_hash[32];
 
 static void pin_hash(const char *pin, uint8_t out[32])
 {
     mbedtls_sha256((const unsigned char *) pin, strlen(pin), out, 0);
 }
 
-/* The peer's entry, made if asked and there is room. Under s_auth_lock. */
-static bb_auth_t *auth_find(const char *peer, bool make)
-{
-    bb_auth_t *empty = NULL;
-    for (int i = 0; i < BB_AUTH_PEERS; i++) {
-        if (s_auth[i].peer[0] == '\0') {
-            if (empty == NULL) {
-                empty = &s_auth[i];
-            }
-        } else if (strcmp(s_auth[i].peer, peer) == 0) {
-            return &s_auth[i];
-        }
-    }
-    if (make && empty != NULL) {
-        memset(empty, 0, sizeof(*empty));
-        strlcpy(empty->peer, peer, sizeof(empty->peer));
-        return empty;
-    }
-    return NULL;
-}
-
-static void auth_forget(const char *peer)
-{
-    portENTER_CRITICAL(&s_auth_lock);
-    bb_auth_t *a = auth_find(peer, false);
-    if (a != NULL) {
-        memset(a, 0, sizeof(*a));
-    }
-    portEXIT_CRITICAL(&s_auth_lock);
-}
-
 /* Callable at any time: the Device tab changes the PIN while sessions are
  * open. A change applies to sessions that connect afterwards. One already in
  * stays in -- it got in under the rules of its moment, and that includes the
  * owner who just set the PIN, who would otherwise be cut off mid-change. So
- * every session is tracked from its connect, PIN or not, and the peer-gone
- * listener that forgets them is added once, whatever the first call says. */
+ * every session is tracked from its connect, PIN or not. */
 void bitbang_swsp_set_pin(const char *pin)
 {
-    static bool listening;
-    if (!listening) {
-        bitbang_add_peer_gone_handler(auth_forget);
-        listening = true;
-    }
-
     bool set = pin != NULL && pin[0] != '\0';
     uint8_t hash[32];
     if (set) {
         pin_hash(pin, hash);
     }
-    portENTER_CRITICAL(&s_auth_lock);
+    portENTER_CRITICAL(&bb_peer_lock);
     bool was = s_pin_set;
     if (set) {
         memcpy(s_pin_hash, hash, sizeof(s_pin_hash));
     }
     s_pin_set = set;
-    portEXIT_CRITICAL(&s_auth_lock);
+    portEXIT_CRITICAL(&bb_peer_lock);
 
     if (set) {
         ESP_LOGI(TAG, "a PIN is required to use this device");
@@ -978,17 +753,16 @@ void bitbang_swsp_set_pin(const char *pin)
     }
 }
 
-/* A session admitted without a PIN, recorded as such, so a PIN set later
- * leaves it alone. With no room to record it, it simply isn't: the next PIN
- * would ask it too, which is the safe way round. */
-static void auth_admit(const char *peer_id)
+/* The peer's record with its PIN state, made if there is room. Under
+ * bb_peer_lock. */
+static bb_peer_t *auth_get(const char *peer_id)
 {
-    portENTER_CRITICAL(&s_auth_lock);
-    bb_auth_t *a = auth_find(peer_id, true);
-    if (a != NULL) {
-        a->authed = true;
+    bb_peer_t *p = bb_peer_get(peer_id, BB_PEER_MAKE);
+    if (p != NULL) {
+        /* Its PIN fields are zero until the bit is set: fresh state. */
+        p->has |= BB_PEER_AUTH;
     }
-    portEXIT_CRITICAL(&s_auth_lock);
+    return p;
 }
 
 bool bitbang_swsp_peer_authed(const char *peer_id)
@@ -996,80 +770,83 @@ bool bitbang_swsp_peer_authed(const char *peer_id)
     if (!s_pin_set) {
         return true;
     }
-    if (peer_id == NULL) {
-        return false;
-    }
-    portENTER_CRITICAL(&s_auth_lock);
-    bb_auth_t *a = auth_find(peer_id, false);
-    bool ok = a != NULL && a->authed;
-    portEXIT_CRITICAL(&s_auth_lock);
+    portENTER_CRITICAL(&bb_peer_lock);
+    bb_peer_t *p = bb_peer_get(peer_id, BB_PEER_FIND);
+    bool ok = p != NULL && (p->has & BB_PEER_AUTH) && p->authed;
+    portEXIT_CRITICAL(&bb_peer_lock);
     return ok;
 }
 
 static int send_control(const char *peer_id, void *dc, const char *json)
 {
-    return bitbang_swsp_send_frame(peer_id, dc, 0, SWSP_FLAG_SYN | SWSP_FLAG_FIN,
-                                   json, strlen(json));
+    return bitbang_swsp_send_frame(peer_id, dc, BB_SWSP_STREAM_CONTROL,
+                                   BB_SWSP_SYN | BB_SWSP_FIN, json, strlen(json));
 }
 
 static int send_ready(const char *peer_id, void *dc, int peer_version);
 
-/* A wrong PIN's delayed reply, one per peer slot, its timer made once and
- * reused, so sessions coming and going for weeks leak nothing. */
-typedef struct {
-    char  peer[64];
-    void *dc;
-    bool  close;
-} bb_auth_fail_t;
-
-static bb_auth_fail_t     s_fail[BB_AUTH_PEERS];
-static esp_timer_handle_t s_fail_timer[BB_AUTH_PEERS];
+/* A wrong PIN's delayed reply, a timer per record, made once and reused, so
+ * sessions coming and going for weeks leak nothing. */
+static esp_timer_handle_t s_fail_timer[BB_PEER_SLOTS];
 
 static void auth_fail_reply(void *arg)
 {
-    bb_auth_fail_t *f = arg;
-    send_control(f->peer, f->dc, "{\"type\":\"auth_result\",\"success\":false}");
-    portENTER_CRITICAL(&s_auth_lock);
-    bb_auth_t *a = auth_find(f->peer, false);
-    if (a != NULL) {
-        a->pending = false;
+    bb_peer_t *slot = &bb_peers[(intptr_t) arg];
+    char peer[BITBANG_PEER_ID_MAX];
+    void *dc;
+    bool close;
+
+    /* Nothing to say if the peer has gone in the pause. */
+    portENTER_CRITICAL(&bb_peer_lock);
+    bool live = (slot->has & BB_PEER_AUTH) && slot->auth_pending;
+    strlcpy(peer, slot->id, sizeof(peer));
+    dc = slot->fail_dc;
+    close = slot->fail_close;
+    portEXIT_CRITICAL(&bb_peer_lock);
+    if (!live) {
+        return;
     }
-    portEXIT_CRITICAL(&s_auth_lock);
-    if (f->close) {
-        ESP_LOGW(TAG, "%s: %d wrong PINs; closing the session", f->peer, BB_AUTH_MAX_FAILS);
-        bitbang_peer_gone_notify(f->peer);
-        app_webrtc_close_peer(f->peer);
+
+    send_control(peer, dc, "{\"type\":\"auth_result\",\"success\":false}");
+    portENTER_CRITICAL(&bb_peer_lock);
+    bb_peer_t *p = bb_peer_get(peer, BB_PEER_FIND);
+    if (p != NULL && (p->has & BB_PEER_AUTH)) {
+        p->auth_pending = false;
+    }
+    portEXIT_CRITICAL(&bb_peer_lock);
+    if (close) {
+        close_session(peer, "three wrong PINs", true);
     }
 }
 
 static void handle_auth(const char *peer_id, void *dc, const cJSON *root)
 {
-    const cJSON *p = cJSON_GetObjectItem(root, "pin");
+    const cJSON *pin = cJSON_GetObjectItem(root, "pin");
     uint8_t got[32];
-    pin_hash(cJSON_IsString(p) ? cJSON_GetStringValue(p) : "", got);
+    pin_hash(cJSON_IsString(pin) ? cJSON_GetStringValue(pin) : "", got);
 
-    portENTER_CRITICAL(&s_auth_lock);
+    portENTER_CRITICAL(&bb_peer_lock);
     /* Constant time: every byte compared, however early they differ. Under
      * the lock, since the Device tab can change the PIN at any moment. */
     uint8_t diff = 0;
     for (int i = 0; i < 32; i++) {
         diff |= got[i] ^ s_pin_hash[i];
     }
-    bb_auth_t *a = auth_find(peer_id, true);
-    bool busy = a == NULL || a->pending;
+    bb_peer_t *p = auth_get(peer_id);
+    bool busy = p == NULL || p->auth_pending;
     bool ok = !busy && diff == 0;
-    int version = a ? a->version : 1;
-    bool close = false;
-    int slot = a ? (int) (a - s_auth) : 0;
+    int version = p ? p->version : 1;
+    int slot = p ? (int) (p - bb_peers) : 0;
     if (ok) {
-        a->authed = true;
-        a->fails = 0;
+        p->authed = true;
+        p->fails = 0;
     } else if (!busy) {
-        a->fails++;
-        a->pending = true;
-        close = a->fails >= BB_AUTH_MAX_FAILS;
+        p->fails++;
+        p->auth_pending = true;
+        p->fail_dc = dc;
+        p->fail_close = p->fails >= BB_AUTH_MAX_FAILS;
     }
-    portEXIT_CRITICAL(&s_auth_lock);
+    portEXIT_CRITICAL(&bb_peer_lock);
 
     if (busy) {
         /* A guess sent while the last one waits out its pause, or no room to
@@ -1083,40 +860,38 @@ static void handle_auth(const char *peer_id, void *dc, const cJSON *root)
         return;
     }
     ESP_LOGW(TAG, "%s: wrong PIN", peer_id);
-    bb_auth_fail_t *f = &s_fail[slot];
-    strlcpy(f->peer, peer_id, sizeof(f->peer));
-    f->dc = dc;
-    f->close = close;
     if (s_fail_timer[slot] == NULL) {
         const esp_timer_create_args_t args = {
-            .callback = auth_fail_reply, .arg = f, .name = "bb_pin",
+            .callback = auth_fail_reply, .arg = (void *) (intptr_t) slot, .name = "bb_pin",
         };
         if (esp_timer_create(&args, &s_fail_timer[slot]) != ESP_OK) {
             s_fail_timer[slot] = NULL;
         }
     }
+    /* A pause still running is a departed peer's, whose reply nobody wants. */
+    if (s_fail_timer[slot] != NULL) {
+        esp_timer_stop(s_fail_timer[slot]);
+    }
     if (s_fail_timer[slot] == NULL ||
         esp_timer_start_once(s_fail_timer[slot], (uint64_t) BB_AUTH_FAIL_MS * 1000) != ESP_OK) {
-        auth_fail_reply(f);     /* no pause rather than no answer */
+        auth_fail_reply((void *) (intptr_t) slot);     /* no pause rather than no answer */
     }
 }
 
 int bitbang_swsp_handle_control(const char *peer_id, void *dc,
                                 const uint8_t *frame, size_t len)
 {
-    if (len < SWSP_HEADER) {
+    uint16_t plen;
+    if (!bb_swsp_get_header(frame, len, NULL, NULL, &plen)) {
         return -1;
     }
-    uint16_t flags = frame[4] | (frame[5] << 8);
-    uint16_t plen  = frame[6] | (frame[7] << 8);
-    if (len < (size_t) SWSP_HEADER + plen) {
+    if (len < (size_t) BB_SWSP_HEADER + plen) {
         ESP_LOGW(TAG, "short control frame: %u < %u", (unsigned) len,
-                 (unsigned) (SWSP_HEADER + plen));
+                 (unsigned) (BB_SWSP_HEADER + plen));
         return -1;
     }
-    (void) flags;
 
-    cJSON *root = cJSON_ParseWithLength((const char *) frame + SWSP_HEADER, plen);
+    cJSON *root = cJSON_ParseWithLength((const char *) frame + BB_SWSP_HEADER, plen);
     if (root == NULL) {
         return -1;
     }
@@ -1155,18 +930,24 @@ int bitbang_swsp_handle_control(const char *peer_id, void *dc,
     int peer_version = cJSON_IsNumber(ver) ? ver->valueint : 1;
     cJSON_Delete(root);
 
-    if (s_pin_set && !bitbang_swsp_peer_authed(peer_id)) {
-        portENTER_CRITICAL(&s_auth_lock);
-        bb_auth_t *a = auth_find(peer_id, true);
-        if (a != NULL) {
-            a->version = peer_version;
+    /* Every connecting session is tracked: one admitted without a PIN is
+     * recorded as in, so a PIN set later leaves it alone. */
+    portENTER_CRITICAL(&bb_peer_lock);
+    bool asking = s_pin_set;
+    bb_peer_t *p = auth_get(peer_id);
+    if (p != NULL) {
+        if (!asking) {
+            p->authed = true;
+        } else if (!p->authed) {
+            p->version = peer_version;
         }
-        portEXIT_CRITICAL(&s_auth_lock);
+        asking = asking && !p->authed;
+    }
+    portEXIT_CRITICAL(&bb_peer_lock);
+
+    if (asking) {
         ESP_LOGI(TAG, "%s: asking for the PIN", peer_id);
         return send_control(peer_id, dc, "{\"type\":\"auth_required\"}");
-    }
-    if (!s_pin_set) {
-        auth_admit(peer_id);
     }
     return send_ready(peer_id, dc, peer_version);
 }
@@ -1183,9 +964,8 @@ static int send_ready(const char *peer_id, void *dc, int peer_version)
     cJSON_AddStringToObject(r, "type", "ready");
     cJSON_AddNumberToObject(r, "server_version", BITBANG_SWSP_VERSION);
     cJSON_AddNumberToObject(r, "negotiated_version", negotiated);
-    /* http always, plus whatever other components serve: the console's stream
-     * type was reachable but unlisted, so a connector checking caps would
-     * have concluded the device had none. */
+    /* http always, plus whatever other components serve, so a connector
+     * checking caps finds every stream type it can open. */
     cJSON *caps = cJSON_CreateArray();
     cJSON_AddItemToArray(caps, cJSON_CreateString("http"));
     /* Only what this session may open: the list is the registry's, the
@@ -1218,9 +998,7 @@ static int send_ready(const char *peer_id, void *dc, int peer_version)
     }
 
     /* SYN|FIN: the reply is the whole of stream 0 from this side. */
-    int rc = bitbang_swsp_send_frame(peer_id, dc, 0,
-                                     SWSP_FLAG_SYN | SWSP_FLAG_FIN,
-                                     out, strlen(out));
+    int rc = send_control(peer_id, dc, out);
     ESP_LOGD(TAG, "ready sent (peer v%d, negotiated v%d): %s",
              peer_version, negotiated, out);
     cJSON_free(out);
@@ -1228,28 +1006,7 @@ static int send_ready(const char *peer_id, void *dc, int peer_version)
 }
 
 
-/* -- the HTTP stream --
- *
- * A request arrives as a SYN on its own stream carrying JSON metadata
- * (method, path, headers). The reply is the mirror image: a SYN with
- * {status, headers}, the body in DAT frames, then FIN.
- *
- * One page, no routing. Enough to prove the whole path from a browser to
- * this chip, which is all this is for.
- */
-
-#define SWSP_FLAG_DAT   0x0000
-
-static const char BB_HELLO[] =
-    "<!doctype html><meta charset=utf-8>"
-    "<title>bitbang on esp32</title>"
-    "<style>body{font:16px system-ui;margin:3rem;max-width:34rem}"
-    "code{background:#eee;padding:.1em .3em}</style>"
-    "<h1>hello world</h1>"
-    "<p>Served from an ESP32-S3 over WebRTC, peer to peer.</p>"
-    "<p>Signaling by bitBang, transport by the KVS WebRTC SDK.</p>";
-
-static const char BB_MISSING[] = "not found\n";
+/* -- handlers other components register -- */
 
 static bitbang_swsp_stream_fn s_stream_fn;
 
@@ -1275,21 +1032,8 @@ bitbang_channel_open_fn bitbang_get_channel_open_handler(void)
     return s_channel_open_fn;
 }
 
-static bitbang_peer_gone_fn s_peer_gone_fn;
-
-void bitbang_set_peer_gone_handler(bitbang_peer_gone_fn fn)
-{
-    s_peer_gone_fn = fn;
-}
-
-bitbang_peer_gone_fn bitbang_get_peer_gone_handler(void)
-{
-    return s_peer_gone_fn;
-}
-
-/* Components' listeners, beside the application's one. Five register today
- * (access, PIN auth, streams, the console and the HTTP bridge), so eight
- * leaves room to spare. */
+/* Components' listeners. Four register today (streams, the console, the HTTP
+ * bridge, and an app may add its own), so eight leaves room to spare. */
 #define MAX_PEER_GONE_LISTENERS 8
 static bitbang_peer_gone_fn s_peer_gone_listeners[MAX_PEER_GONE_LISTENERS];
 static int s_peer_gone_listener_count;
@@ -1316,79 +1060,10 @@ esp_err_t bitbang_add_peer_gone_handler(bitbang_peer_gone_fn fn)
 
 void bitbang_peer_gone_notify(const char *peer_id)
 {
-    if (s_peer_gone_fn != NULL) {
-        s_peer_gone_fn(peer_id);
-    }
     for (int i = 0; i < s_peer_gone_listener_count; i++) {
         s_peer_gone_listeners[i](peer_id);
     }
-}
-
-int bitbang_http_handle_request(const char *peer_id, void *dc,
-                                uint32_t stream,
-                                const uint8_t *frame, size_t len)
-{
-    if (len < SWSP_HEADER) {
-        return -1;
-    }
-    uint16_t plen = frame[6] | (frame[7] << 8);
-
-    /* The field is `pathname`, matching protocol.Request on the listener
-     * side -- not `path`, which is the file-stream field. */
-    bool found = false;
-    char path[128] = "/";
-    cJSON *req = cJSON_ParseWithLength((const char *) frame + SWSP_HEADER, plen);
-    if (req != NULL) {
-        const cJSON *m = cJSON_GetObjectItem(req, "method");
-        const cJSON *pa = cJSON_GetObjectItem(req, "pathname");
-        if (cJSON_IsString(pa)) {
-            strncpy(path, cJSON_GetStringValue(pa), sizeof(path) - 1);
-        }
-        ESP_LOGI(TAG, "http stream %u: %s %s", (unsigned) stream,
-                 cJSON_IsString(m) ? cJSON_GetStringValue(m) : "?", path);
-        cJSON_Delete(req);
-    }
-    found = (strcmp(path, "/") == 0);
-
-    /* A browser asks for more than the page -- favicon, and whatever else it
-     * decides it wants. Serving the page to all of them makes every request
-     * look like it worked. */
-    size_t body_len = found ? sizeof(BB_HELLO) - 1 : sizeof(BB_MISSING) - 1;
-    const char *body = found ? BB_HELLO : BB_MISSING;
-
-    cJSON *hdrs = cJSON_CreateObject();
-    cJSON_AddStringToObject(hdrs, "Content-Type",
-                            found ? "text/html; charset=utf-8"
-                                  : "text/plain; charset=utf-8");
-    char clen[16];
-    snprintf(clen, sizeof(clen), "%u", (unsigned) body_len);
-    cJSON_AddStringToObject(hdrs, "Content-Length", clen);
-
-    cJSON *meta = cJSON_CreateObject();
-    cJSON_AddNumberToObject(meta, "status", found ? 200 : 404);
-    cJSON_AddItemToObject(meta, "headers", hdrs);
-    char *meta_s = cJSON_PrintUnformatted(meta);
-    cJSON_Delete(meta);
-    if (meta_s == NULL) {
-        return -1;
-    }
-
-    int rc = bitbang_swsp_send_frame(peer_id, dc, stream, SWSP_FLAG_SYN,
-                                     meta_s, strlen(meta_s));
-    cJSON_free(meta_s);
-    if (rc != 0) {
-        return rc;
-    }
-
-    /* Body, then close the stream. Small enough for one frame. */
-    rc = bitbang_swsp_send_frame(peer_id, dc, stream, SWSP_FLAG_DAT,
-                                 body, body_len);
-    if (rc != 0) {
-        return rc;
-    }
-    rc = bitbang_swsp_send_frame(peer_id, dc, stream, SWSP_FLAG_FIN, "", 0);
-
-    ESP_LOGI(TAG, "served %u bytes (%d) on stream %u", (unsigned) body_len,
-             found ? 200 : 404, (unsigned) stream);
-    return rc;
+    /* After the listeners, which may still ask about the peer's access as
+     * they let go of it. */
+    bb_peer_forget(peer_id);
 }

@@ -30,6 +30,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "esp_err.h"
+#include "cJSON.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -73,6 +74,12 @@ uint64_t bitbang_console_first(void);
 size_t bitbang_console_read(uint64_t *cursor, void *out, size_t max,
                             uint64_t *dropped);
 
+/* Where a reader starts to get the last `tail` bytes, or everything the ring
+ * holds when that is less; UINT64_MAX asks for everything. *head and *first,
+ * when not NULL, are bitbang_console_head and _first at the same moment. */
+uint64_t bitbang_console_tail_cursor(uint64_t tail, uint64_t *head,
+                                     uint64_t *first);
+
 /* -- the live stream, type `console` on its own SWSP stream. Internal: called
  * by bitbang_httpd. A sketch does not call these. -- */
 
@@ -97,8 +104,8 @@ bool bitbang_console_stream_frame(const char *peer_id, uint32_t stream,
  * remote capability, and a lot of firmware assumes whoever reaches the serial
  * port is standing next to the board -- type `reset` and it factory-resets. Only
  * the firmware knows whether its handlers were written for that, so only the
- * firmware can agree. And anyone with the access code can then type: the device
- * has no view-only links yet.
+ * firmware can agree. Once it has, a viewer whose link carries
+ * BB_ACCESS_CONSOLE_INPUT can type; one that can only read the console cannot.
  *
  * Reopens stdin onto the console device, which then serves one input queue fed
  * by viewers and by the local serial console, so the bench and the browser can
@@ -171,6 +178,13 @@ esp_err_t bitbang_console_crash_seen(void);
 
 /* "panic", "task watchdog", "power-on": for an esp_reset_reason_t. */
 const char *bitbang_console_reason_name(uint32_t reason);
+
+/* The saved crash as JSON, which the caller deletes: boot, reason, uptime_ms,
+ * in_a_row and seen, as the console stream's opening reply carries it; with
+ * `full`, also this_boot, app, elf and the excerpt as text, as GET
+ * BITBANG_CONSOLE_CRASH_PATH answers. NULL when none is saved or there is no
+ * memory. */
+cJSON *bitbang_console_crash_json(bool full);
 
 #ifdef __cplusplus
 }

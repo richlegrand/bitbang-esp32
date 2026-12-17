@@ -343,16 +343,24 @@ static esp_err_t store(const char *ssid, const char *pass)
     return err;
 }
 
+/* A network that has proved itself: stored, and in force. Stored once it
+ * works and not before, the rule the build's network, Apply and the portal
+ * all keep. In force even if storing failed, which the caller reports. */
+static esp_err_t commit_network(const char *ssid, const char *pass)
+{
+    esp_err_t err = store(ssid, pass);
+    lock();
+    snprintf(s.ssid, sizeof(s.ssid), "%s", ssid);
+    snprintf(s.pass, sizeof(s.pass), "%s", pass);
+    unlock();
+    return err;
+}
+
 /* The build's network connected where the stored one did not, so it is the
- * stored one now. Stored once it works and not before, the same rule Apply
- * and the portal keep. */
+ * stored one now. */
 static void adopt_build(void)
 {
-    esp_err_t err = store(CONFIG_BITBANG_WIFI_SSID, CONFIG_BITBANG_WIFI_PASSWORD);
-    lock();
-    snprintf(s.ssid, sizeof(s.ssid), "%s", CONFIG_BITBANG_WIFI_SSID);
-    snprintf(s.pass, sizeof(s.pass), "%s", CONFIG_BITBANG_WIFI_PASSWORD);
-    unlock();
+    esp_err_t err = commit_network(CONFIG_BITBANG_WIFI_SSID, CONFIG_BITBANG_WIFI_PASSWORD);
     s.on_build = false;
     ESP_LOGI(TAG, "stored \"%s\" from the build%s", s.ssid,
              err == ESP_OK ? "" : " -- but could not save it");
@@ -452,6 +460,21 @@ static const char *reason_text(uint8_t r)
     return reason_for(r)->text;
 }
 
+/* Drop the station's network and let the disconnect event land, before
+ * pointing it somewhere else. */
+static void station_off(void)
+{
+    esp_wifi_disconnect();
+    vTaskDelay(pdMS_TO_TICKS(200));
+}
+
+/* Move the station to the build's network or the stored one (aim). */
+static void switch_station(bool build)
+{
+    station_off();
+    aim(build);
+}
+
 /*
  * Point the station at a network and see whether it works: associated, an
  * address, and the server reachable, within TRY_MS. NULL for yes, or the
@@ -464,8 +487,7 @@ static const bb_wifi_reason_t *try_network(const char *ssid, const char *pass)
 {
     s.testing = true;
     esp_timer_stop(s.retry);
-    esp_wifi_disconnect();
-    vTaskDelay(pdMS_TO_TICKS(200));     /* let the disconnect event land */
+    station_off();
 
     s.on_build = false;
     set_sta(ssid, pass);
@@ -526,9 +548,7 @@ static const bb_wifi_reason_t *try_network(const char *ssid, const char *pass)
  * when nothing is stored. */
 static void back_to_stored(void)
 {
-    esp_wifi_disconnect();
-    vTaskDelay(pdMS_TO_TICKS(200));
-    aim(s.ssid[0] == '\0');
+    switch_station(s.ssid[0] == '\0');
     s.testing = false;
     if (aimed()) {
         esp_wifi_connect();
@@ -562,10 +582,8 @@ static void apply_task(void *arg)
     const bb_wifi_reason_t *why = try_network(ssid, pass);
 
     if (why == NULL) {
-        esp_err_t err = store(ssid, pass);
+        esp_err_t err = commit_network(ssid, pass);
         lock();
-        snprintf(s.ssid, sizeof(s.ssid), "%s", ssid);
-        snprintf(s.pass, sizeof(s.pass), "%s", pass);
         /* In force but not stored is worth saying: the next boot would go back
          * to the old network, and nothing else would explain why. */
         snprintf(s.result, sizeof(s.result), "%s",
@@ -599,11 +617,7 @@ static void try_task(void *arg)
     (void) arg;
     const bb_wifi_reason_t *why = try_network(s.try_ssid, s.try_pass);
     if (why == NULL) {
-        esp_err_t err = store(s.try_ssid, s.try_pass);
-        lock();
-        snprintf(s.ssid, sizeof(s.ssid), "%s", s.try_ssid);
-        snprintf(s.pass, sizeof(s.pass), "%s", s.try_pass);
-        unlock();
+        esp_err_t err = commit_network(s.try_ssid, s.try_pass);
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "portal: on \"%s\" but could not store it: %s",
                      s.try_ssid, esp_err_to_name(err));
@@ -692,8 +706,7 @@ int bb_wifi_scan(bb_wifi_net_t *out, int max)
              * With the access point up the station only retries every
              * AP_RETRY_MS anyway; ending this attempt costs nothing, and the
              * drop it causes schedules the next. */
-            esp_wifi_disconnect();
-            vTaskDelay(pdMS_TO_TICKS(200));
+            station_off();
             err = esp_wifi_scan_start(&sc, true);
         }
         if (err != ESP_OK) {
@@ -968,9 +981,7 @@ esp_err_t bb_wifi_up(const bitbang_config_t *cfg)
             /* The handler reconnects on a drop; hold it off while the station
              * changes networks, as a test does. */
             s.testing = true;
-            esp_wifi_disconnect();
-            vTaskDelay(pdMS_TO_TICKS(200));
-            aim(!s.on_build);
+            switch_station(!s.on_build);
             s.testing = false;
             esp_wifi_connect();
         }

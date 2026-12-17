@@ -24,7 +24,6 @@
 #include "esp_timer.h"
 #include "cJSON.h"
 #include "linenoise/linenoise.h"
-#include "nvs_flash.h"
 #include "bitbang.h"
 #include "bitbang_console.h"
 #include "bitbang_settings.h"
@@ -63,12 +62,8 @@ static int cmd_version(int argc, char **argv)
     (void) argc;
     (void) argv;
     const esp_app_desc_t *d = esp_app_get_description();
-    char sha[17];
-    for (int i = 0; i < 8; i++) {
-        snprintf(sha + i * 2, 3, "%02x", d->app_elf_sha256[i]);
-    }
     printf("%s %s, built %s %s, ELF %s, IDF %s\n", d->project_name, d->version,
-           d->date, d->time, sha, d->idf_ver);
+           d->date, d->time, bitbang_build_id(), d->idf_ver);
     return 0;
 }
 
@@ -105,7 +100,7 @@ static int cmd_url(int argc, char **argv)
     (void) argc;
     (void) argv;
     printf("https://%s/%s#%s\n", CONFIG_BITBANG_SERVER, bitbang_uid(),
-           bitbang_access_code());
+           bitbang_share_code());
     return 0;
 }
 
@@ -290,11 +285,7 @@ static void on_state(bitbang_state_t state, void *user)
 
 void app_main(void)
 {
-    esp_err_t err = nvs_flash_init();
-    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_ERROR_CHECK(nvs_flash_erase());
-        ESP_ERROR_CHECK(nvs_flash_init());
-    }
+    ESP_ERROR_CHECK(bitbang_nvs_init());
 
     bitbang_config_t cfg = BITBANG_CONFIG_DEFAULT();   /* console on */
     cfg.on_state = on_state;

@@ -458,6 +458,44 @@ esp_err_t bitbang_console_crash_seen(void)
     return err;
 }
 
+cJSON *bitbang_console_crash_json(bool full)
+{
+    bitbang_console_crash_t c;
+    if (!bitbang_console_crash(&c)) {
+        return NULL;
+    }
+    cJSON *o = cJSON_CreateObject();
+    if (o == NULL) {
+        return NULL;
+    }
+    cJSON_AddNumberToObject(o, "boot", c.boot);
+    if (full) {
+        cJSON_AddNumberToObject(o, "this_boot", bitbang_console_boot());
+    }
+    cJSON_AddStringToObject(o, "reason", bitbang_console_reason_name(c.reason));
+    cJSON_AddNumberToObject(o, "uptime_ms", c.uptime_ms);
+    cJSON_AddNumberToObject(o, "in_a_row", c.in_a_row);
+    cJSON_AddBoolToObject(o, "seen", c.seen);
+    if (!full) {
+        return o;
+    }
+    cJSON_AddStringToObject(o, "app", c.app);
+    cJSON_AddStringToObject(o, "elf", c.elf);
+    size_t len = 0;
+    char *text = bitbang_console_crash_text(&len);
+    /* JSON takes a C string, so a zero byte in the log -- a binary write, a
+       corrupted line -- would end the text there. Replaced with '?', so
+       everything after it is not lost. */
+    for (size_t i = 0; text != NULL && i < len; i++) {
+        if (text[i] == '\0') {
+            text[i] = '?';
+        }
+    }
+    cJSON_AddStringToObject(o, "text", text ? text : "");
+    free(text);
+    return o;
+}
+
 const char *bitbang_console_reason_name(uint32_t reason)
 {
     switch ((esp_reset_reason_t) reason) {

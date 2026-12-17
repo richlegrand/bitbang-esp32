@@ -432,9 +432,9 @@ Limits, from NVS:
 A key that breaks these rules works on the page but is never saved, and an
 error is logged at registration.
 
-`bitbang_init` never erases NVS. The examples erase and re-initialize it
-themselves when `nvs_flash_init` reports `ESP_ERR_NVS_NO_FREE_PAGES` or
-`ESP_ERR_NVS_NEW_VERSION_FOUND`.
+`bitbang_init` never erases NVS. The examples call `bitbang_nvs_init` first,
+which erases and re-initializes it when `nvs_flash_init` reports
+`ESP_ERR_NVS_NO_FREE_PAGES` or `ESP_ERR_NVS_NEW_VERSION_FOUND`.
 
 ### When values are written
 

@@ -46,17 +46,7 @@ static esp_err_t state_get(httpd_req_t *req)
             cJSON_AddItemToObject(o, SHOWN[i], v);   /* o owns it now */
         }
     }
-    char *json = cJSON_PrintUnformatted(o);
-    cJSON_Delete(o);
-    if (json == NULL) {
-        return httpd_resp_send_500(req);
-    }
-
-    httpd_resp_set_type(req, "application/json");
-    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    esp_err_t err = httpd_resp_send(req, json, HTTPD_RESP_USE_STRLEN);
-    cJSON_free(json);
-    return err;
+    return bitbang_send_json(req, o);
 }
 
 esp_err_t landing_server_start(httpd_handle_t *out)

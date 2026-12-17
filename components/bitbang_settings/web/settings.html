@@ -3,8 +3,8 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Settings</title>
 <!--
-  The settings plugin's, listed in plugin.json beside it and served at
-  /__bitbang__/settings.html like any meta-page.
+  The settings component's, compiled into the firmware from its web/ and
+  served at /__bitbang__/settings.html like any meta-page.
 
   The device settings meta-page, which is now a wrapper. Everything that draws
   anything lives in settings-panel.js and mounts into a shadow root, so the same
@@ -15,7 +15,7 @@
   Renders whatever the device declares and knows nothing about any key. Adding a
   setting to a device needs no change here; see device-settings.md.
 
-  To iterate on it, flash the settings_demo example. It is a device whose table
+  To iterate on it, flash the settings_tour example. It is a device whose table
   declares every element of the vocabulary at once, so a rendering defect appears
   beside the cases that render correctly, and it is the only device covering
   secret, confirm, reboot, the radio hint, a readonly bool, an int with no range,

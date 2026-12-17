@@ -25,6 +25,13 @@ static struct {
 } s_tables[MAX_TABLES];
 static size_t s_table_count;
 
+/* Every setting, in registration order: table by table, row by row. A `break`
+ * leaves only the current table, so a walk that stops early returns instead. */
+#define FOR_EACH_SETTING(s)                                                   \
+    for (size_t t_ = 0; t_ < s_table_count; t_++)                             \
+        for (const bitbang_setting_t *s = s_tables[t_].settings;              \
+             s < s_tables[t_].settings + s_tables[t_].count; s++)
+
 /* Defined below registration, which is near the top because it is what a
  * reader looks for first. */
 static const bitbang_setting_t *find(const char *key);
@@ -82,7 +89,7 @@ static inline void unlock(void) { if (s_lock) xSemaphoreGiveRecursive(s_lock); }
 
 /* The same pair as plain functions, because persist.c holds this across a
  * flush and an inline one does not cross a translation unit. Wrappers rather
- * than a rename, so the eight call sites in here stay as short as what they
+ * than a rename, so the call sites in here stay as short as what they
  * are doing deserves. */
 void bb_settings_lock(void)   { lock(); }
 void bb_settings_unlock(void) { unlock(); }
@@ -179,11 +186,9 @@ esp_err_t bitbang_settings_register_component(const bitbang_setting_t *settings,
 
 static const bitbang_setting_t *find(const char *key)
 {
-    for (size_t t = 0; t < s_table_count; t++) {
-        for (size_t i = 0; i < s_tables[t].count; i++) {
-            if (strcmp(s_tables[t].settings[i].key, key) == 0) {
-                return &s_tables[t].settings[i];
-            }
+    FOR_EACH_SETTING(s) {
+        if (strcmp(s->key, key) == 0) {
+            return s;
         }
     }
     return NULL;
@@ -247,22 +252,33 @@ static const char *type_name(bitbang_setting_type_t t)
     return "str";
 }
 
-/* One entry. Only what this setting actually has: a renderer needs every
- * value it uses to be here, and nothing it does not use costs bytes. */
-/* The declaration's renderable half, as a thing a refine hook can adjust.
+/* The declaration's renderable half, as a refine hook has adjusted it now.
  *
  * Enabled and visible default true, and nothing in the declaration can say
  * otherwise -- a setting that is never editable declares `readonly`, which is a
  * different answer rendered differently. These two exist only for a condition
  * to turn off. */
-static bitbang_setting_view_t view_of(const bitbang_setting_t *s)
+static bitbang_setting_view_t refined_view(const bitbang_setting_t *s)
 {
-    return (bitbang_setting_view_t){
+    bitbang_setting_view_t v = {
         .min = s->min, .max = s->max, .step = s->step,
         .choices = s->choices,
         .name = s->name, .unit = s->unit, .render = s->render,
         .enabled = true, .why = NULL, .visible = true,
     };
+    if (s->refine != NULL) {
+        s->refine(&v);
+    }
+    return v;
+}
+
+/* A string written but not in force yet, given the value in force now. NULL
+ * when nothing is waiting, which is also when the two are the same, so the
+ * absence of `pv` on the wire says nothing is waiting. */
+static const char *pending_of(const bitbang_setting_t *s, const char *now)
+{
+    const char *pv = s->get_pending_str ? s->get_pending_str() : NULL;
+    return (pv != NULL && (now == NULL || strcmp(pv, now) != 0)) ? pv : NULL;
 }
 
 /* -- who may (bitbang-docs device-access.md) -- */
@@ -292,6 +308,8 @@ static bool row_shown(const bitbang_setting_t *s, uint64_t mask)
     return !bb_setting_writable(s) || bb_access_has(mask, access_of(s));
 }
 
+/* One entry. Only what this setting actually has: a renderer needs every
+ * value it uses to be here, and nothing it does not use costs bytes. */
 static cJSON *describe(const bitbang_setting_t *s)
 {
     cJSON *o = cJSON_CreateObject();
@@ -302,10 +320,7 @@ static cJSON *describe(const bitbang_setting_t *s)
     /* Everything below reads the view, not the declaration, so a hook that
      * moves a range or a label is honored by one code path rather than by each
      * place a property is serialized. */
-    bitbang_setting_view_t v = view_of(s);
-    if (s->refine != NULL) {
-        s->refine(&v);
-    }
+    bitbang_setting_view_t v = refined_view(s);
 
     cJSON_AddStringToObject(o, "k", s->key);
     cJSON_AddStringToObject(o, "t", type_name(s->type));
@@ -366,12 +381,8 @@ static cJSON *describe(const bitbang_setting_t *s)
         if (s->get_str) {
             const char *sv = s->get_str();
             if (sv) cJSON_AddStringToObject(o, "v", sv);
-            /* Written but not in force yet. Only when it differs, so the
-             * absence of `pv` says nothing is waiting. */
-            const char *pv = s->get_pending_str ? s->get_pending_str() : NULL;
-            if (pv && (!sv || strcmp(pv, sv) != 0)) {
-                cJSON_AddStringToObject(o, "pv", pv);
-            }
+            const char *pv = pending_of(s, sv);
+            if (pv) cJSON_AddStringToObject(o, "pv", pv);
         }
         if (s->maxlen) cJSON_AddNumberToObject(o, "maxlen", s->maxlen);
         break;
@@ -415,20 +426,17 @@ static char *build_declaration(const char *group, uint32_t version, uint64_t mas
        so entries built either side of a write would disagree with each other --
        which is the one way this document can describe a state that never was. */
     lock();
-    for (size_t t = 0; t < s_table_count; t++) {
-        for (size_t i = 0; i < s_tables[t].count; i++) {
-            const bitbang_setting_t *s = &s_tables[t].settings[i];
-            if (group != NULL &&
-                (s->group == NULL || strcmp(s->group, group) != 0)) {
-                continue;
-            }
-            if (!row_shown(s, mask)) {
-                continue;
-            }
-            cJSON *e = describe(s);
-            if (e != NULL) {
-                cJSON_AddItemToArray(arr, e);
-            }
+    FOR_EACH_SETTING(s) {
+        if (group != NULL &&
+            (s->group == NULL || strcmp(s->group, group) != 0)) {
+            continue;
+        }
+        if (!row_shown(s, mask)) {
+            continue;
+        }
+        cJSON *e = describe(s);
+        if (e != NULL) {
+            cJSON_AddItemToArray(arr, e);
         }
     }
     unlock();
@@ -459,9 +467,6 @@ static char *fail(int *status, int code, const char *key, const char *msg)
     return reply(status, code, o);
 }
 
-/* The reply carries the value the device holds now, which is not always the
- * value that was sent: a setter may quantize within the range. A caller
- * displays what comes back rather than what it sent, or the two drift. */
 /* The current value, in its own type. NULL for an ACTION, which has none. */
 static cJSON *value_of(const bitbang_setting_t *s)
 {
@@ -490,6 +495,9 @@ cJSON *bitbang_settings_get(const char *key)
     return s ? value_of(s) : NULL;
 }
 
+/* The reply carries the value the device holds now, which is not always the
+ * value that was sent: a setter may quantize within the range. A caller
+ * displays what comes back rather than what it sent, or the two drift. */
 static char *ok_value(int *status, const bitbang_setting_t *s)
 {
     cJSON *o = cJSON_CreateObject();
@@ -507,12 +515,9 @@ static char *ok_value(int *status, const bitbang_setting_t *s)
        Without it the page took the reply's `v` as the answer, dropped the
        pending value it had, and showed the old network in the field until
        its next poll put it back. */
-    if (s->type == BITBANG_SETTING_STR && s->get_pending_str != NULL) {
-        const char *sv = s->get_str ? s->get_str() : NULL;
-        const char *pv = s->get_pending_str();
-        if (pv && (!sv || strcmp(pv, sv) != 0)) {
-            cJSON_AddStringToObject(o, "pv", pv);
-        }
+    if (s->type == BITBANG_SETTING_STR) {
+        const char *pv = pending_of(s, cJSON_GetStringValue(v));
+        if (pv) cJSON_AddStringToObject(o, "pv", pv);
     }
 
     /* An action still running when it answered. Asked of refine now, after
@@ -520,8 +525,7 @@ static char *ok_value(int *status, const bitbang_setting_t *s)
        busy from this reply on, rather than learn it from a fetch that, for
        Wi-Fi's Apply, races the device leaving the network. */
     if (s->type == BITBANG_SETTING_ACTION && s->refine != NULL) {
-        bitbang_setting_view_t view = view_of(s);
-        s->refine(&view);
+        bitbang_setting_view_t view = refined_view(s);
         if (view.busy) {
             cJSON_AddBoolToObject(o, "busy", true);
             if (view.why != NULL) cJSON_AddStringToObject(o, "why", view.why);
@@ -591,10 +595,7 @@ static esp_err_t dispatch_value(const bitbang_setting_t *s, const cJSON *v,
      * A setting that genuinely must refuse is the author's call and the author's
      * line to write: return ESP_ERR_INVALID_STATE from the setter, which the
      * HTTP door answers with 409. */
-    bitbang_setting_view_t view = view_of(s);
-    if (s->refine != NULL) {
-        s->refine(&view);
-    }
+    bitbang_setting_view_t view = refined_view(s);
 
     switch (s->type) {
     case BITBANG_SETTING_ACTION:
@@ -696,41 +697,36 @@ cJSON *bitbang_settings_export(void)
     }
     /* One moment, for the same reason a declaration is. */
     lock();
-    for (size_t t = 0; t < s_table_count; t++) {
-        for (size_t i = 0; i < s_tables[t].count; i++) {
-            const bitbang_setting_t *s = &s_tables[t].settings[i];
+    FOR_EACH_SETTING(s) {
+        /* Readonly values are in, even though import cannot use them. An
+           export is a record as much as a restore point: the URL and the
+           firmware it was running are the context that makes the writable
+           half worth reading. Import knows to expect them and does not count
+           them as skipped.
 
-            /* Readonly values are in, even though import cannot use them.
-               An export is a record as much as a restore point: the URL and
-               the firmware it was running are the context that makes the
-               writable half worth reading. Import knows to expect them and
-               does not count them as skipped.
-
-               A verb stays out. It has no value, so there is nothing to
-               record and nothing to restore. */
-            if (s->type == BITBANG_SETTING_ACTION) {
-                continue;
-            }
-            /* Never a secret: "an export cannot carry a credential" is a
-               property worth stating where it is relied on. */
-            if (s->secret) {
-                continue;
-            }
-            /* Nor a value this module doesn't keep, or one that moves by
-               itself. The first is its owner's, kept its owner's way: the
-               Wi-Fi network, which bb_wifi.c stores once it has worked. The
-               second is a reading of the moment -- signal, uptime, the
-               network joined -- not part of how a device is set up. Together
-               they keep Wi-Fi out entirely, so a file copied between boards
-               is the same file whatever network made it; getting a board on
-               a network is the installer's step. */
-            if (s->no_save || s->live) {
-                continue;
-            }
-            cJSON *v = value_of(s);
-            if (v != NULL) {
-                cJSON_AddItemToObject(o, s->key, v);
-            }
+           A verb stays out. It has no value, so there is nothing to record
+           and nothing to restore. */
+        if (s->type == BITBANG_SETTING_ACTION) {
+            continue;
+        }
+        /* Never a secret: "an export cannot carry a credential" is a property
+           worth stating where it is relied on. */
+        if (s->secret) {
+            continue;
+        }
+        /* Nor a value this module doesn't keep, or one that moves by itself.
+           The first is its owner's, kept its owner's way: the Wi-Fi network,
+           which bb_wifi.c stores once it has worked. The second is a reading
+           of the moment -- signal, uptime, the network joined -- not part of
+           how a device is set up. Together they keep Wi-Fi out entirely, so a
+           file copied between boards is the same file whatever network made
+           it; getting a board on a network is the installer's step. */
+        if (s->no_save || s->live) {
+            continue;
+        }
+        cJSON *v = value_of(s);
+        if (v != NULL) {
+            cJSON_AddItemToObject(o, s->key, v);
         }
     }
     unlock();
@@ -750,43 +746,38 @@ esp_err_t bitbang_settings_import(const cJSON *doc, int *applied, int *skipped)
        sequence where one setting affects what another will accept. Walking
        the declaration also means an unknown key in the document is never
        reached, which is the skip it should be. */
-    for (size_t t = 0; t < s_table_count; t++) {
-        for (size_t i = 0; i < s_tables[t].count; i++) {
-            const bitbang_setting_t *s = &s_tables[t].settings[i];
+    FOR_EACH_SETTING(s) {
+        /* Explicitly, not by absence. A round-tripped export carries no
+           actions, but a hand-edited or hostile document can name one, and an
+           import that ran factory_reset because it appeared as a key would be
+           indefensible. */
+        if (s->type == BITBANG_SETTING_ACTION) {
+            continue;
+        }
 
-            /* Explicitly, not by absence. A round-tripped export carries no
-               actions, but a hand-edited or hostile document can name one,
-               and an import that ran factory_reset because it appeared as a
-               key would be indefensible. */
-            if (s->type == BITBANG_SETTING_ACTION) {
-                continue;
-            }
+        const cJSON *v = cJSON_GetObjectItem(doc, s->key);
+        if (v == NULL) {
+            continue;               /* absent: left as it is */
+        }
 
-            const cJSON *v = cJSON_GetObjectItem(doc, s->key);
-            if (v == NULL) {
-                continue;               /* absent: left as it is */
-            }
+        /* Readonly keys are expected, not anomalies. Export carries them on
+           purpose, so counting them as skipped would report "6 applied, 5
+           skipped" on a clean round trip and read as damage. */
+        if (!bb_setting_writable(s)) {
+            expected++;
+            continue;
+        }
 
-            /* Readonly keys are expected, not anomalies. Export carries them
-               on purpose, so counting them as skipped would report "6
-               applied, 5 skipped" on a clean round trip and read as damage. */
-            if (!bb_setting_writable(s)) {
-                expected++;
-                continue;
-            }
-
-            /* Refusals are skips, not failures. A range that narrowed
-               between firmwares makes a once-valid value invalid, which is
-               information rather than a reason to discard the rest of the
-               document -- and nothing can be rolled back once a setter has
-               touched hardware. */
-            esp_err_t rc = bb_setting_apply(s, v, err, sizeof(err));
-            if (rc == ESP_OK) {
-                ok++;
-            } else {
-                ESP_LOGW(TAG, "import %s: %s", s->key,
-                         err[0] ? err : esp_err_to_name(rc));
-            }
+        /* Refusals are skips, not failures. A range that narrowed between
+           firmwares makes a once-valid value invalid, which is information
+           rather than a reason to discard the rest of the document -- and
+           nothing can be rolled back once a setter has touched hardware. */
+        esp_err_t rc = bb_setting_apply(s, v, err, sizeof(err));
+        if (rc == ESP_OK) {
+            ok++;
+        } else {
+            ESP_LOGW(TAG, "import %s: %s", s->key,
+                     err[0] ? err : esp_err_to_name(rc));
         }
     }
 
@@ -827,6 +818,28 @@ cJSON *bb_setting_text_as_value(const bitbang_setting_t *s, const char *text)
     default:
         return NULL;            /* a verb has no value to go back to */
     }
+}
+
+/* And back: a value as the text a setting keeps -- true or false, a whole
+ * number, or the string. The one formatter for a value being saved and for a
+ * preset kept before its setting is declared. */
+int bb_value_text(const cJSON *v, char *buf, size_t n)
+{
+    if (cJSON_IsBool(v)) {
+        return snprintf(buf, n, "%s", cJSON_IsTrue(v) ? "true" : "false");
+    }
+    if (cJSON_IsNumber(v) && v->valuedouble == (double) (long) v->valuedouble) {
+        return snprintf(buf, n, "%ld", (long) v->valuedouble);
+    }
+    if (cJSON_IsString(v)) {
+        return snprintf(buf, n, "%s", v->valuestring);
+    }
+    return -1;
+}
+
+cJSON *bb_setting_value(const bitbang_setting_t *s)
+{
+    return value_of(s);
 }
 
 static esp_err_t reset_one(const bitbang_setting_t *s, char *err, size_t errlen)
@@ -870,27 +883,24 @@ static esp_err_t reset_rows(const char *group, uint64_t mask)
 {
     char err[BITBANG_SETTINGS_ERR_MAX] = "";
     int n = 0;
-    for (size_t t = 0; t < s_table_count; t++) {
-        for (size_t i = 0; i < s_tables[t].count; i++) {
-            const bitbang_setting_t *s = &s_tables[t].settings[i];
-            /* A fact about the board, not a preference: see `config`. */
-            if (default_of(s) == NULL || s->config) {
-                continue;
-            }
-            if (!bb_access_has(mask, see_of(s)) || !bb_access_has(mask, access_of(s))) {
-                continue;
-            }
-            if (group != NULL &&
-                (s->group == NULL || strcmp(s->group, group) != 0)) {
-                continue;
-            }
-            esp_err_t rc = reset_one(s, err, sizeof(err));
-            if (rc == ESP_OK) {
-                n++;
-            } else {
-                ESP_LOGW(TAG, "reset %s: %s", s->key,
-                         err[0] ? err : esp_err_to_name(rc));
-            }
+    FOR_EACH_SETTING(s) {
+        /* A fact about the board, not a preference: see `config`. */
+        if (default_of(s) == NULL || s->config) {
+            continue;
+        }
+        if (!bb_access_has(mask, see_of(s)) || !bb_access_has(mask, access_of(s))) {
+            continue;
+        }
+        if (group != NULL &&
+            (s->group == NULL || strcmp(s->group, group) != 0)) {
+            continue;
+        }
+        esp_err_t rc = reset_one(s, err, sizeof(err));
+        if (rc == ESP_OK) {
+            n++;
+        } else {
+            ESP_LOGW(TAG, "reset %s: %s", s->key,
+                     err[0] ? err : esp_err_to_name(rc));
         }
     }
     ESP_LOGI(TAG, "reset %d setting%s in %s", n, n == 1 ? "" : "s",
@@ -939,23 +949,14 @@ esp_err_t bitbang_settings_preset(const char *key, const cJSON *value,
      * Checked against the declaration then, through the front door, as any
      * saved value is. */
     char text[BB_STORE_VALUE_MAX];
-    int len;
-    if (cJSON_IsBool(value)) {
-        len = snprintf(text, sizeof(text), "%s", cJSON_IsTrue(value) ? "true" : "false");
-    } else if (cJSON_IsNumber(value)) {
-        double d = value->valuedouble;
-        if (d != (double) (long) d) {
-            snprintf(err, errlen, "expected a whole number");
-            return ESP_ERR_INVALID_ARG;
-        }
-        len = snprintf(text, sizeof(text), "%ld", (long) d);
-    } else if (cJSON_IsString(value)) {
-        len = snprintf(text, sizeof(text), "%s", value->valuestring);
-    } else {
-        snprintf(err, errlen, "expected a number, true or false, or text");
+    int len = bb_value_text(value, text, sizeof(text));
+    if (len < 0) {
+        snprintf(err, errlen, cJSON_IsNumber(value)
+                 ? "expected a whole number"
+                 : "expected a number, true or false, or text");
         return ESP_ERR_INVALID_ARG;
     }
-    if (len < 0 || len >= (int) sizeof(text)) {
+    if (len >= (int) sizeof(text)) {
         snprintf(err, errlen, "too long to keep");
         return ESP_ERR_INVALID_ARG;
     }
@@ -1021,26 +1022,51 @@ static char *apply(const cJSON *req, uint64_t mask, int *status)
 
 /* -- the entry point -- */
 
-/* Only ?g= is understood, and only its first value. Anything else is ignored
- * rather than rejected: a query string is not a place to be strict. */
+bool bitbang_query_param(const char *query, const char *name,
+                         const char **val, size_t *len)
+{
+    if (query == NULL || name == NULL) {
+        return false;
+    }
+    size_t n = strlen(name);
+    for (const char *p = query; p != NULL; p = strchr(p, '&')) {
+        if (*p == '&') p++;
+        if (strncmp(p, name, n) != 0 ||
+            (p[n] != '\0' && p[n] != '&' && p[n] != '=')) {
+            continue;
+        }
+        const char *v = p[n] == '=' ? p + n + 1 : p + n;
+        if (val != NULL) *val = v;
+        if (len != NULL) *len = strcspn(v, "&");
+        return true;
+    }
+    return false;
+}
+
+/* A bare flag in the query, as in "?reset" or "?reset&g=Camera". */
+static bool has_flag(const char *query, const char *name)
+{
+    return bitbang_query_param(query, name, NULL, NULL);
+}
+
+/* ?g=, the one tab to describe. Anything else in the query is ignored rather
+ * than rejected: a query string is not a place to be strict. */
 static const char *group_from_query(const char *query, char *buf, size_t len)
 {
-    if (query == NULL) {
+    const char *p;
+    size_t n;
+    if (!bitbang_query_param(query, "g", &p, &n)) {
         return NULL;
     }
-    const char *p = strstr(query, "g=");
-    if (p == NULL || (p != query && p[-1] != '&')) {
-        return NULL;
-    }
-    p += 2;
+    const char *end = p + n;
     size_t i = 0;
-    while (*p && *p != '&' && i + 1 < len) {
+    while (p < end && i + 1 < len) {
         /* Tab labels are ordinary text and travel percent-encoded. Only the
          * two escapes a label realistically produces are decoded. */
         if (*p == '+') {
             buf[i++] = ' '; p++;
-        } else if (p[0] == '%' && isxdigit((unsigned char) p[1]) &&
-                                  isxdigit((unsigned char) p[2])) {
+        } else if (p + 2 < end && p[0] == '%' && isxdigit((unsigned char) p[1]) &&
+                                                 isxdigit((unsigned char) p[2])) {
             char hex[3] = { p[1], p[2], 0 };
             buf[i++] = (char) strtol(hex, NULL, 16);
             p += 3;
@@ -1050,47 +1076,6 @@ static const char *group_from_query(const char *query, char *buf, size_t len)
     }
     buf[i] = '\0';
     return (i > 0) ? buf : NULL;
-}
-
-/* "?rev=47" -- a pointer at the digits, or NULL. No buffer, because the caller
- * parses the number immediately; nothing here outlives the call.
- *
- * Matched from the start of a parameter, the way has_flag is, so a tab whose
- * name happens to contain "rev=" cannot be mistaken for one.
- *
- * Called rev rather than v because a write's reply is a flat object that
- * already uses "v" for the setting's value. Two keys spelled alike in one
- * object is legal JSON that every parser resolves silently, and the wrong one
- * wins -- this had the collision in it for about ten minutes. */
-static const char *version_from_query(const char *query)
-{
-    if (query == NULL) {
-        return NULL;
-    }
-    for (const char *p = query; p != NULL; p = strchr(p, '&')) {
-        if (*p == '&') p++;
-        if (strncmp(p, "rev=", 4) == 0) {
-            return p + 4;
-        }
-    }
-    return NULL;
-}
-
-/* A bare flag in the query, as in "?reset" or "?reset&g=Camera". Matched on a
- * whole parameter so "g=export" is not mistaken for one. */
-static bool has_flag(const char *query, const char *name)
-{
-    if (query == NULL) {
-        return false;
-    }
-    size_t n = strlen(name);
-    for (const char *p = query; p != NULL; p = strchr(p, '&')) {
-        if (*p == '&') p++;
-        if (strncmp(p, name, n) == 0 && (p[n] == '\0' || p[n] == '&' || p[n] == '=')) {
-            return true;
-        }
-    }
-    return false;
 }
 
 char *bitbang_settings_handle(const char *method, const char *query,
@@ -1177,8 +1162,8 @@ char *bitbang_settings_handle(const char *method, const char *query,
         return reply(status, 200, o);
     }
 
-    /* Read before anything is built, and before the ?v= comparison, so both the
-       answer and the stamp describe the same moment. See build_declaration. */
+    /* Read before anything is built, and before the ?rev= comparison, so both
+       the answer and the stamp describe the same moment. See build_declaration. */
     uint32_t version = s_version;
 
     /* "I already have version N." When that is still the version, the reply is
@@ -1191,9 +1176,13 @@ char *bitbang_settings_handle(const char *method, const char *query,
        browser, service worker, data channel, device, with no cache in between
        to understand it -- while a header would need this function to see and
        return headers, which it cannot, and an empty-bodied 304 would be a new
-       case for the SWSP response path. Ten bytes against two mechanisms. */
-    const char *vq = version_from_query(query);
-    if (vq != NULL) {
+       case for the SWSP response path. Ten bytes against two mechanisms.
+
+       Called rev rather than v because a write's reply is a flat object that
+       already uses "v" for the setting's value, and two keys spelled alike in
+       one object is legal JSON that every parser resolves silently. */
+    const char *vq = NULL;
+    if (bitbang_query_param(query, "rev", &vq, NULL)) {
         char *end = NULL;
         unsigned long have = strtoul(vq, &end, 10);
         if (end != vq && have == (unsigned long) version) {

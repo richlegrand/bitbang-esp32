@@ -1,9 +1,12 @@
 /*
- * SWSP <-> loopback HTTP bridge. See bitbang_httpd.h for why.
+ * The SWSP side of the bridge, and everything under /__bitbang/. See
+ * bitbang_httpd.h for the modes.
  *
  * One SWSP stream becomes one HTTP request. The data-channel task only ever
- * enqueues; a worker does the request, because esp_http_client blocks and a
- * streaming response does not end until the client goes away.
+ * enqueues; a worker takes it from there. Reserved paths are answered on the
+ * worker in every mode. Anything else goes to bitbang_httpd_direct.c (DIRECT),
+ * through esp_http_client to the local server (LOOPBACK), or nowhere
+ * (RESERVED_ONLY).
  */
 
 #include <string.h>
@@ -28,18 +31,10 @@
 
 static const char *TAG = "bitbang_httpd";
 
-#define SWSP_HEADER        8
-#define SWSP_FLAG_SYN      0x0001
-#define SWSP_FLAG_MORE     0x0002
-#define SWSP_FLAG_FIN      0x0004
-#define SWSP_FLAG_DAT      0x0000
-
-/* Concurrent bridged requests. Dropped to 1 while chasing what turned out
- * to be the SCTP MTU: four workers produced 2KB frames that fragmented and
- * were discarded, which looked like a concurrency bug and was not. Sends
- * are serialised through the sender task regardless, which is what the
- * shared spa struct in sctpSessionWriteMessage actually requires. */
-/* Sized per mode, because a worker is held for very different spans in each.
+/* Concurrent bridged requests, sized per mode, because a worker is held for
+ * very different spans in each. Sends are serialised through the sender task
+ * whatever the count, which is what the shared spa struct in
+ * sctpSessionWriteMessage requires.
  *
  * LOOPBACK runs the whole request through esp_http_client on the worker, and
  * a streaming response does not end until the client goes away -- so one
@@ -51,12 +46,9 @@ static const char *TAG = "bitbang_httpd";
  * httpd's own task. A worker is held only while a request body arrives, so
  * the count has to cover concurrent uploads and nothing else. Two, because an
  * OTA POST holds one for the whole image and something else should still be
- * able to reach the settings page while that runs.
- *
- * Four in DIRECT was 32 KB of internal RAM reserved at init, held whether or
- * not anything ever connected, for a requirement that mode does not have --
- * the largest single claim on the scarce pool. Measured peak concurrency in
- * DIRECT was 1.
+ * able to reach the settings page while that runs. More would each hold
+ * DEFAULT_STACK of internal RAM from init on, whether or not anything ever
+ * connects, for concurrency that mode does not have: measured, its peak was 1.
  *
  * RESERVED_ONLY runs the reserved handlers on the worker and nothing else, so
  * it wants what DIRECT wants and for the same reason: an OTA POST holds one for
@@ -221,38 +213,22 @@ struct resp_ctx {
 static esp_err_t on_client_event(esp_http_client_event_t *evt)
 {
     struct resp_ctx *r = (struct resp_ctx *) evt->user_data;
-    if (evt->event_id == HTTP_EVENT_ON_HEADER && r != NULL && r->headers != NULL) {
-        /* Hop-by-hop headers describe the loopback connection, not the
-         * response, and SWSP does its own framing. Passing them through
-         * would tell the browser to expect a transfer encoding that is no
-         * longer there. */
-        if (strcasecmp(evt->header_key, "Transfer-Encoding") != 0 &&
-            strcasecmp(evt->header_key, "Connection") != 0 &&
-            strcasecmp(evt->header_key, "Keep-Alive") != 0) {
-            bitbang_httpd_add_header(r->headers, evt->header_key, evt->header_value);
-        }
+    if (evt->event_id == HTTP_EVENT_ON_HEADER && r != NULL && r->headers != NULL &&
+        !bitbang_httpd_hop_by_hop(evt->header_key)) {
+        bitbang_httpd_add_header(r->headers, evt->header_key, evt->header_value);
     }
     return ESP_OK;
 }
 
+/* The response head. Takes `headers`, NULL or not. */
 static int send_response_syn(stream_t *s, int status, cJSON *headers)
 {
-    cJSON *meta = cJSON_CreateObject();
-    if (meta == NULL) {
-        return -1;
-    }
-    cJSON_AddNumberToObject(meta, "status", status);
-    cJSON_AddItemToObject(meta, "headers", headers);   /* meta takes ownership */
+    return bitbang_httpd_send_head(s->peer_id, s->dc, s->stream, status, headers);
+}
 
-    char *s_meta = cJSON_PrintUnformatted(meta);
-    cJSON_Delete(meta);
-    if (s_meta == NULL) {
-        return -1;
-    }
-    int rc = bitbang_swsp_send_frame(s->peer_id, s->dc, s->stream,
-                                     SWSP_FLAG_SYN, s_meta, strlen(s_meta));
-    cJSON_free(s_meta);
-    return rc;
+static void send_fin(stream_t *s)
+{
+    bitbang_swsp_send_frame(s->peer_id, s->dc, s->stream, BB_SWSP_FIN, "", 0);
 }
 
 /* A response body, as DAT frames of at most BITBANG_SWSP_BODY_MAX. */
@@ -261,7 +237,7 @@ static int send_body(stream_t *s, const char *body, size_t len)
     while (len > 0) {
         size_t n = len < BITBANG_SWSP_BODY_MAX ? len : BITBANG_SWSP_BODY_MAX;
         int rc = bitbang_swsp_send_frame(s->peer_id, s->dc, s->stream,
-                                         SWSP_FLAG_DAT, body, n);
+                                         BB_SWSP_DAT, body, n);
         if (rc != 0) {
             return rc;
         }
@@ -271,17 +247,38 @@ static int send_body(stream_t *s, const char *body, size_t len)
     return 0;
 }
 
-static void send_error(stream_t *s, int status, const char *msg)
+/* A whole response: head, body, end. The body and the FIN follow only a head
+ * that went out, since a stream that never started has nothing to end. */
+static void reply(stream_t *s, int status, const char *type,
+                  const char *body, size_t len)
 {
     cJSON *h = cJSON_CreateObject();
     if (h != NULL) {
-        cJSON_AddStringToObject(h, "Content-Type", "text/plain; charset=utf-8");
+        cJSON_AddStringToObject(h, "Content-Type", type);
     }
     if (send_response_syn(s, status, h) == 0) {
-        send_body(s, msg, strlen(msg));
-        bitbang_swsp_send_frame(s->peer_id, s->dc, s->stream,
-                                SWSP_FLAG_FIN, "", 0);
+        send_body(s, body, len);
+        send_fin(s);
     }
+}
+
+static void send_error(stream_t *s, int status, const char *msg)
+{
+    reply(s, status, "text/plain; charset=utf-8", msg, strlen(msg));
+}
+
+/* `body` as JSON, or a 500 when it is NULL or will not print. The caller
+ * still owns it. */
+static void reply_json(stream_t *s, int status, const cJSON *body)
+{
+    char *out = body ? cJSON_PrintUnformatted(body) : NULL;
+    if (out == NULL) {
+        send_error(s, 500, "bitbang: out of memory\n");
+        return;
+    }
+    /* In frames of BITBANG_SWSP_BODY_MAX: a crash excerpt is up to 16 KB. */
+    reply(s, status, "application/json", out, strlen(out));
+    cJSON_free(out);
 }
 
 /* -- the worker -- */
@@ -293,12 +290,8 @@ static void copy_request_headers(esp_http_client_handle_t c, stream_t *s)
     }
     const cJSON *h = NULL;
     cJSON_ArrayForEach(h, s->headers) {
-        if (h->string == NULL || !cJSON_IsString(h)) {
-            continue;
-        }
-        /* Host is set from the URL; letting the browser's Host through would
-         * name a machine this request is not going to. */
-        if (strcasecmp(h->string, "Host") == 0) {
+        if (h->string == NULL || !cJSON_IsString(h) ||
+            bitbang_httpd_skip_request_header(h->string)) {
             continue;
         }
         esp_http_client_set_header(c, h->string, cJSON_GetStringValue(h));
@@ -384,7 +377,7 @@ static int write_request_body(esp_http_client_handle_t c, stream_t *s)
         struct body_chunk chunk;
         chunk_rc_t rc = next_chunk(s, &chunk);
         if (rc == CHUNK_END) {
-            ESP_LOGI(TAG, "stream %u: wrote %u body bytes",
+            ESP_LOGD(TAG, "stream %u: wrote %u body bytes",
                      (unsigned) s->stream, (unsigned) total);
             return 0;
         }
@@ -430,8 +423,6 @@ static bool refused(stream_t *s, uint64_t need, const char *what)
  * answer is only about themselves. */
 #define BITBANG_ACCESS_PATH "/__bitbang/access"
 
-static void reply_json(stream_t *s, int status, cJSON *body);
-
 static void serve_access(stream_t *s)
 {
     char names[200];
@@ -451,26 +442,19 @@ static void serve_access(stream_t *s)
  * whole point of a bounded buffer is not to need a second one the same size.
  * A DAT frame per chunk is what every other body on this bridge does.
  *
- * This is the history only, and it ends. Live output needs a stream that stays
- * open, which is the next piece of work -- a viewer is expected to take this
- * backlog and then follow. */
+ * This is the history only, and it ends. Live output is the console stream's
+ * (console_stream.c), a SYN of type "console" that on_syn hands over. */
 static void serve_console_backlog(stream_t *s, const char *query)
 {
-    uint64_t head  = bitbang_console_head();
-    uint64_t first = bitbang_console_first();
-
     /* ?tail=N caps how far back to go. Absent means everything retained. */
-    uint64_t tail = head - first;
-    if (query != NULL) {
-        const char *t = strstr(query, "tail=");
-        if (t != NULL && (t == query || t[-1] == '&')) {
-            uint64_t n = strtoull(t + 5, NULL, 10);
-            if (n < tail) {
-                tail = n;
-            }
-        }
+    uint64_t tail = UINT64_MAX;
+    const char *t;
+    size_t tlen;
+    if (bitbang_query_param(query, "tail", &t, &tlen) && tlen > 0) {
+        tail = strtoull(t, NULL, 10);
     }
-    uint64_t cursor = head - tail;
+    uint64_t head;
+    uint64_t cursor = bitbang_console_tail_cursor(tail, &head, NULL);
 
     cJSON *h = cJSON_CreateObject();
     if (h != NULL) {
@@ -493,47 +477,24 @@ static void serve_console_backlog(stream_t *s, const char *query)
             break;
         }
         if (bitbang_swsp_send_frame(s->peer_id, s->dc, s->stream,
-                                    SWSP_FLAG_DAT, buf, n) != 0) {
+                                    BB_SWSP_DAT, buf, n) != 0) {
             break;
         }
         total += n;
     }
-    bitbang_swsp_send_frame(s->peer_id, s->dc, s->stream, SWSP_FLAG_FIN, "", 0);
+    send_fin(s);
     ESP_LOGI(TAG, "stream %u: console backlog, %u bytes to seq %llu",
              (unsigned) s->stream, (unsigned) total, (unsigned long long) head);
 }
-#endif /* CONFIG_BITBANG_CONSOLE */
 
-/* GET or POST /__bitbang/console/crash -- the saved crash.
+/* GET or POST /__bitbang/console/crash -- the saved crash, for a session with
+ * BB_ACCESS_CONSOLE (the caller checks).
  *
  * GET: its description and the excerpt, as JSON, or 404 when none is saved.
- * POST {"seen":true}: someone has looked, so the boot-time notice stops. Today
- * anyone with the access code may; once viewer and admin links exist it is an
- * admin's (device-access.md). */
-static void reply_json(stream_t *s, int status, cJSON *body)
-{
-    char *out = body ? cJSON_PrintUnformatted(body) : NULL;
-    if (out == NULL) {
-        send_error(s, 500, "bitbang: out of memory\n");
-        return;
-    }
-    cJSON *h = cJSON_CreateObject();
-    if (h != NULL) {
-        cJSON_AddStringToObject(h, "Content-Type", "application/json");
-    }
-    if (send_response_syn(s, status, h) == 0) {
-        /* In frames of BITBANG_SWSP_BODY_MAX: an excerpt is up to 16 KB. */
-        send_body(s, out, strlen(out));
-        bitbang_swsp_send_frame(s->peer_id, s->dc, s->stream, SWSP_FLAG_FIN, "", 0);
-    }
-    cJSON_free(out);
-}
-
-#if CONFIG_BITBANG_CONSOLE
+ * POST {"seen":true}: someone has looked, so the boot-time notice stops. */
 static void serve_console_crash(stream_t *s)
 {
-    bitbang_console_crash_t c;
-    if (!bitbang_console_crash(&c)) {
+    if (!bitbang_console_crash(NULL)) {
         send_error(s, 404, "bitbang: no crash saved\n");
         return;
     }
@@ -559,29 +520,7 @@ static void serve_console_crash(stream_t *s)
         send_error(s, 405, "bitbang: GET or POST\n");
         return;
     }
-    size_t len = 0;
-    char *text = bitbang_console_crash_text(&len);
-    cJSON *out = cJSON_CreateObject();
-    if (out != NULL) {
-        cJSON_AddNumberToObject(out, "boot", c.boot);
-        cJSON_AddNumberToObject(out, "this_boot", bitbang_console_boot());
-        cJSON_AddStringToObject(out, "reason", bitbang_console_reason_name(c.reason));
-        cJSON_AddNumberToObject(out, "uptime_ms", c.uptime_ms);
-        cJSON_AddNumberToObject(out, "in_a_row", c.in_a_row);
-        cJSON_AddBoolToObject(out, "seen", c.seen);
-        cJSON_AddStringToObject(out, "app", c.app);
-        cJSON_AddStringToObject(out, "elf", c.elf);
-        /* JSON takes a C string, so a zero byte in the log -- a binary write,
-           a corrupted line -- would end the text there. Replaced with '?',
-           so everything after it is not lost. */
-        for (size_t i = 0; text != NULL && i < len; i++) {
-            if (text[i] == '\0') {
-                text[i] = '?';
-            }
-        }
-        cJSON_AddStringToObject(out, "text", text ? text : "");
-    }
-    free(text);
+    cJSON *out = bitbang_console_crash_json(true);
     reply_json(s, 200, out);
     cJSON_Delete(out);
 }
@@ -600,15 +539,7 @@ static void serve_ota_status(stream_t *s)
         send_error(s, 500, "bitbang: out of memory\n");
         return;
     }
-
-    cJSON *h = cJSON_CreateObject();
-    if (h != NULL) {
-        cJSON_AddStringToObject(h, "Content-Type", "application/json");
-    }
-    if (send_response_syn(s, 200, h) == 0 && body != NULL) {
-        send_body(s, body, strlen(body));
-    }
-    bitbang_swsp_send_frame(s->peer_id, s->dc, s->stream, SWSP_FLAG_FIN, "", 0);
+    reply(s, 200, "application/json", body, strlen(body));
     cJSON_free(body);
 }
 
@@ -689,18 +620,8 @@ static void serve_ota(stream_t *s)
             cJSON_AddStringToObject(o, "error", detail[0] ? detail : esp_err_to_name(err));
         }
     }
-    char *body = o ? cJSON_PrintUnformatted(o) : NULL;
+    reply_json(s, err == ESP_OK ? 200 : 400, o);
     cJSON_Delete(o);
-
-    cJSON *h = cJSON_CreateObject();
-    if (h != NULL) {
-        cJSON_AddStringToObject(h, "Content-Type", "application/json");
-    }
-    if (send_response_syn(s, err == ESP_OK ? 200 : 400, h) == 0 && body != NULL) {
-        send_body(s, body, strlen(body));
-    }
-    bitbang_swsp_send_frame(s->peer_id, s->dc, s->stream, SWSP_FLAG_FIN, "", 0);
-    cJSON_free(body);
 
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "ota: %s", detail[0] ? detail : esp_err_to_name(err));
@@ -729,12 +650,12 @@ static void serve_ota(stream_t *s)
 #define MAX_WEB 8
 
 static struct {
-    bitbang_httpd_web_fn find[MAX_WEB];
-    int                  count;
-    char                 build[17];   /* 16 hex digits over every table's */
+    bitbang_web_fn find[MAX_WEB];
+    int            count;
+    char           build[17];   /* 16 hex digits over every table's */
 } s_web;
 
-esp_err_t bitbang_httpd_add_web(bitbang_httpd_web_fn find, const char *build)
+esp_err_t bitbang_httpd_add_web(bitbang_web_fn find, const char *build)
 {
     if (find == NULL || build == NULL) {
         return ESP_ERR_INVALID_ARG;
@@ -810,7 +731,7 @@ static void serve_web(stream_t *s, const char *name, size_t name_len, const web_
     if (!fresh && strcasecmp(s->method, "GET") == 0) {
         send_body(s, (const char *) f->data, f->len);
     }
-    bitbang_swsp_send_frame(s->peer_id, s->dc, s->stream, SWSP_FLAG_FIN, "", 0);
+    send_fin(s);
     ESP_LOGD(TAG, "stream %u: %s %.*s -> %d, %u bytes%s",
              (unsigned) s->stream, s->method, (int) name_len, name,
              fresh ? 304 : 200, fresh ? 0u : (unsigned) f->len,
@@ -955,15 +876,7 @@ static bool serve_reserved(stream_t *s)
         send_error(s, status, "bitbang: out of memory\n");
         return true;
     }
-    cJSON *h = cJSON_CreateObject();
-    if (h != NULL) {
-        cJSON_AddStringToObject(h, "Content-Type", "application/json");
-    }
-    if (send_response_syn(s, status, h) == 0) {
-        send_body(s, out, strlen(out));
-        bitbang_swsp_send_frame(s->peer_id, s->dc, s->stream,
-                                SWSP_FLAG_FIN, "", 0);
-    }
+    reply(s, status, "application/json", out, strlen(out));
     ESP_LOGD(TAG, "stream %u: %s %s -> %d, %u bytes",
              (unsigned) s->stream, s->method, path, status,
              (unsigned) strlen(out));
@@ -971,53 +884,33 @@ static bool serve_reserved(stream_t *s)
     return true;
 }
 
-static void do_request(stream_t *s)
+/* DIRECT hands the request to httpd with no socket in between. The body is
+ * always collected first, since the request has to be complete before the
+ * session is injected. */
+static void do_direct(stream_t *s)
+{
+    uint8_t *body = NULL;
+    size_t body_len = 0;
+    if (s->body_q != NULL) {
+        body = collect_body(s, &body_len);
+        if (body == NULL && body_len != 0) {
+            send_error(s, 400, "bridge: could not read the request body\n");
+            return;
+        }
+    }
+    if (bitbang_httpd_direct_submit(s->peer_id, s->dc, s->stream,
+                                    s->method, s->path, s->headers,
+                                    body, body_len, s->t0) != 0) {
+        send_error(s, 503, "bridge: could not submit the request\n");
+    }
+    free(body);
+}
+
+/* LOOPBACK makes the request to the local server over TCP with
+ * esp_http_client, on this worker, and relays the response as it reads it. */
+static void do_loopback(stream_t *s)
 {
     char *url = NULL;
-
-    if (serve_reserved(s)) {
-        stream_release(s);
-        return;
-    }
-
-    /* Everything past here is the app's. */
-    if (refused(s, BB_ACCESS_APP, s->path ? s->path : "/")) {
-        stream_release(s);
-        return;
-    }
-
-    /* Nothing behind us, so this is as far as the request goes. A 404 rather
-     * than a 502: there is no server that failed, there is no server. */
-    if (g.cfg.mode == BITBANG_HTTPD_RESERVED_ONLY) {
-        send_error(s, 404, "bitbang: this device serves no pages of its own\n");
-        stream_release(s);
-        return;
-    }
-
-    /* DIRECT hands the request to httpd with no socket in between. The body
-     * is always collected first there, since the request has to be complete
-     * before the session is injected. */
-    if (g.cfg.mode == BITBANG_HTTPD_DIRECT) {
-        uint8_t *body = NULL;
-        size_t body_len = 0;
-        if (s->body_q != NULL) {
-            body = collect_body(s, &body_len);
-            if (body == NULL && body_len != 0) {
-                send_error(s, 400, "bridge: could not read the request body\n");
-                goto direct_done;
-            }
-        }
-        if (bitbang_httpd_direct_submit(s->peer_id, s->dc, s->stream,
-                                        s->method, s->path, s->headers,
-                                        body, body_len, s->t0) != 0) {
-            send_error(s, 503, "bridge: could not submit the request\n");
-        }
-        free(body);
-    direct_done:
-        stream_release(s);
-        return;
-    }
-
     uint8_t *body = NULL;
     size_t body_len = 0;
     /* Distinct from body != NULL: an empty body collects successfully and
@@ -1030,8 +923,8 @@ static void do_request(stream_t *s)
     esp_http_client_handle_t c = NULL;
 
     /* Sized to the path, which carries the query string and has no limit of
-     * its own. This was a fixed 512 that cut a long query off silently, and
-     * the app answered a request nobody sent. */
+     * its own: a fixed buffer would cut a long query off silently, and the app
+     * would answer a request nobody sent. */
     const char *path = s->path ? s->path : "/";
     int url_len = snprintf(NULL, 0, "http://%s:%u%s",
                            g.cfg.host, (unsigned) g.cfg.port, path);
@@ -1082,7 +975,7 @@ static void do_request(stream_t *s)
 
     int write_len = (s->body_q == NULL) ? 0
                     : (s->content_length > 0 ? s->content_length : (int) body_len);
-    ESP_LOGI(TAG, "stream %u: open %s write_len=%d", (unsigned) s->stream, url, write_len);
+    ESP_LOGD(TAG, "stream %u: open %s write_len=%d", (unsigned) s->stream, url, write_len);
     esp_err_t err = esp_http_client_open(c, write_len);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "stream %u: open %s: %s", (unsigned) s->stream, url,
@@ -1103,7 +996,7 @@ static void do_request(stream_t *s)
             written += n;
         }
         if (body_len > 0) {
-            ESP_LOGI(TAG, "stream %u: wrote %u buffered body bytes",
+            ESP_LOGD(TAG, "stream %u: wrote %u buffered body bytes",
                      (unsigned) s->stream, (unsigned) body_len);
         }
     } else if (write_request_body(c, s) != 0) {
@@ -1146,7 +1039,7 @@ static void do_request(stream_t *s)
         }
     }
     free(buf);
-    bitbang_swsp_send_frame(s->peer_id, s->dc, s->stream, SWSP_FLAG_FIN, "", 0);
+    send_fin(s);
     ESP_LOGD(TAG, "stream %u: %s %s -> %d | loopback %.1f ms end to end",
              (unsigned) s->stream, s->method ? s->method : "GET",
              s->path ? s->path : "/", status,
@@ -1160,19 +1053,37 @@ done:
         esp_http_client_close(c);
         esp_http_client_cleanup(c);
     }
+}
+
+static void do_request(stream_t *s)
+{
+    /* Reserved paths first, then everything else, which is the app's. */
+    if (!serve_reserved(s) && !refused(s, BB_ACCESS_APP, s->path ? s->path : "/")) {
+        switch (g.cfg.mode) {
+        case BITBANG_HTTPD_DIRECT:
+            do_direct(s);
+            break;
+        case BITBANG_HTTPD_LOOPBACK:
+        default:
+            do_loopback(s);
+            break;
+        case BITBANG_HTTPD_RESERVED_ONLY:
+            /* Nothing behind us, so this is as far as the request goes. A 404
+             * rather than a 502: there is no server that failed, there is no
+             * server. */
+            send_error(s, 404, "bitbang: this device serves no pages of its own\n");
+            break;
+        }
+    }
     stream_release(s);
 }
 
 /* What the worker pool actually uses, as opposed to what it reserves.
  *
- * It reserves four tasks of DEFAULT_STACK from internal RAM, created at init
- * and held whether or not anything ever connects. That is the largest single
- * claim on the scarce pool -- ahead of the 16 KB of head[] in direct_t, which
- * is the one that had been noticed.
- *
- * Two numbers decide whether four by eight is right, and neither has ever
- * been measured: the worst stack headroom any worker reached, and how many
- * were ever busy at once.
+ * It reserves g.cfg.workers tasks of worker_stack from internal RAM, created
+ * at init and held whether or not anything ever connects. Two numbers decide
+ * whether that is right, and these are where they come from: the worst stack
+ * headroom any worker reached, and how many were ever busy at once.
  *
  * Moving these stacks to PSRAM would be the easy answer and is not available.
  * Workers reach flash on the reserved paths -- bitbang_ota_feed writes an
@@ -1293,11 +1204,11 @@ static int on_syn(const char *peer_id, void *dc, uint32_t stream,
 
     ESP_LOGD(TAG, "stream %u: %s %s contentLength=%d body=%s",
              (unsigned) stream, s->method, s->path, s->content_length,
-             (flags & SWSP_FLAG_FIN) ? "none" : "expected");
+             (flags & BB_SWSP_FIN) ? "none" : "expected");
 
     /* SYN|FIN means the whole request arrived in one frame and there is no
      * body to wait for. Anything else, and DAT frames are still coming. */
-    if (!(flags & SWSP_FLAG_FIN)) {
+    if (!(flags & BB_SWSP_FIN)) {
         s->body_q = xQueueCreate(8, sizeof(struct body_chunk));
         if (s->body_q == NULL) {
             stream_release(s);
@@ -1320,14 +1231,13 @@ int bitbang_httpd_on_frame(const char *peer_id, void *dc, uint32_t stream,
     if (!g.started) {
         return -1;
     }
-    if (flags & SWSP_FLAG_SYN) {
+    if (flags & BB_SWSP_SYN) {
         return on_syn(peer_id, dc, stream, flags, payload, len);
     }
 
     /* Console streams have no stream_t, so ask before concluding this frame
      * belongs to a request that has gone away. A viewer's FIN has to reach the
-     * console or its slot leaks -- the same mistake the camera's viewer table
-     * made when frames stopped flowing through the path that reclaimed it. */
+     * console or its slot leaks. */
 #if CONFIG_BITBANG_CONSOLE
     if (bitbang_console_stream_frame(peer_id, stream, flags, payload, len)) {
         return 0;
@@ -1366,7 +1276,7 @@ int bitbang_httpd_on_frame(const char *peer_id, void *dc, uint32_t stream,
             }
         }
     }
-    if (rc == 0 && (flags & SWSP_FLAG_FIN)) {
+    if (rc == 0 && (flags & BB_SWSP_FIN)) {
         struct body_chunk end = { .data = NULL, .len = 0 };
         xQueueSend(q, &end, pdMS_TO_TICKS(5000));
     }
@@ -1458,10 +1368,8 @@ esp_err_t bitbang_httpd_bridge_start(const bitbang_httpd_config_t *cfg)
                  (unsigned) g.cfg.workers);
         break;
     case BITBANG_HTTPD_RESERVED_ONLY:
-        /* Named, because the alternative here said "bridging to
-         * http://127.0.0.1:80" for a mode that bridges nowhere, and a log line
-         * that describes a connection nobody is making is a long way to send
-         * someone. */
+        /* Its own line: "bridging to host:port" would describe a connection
+         * nobody is making, which is a long way to send someone. */
         ESP_LOGI(TAG, "serving /__bitbang only, %u workers",
                  (unsigned) g.cfg.workers);
         break;

@@ -156,7 +156,7 @@ static const char *server_get(void) { return CONFIG_BITBANG_SERVER; }
 static const char *url_get(void)
 {
     static char url[160];
-    const char *code = bitbang_identity_access_code();      /* NULL while it's off */
+    const char *code = bitbang_identity_share_code();      /* NULL while it's off */
     if (code == NULL) {
         return "";
     }
@@ -449,8 +449,8 @@ static const bitbang_setting_t BUILTINS[] = {
 #else
         .panel = NULL,
 #endif
-        /* The only builtin with a default, because it is the only one here that
-         * can be written -- a readonly value has nothing to go back to. */
+        /* The only builtin with a default. A readonly value has nothing to go
+         * back to, and a reset leaves the share switch as the owner set it. */
         .defval = LOG_DEFAULT_NAME,
         .get_str = log_level_get, .set_str = log_level_set,
     },
@@ -458,12 +458,12 @@ static const bitbang_setting_t BUILTINS[] = {
 
 esp_err_t bitbang_settings_register_builtins(void)
 {
-    /* AS_FOUND, and the one writable builtin is the reason. The log level's
-     * setter calls esp_log_level_set("*", ...), which overwrites every per-tag
-     * level -- including the ceilings bitbang_settings_log_pin installs to keep
-     * a chatty component quiet. Applying its default at startup would undo them
-     * on a device that had asked for nothing. Everything else in this table is
-     * readonly and unaffected either way. */
+    /* AS_FOUND, and the log level is the reason. Its setter calls
+     * esp_log_level_set("*", ...), which overwrites every per-tag level --
+     * including the ceilings bitbang_settings_log_pin installs to keep a
+     * chatty component quiet. Applying its default at startup would undo them
+     * on a device that had asked for nothing. It is the only row here with a
+     * default, so the mode changes nothing for the rest. */
     return bitbang_settings_register_component(BUILTINS,
                                              sizeof(BUILTINS) / sizeof(BUILTINS[0]),
                                              BITBANG_SETTINGS_INIT_AS_FOUND);

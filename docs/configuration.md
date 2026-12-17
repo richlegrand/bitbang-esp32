@@ -62,18 +62,16 @@ See [ota.md](ota.md).
 | `BITBANG_MEMORY_REPORT` | n | Log heaps, task stacks and their peaks, and the largest internal blocks every minute. With standalone heap tracing on, also the call chains of large allocations. Selects `FREERTOS_USE_TRACE_FACILITY`. |
 | `BITBANG_KVS_DEBUG_LOG` | n | KVS SDK logging at DEBUG, including ICE candidate pairs and checks. Noisy, and logs from the ICE timer task. |
 | `BITBANG_HTTPD_LOOPBACK` | n | Bridge requests over a loopback socket even when `bitbang_start` gets a server handle. To isolate problems in the direct path. Slower. |
-| `BITBANG_TEST_WEDGE_AFTER_S` | 0 | Test only. After this many seconds, drop each session's outbound packets over 600 bytes, to exercise stall detection and reconnection. |
 
 ## KVS WebRTC options
 
 The KVS port's menus ("App WebRTC Configuration", "KVS WebRTC Configuration")
-have three options that matter to bitBang.
+have two options that matter to bitBang.
 
 | Option | Default | |
 |---|---|---|
 | `KVS_MAX_CONCURRENT_STREAMS` | 4 (`sdkconfig.bitbang`) | Sessions at once, 1 to 5. One more than the browsers served, since a reconnecting browser needs a slot before its old session is freed. About 240 KB of PSRAM per browser ([planning](bitbang_resources.md#planning-for-your-board)). |
 | `ENABLE_DATA_CHANNEL` | y | Required; the build fails without it. |
-| `KVS_TRANSPORT_INSTRUMENTATION` | n | DTLS, ICE and SCTP reports every five seconds. |
 
 ## sdkconfig.bitbang
 

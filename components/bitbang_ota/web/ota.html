@@ -3,16 +3,15 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Firmware</title>
 <!--
-  The OTA plugin's, listed in plugin.json beside it and served at
+  The OTA component's, compiled into the firmware from its web/ and served at
   /__bitbang__/ota.html like any meta-page.
 
   The device firmware meta-page.
 
   GET /__bitbang/ota says what is running and where an update would go; POST
-  streams an image into the slot the device is not running from. The device
-  supplies data and no HTML at all, so a fix here reaches every device without
-  updating any of them -- which is the point of a meta-page, and doubly so for
-  the page whose job is updating.
+  streams an image into the slot the device is not running from. This page is
+  built into the firmware, so a device serves the version it was built with,
+  and a fix here reaches a device with its next update.
 
   Standalone, for iteration without a device:
       python3 -m http.server   then open  ota.html?src=ota-mock.json

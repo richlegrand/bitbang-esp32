@@ -46,17 +46,18 @@ static void set_vector_state(void)
     make_sdp(fp);
 }
 
-static binding_result_t check(const char *payload, const char *sdp, const uint8_t *issued)
+/* Whether the payload is accepted. */
+static bool check(const char *payload, const char *sdp, const uint8_t *issued)
 {
     cJSON *req = cJSON_Parse(payload);
     TEST_ASSERT_NOT_NULL_MESSAGE(req, "test payload is not JSON");
     const char *why = NULL;
-    binding_result_t r = verify_check_binding(req, sdp, issued, &why);
+    bool ok = verify_check_binding(req, sdp, issued, &why);
     cJSON_Delete(req);
-    if (r == BINDING_REJECT) {
+    if (!ok) {
         TEST_ASSERT_NOT_NULL_MESSAGE(why, "a rejection did not say why");
     }
-    return r;
+    return ok;
 }
 
 static void test_the_vector_is_148_bytes(void)
@@ -67,7 +68,7 @@ static void test_the_vector_is_148_bytes(void)
 static void test_the_vector_is_accepted(void)
 {
     set_vector_state();
-    TEST_ASSERT_EQUAL(BINDING_OK, check(VECTOR, s_sdp, s_issued));
+    TEST_ASSERT_TRUE(check(VECTOR, s_sdp, s_issued));
 }
 
 static void test_any_byte_of_the_challenge_changed_is_rejected(void)
@@ -75,7 +76,7 @@ static void test_any_byte_of_the_challenge_changed_is_rejected(void)
     for (int i = 0; i < VERIFY_CHALLENGE_LEN; i++) {
         set_vector_state();
         s_issued[i] ^= 0x01;
-        TEST_ASSERT_EQUAL_MESSAGE(BINDING_REJECT, check(VECTOR, s_sdp, s_issued),
+        TEST_ASSERT_FALSE_MESSAGE(check(VECTOR, s_sdp, s_issued),
                                   "a changed challenge byte was accepted");
     }
 }
@@ -88,7 +89,7 @@ static void test_any_byte_of_the_fingerprint_changed_is_rejected(void)
         memset(fp, 0xAB, sizeof(fp));
         fp[i] ^= 0x01;
         make_sdp(fp);
-        TEST_ASSERT_EQUAL_MESSAGE(BINDING_REJECT, check(VECTOR, s_sdp, s_issued),
+        TEST_ASSERT_FALSE_MESSAGE(check(VECTOR, s_sdp, s_issued),
                                   "a changed fingerprint byte was accepted");
     }
 }
@@ -96,7 +97,7 @@ static void test_any_byte_of_the_fingerprint_changed_is_rejected(void)
 static void test_a_challenge_with_none_issued_is_rejected(void)
 {
     set_vector_state();
-    TEST_ASSERT_EQUAL(BINDING_REJECT, check(VECTOR, s_sdp, NULL));
+    TEST_ASSERT_FALSE(check(VECTOR, s_sdp, NULL));
 }
 
 static void test_mixed_forms_are_rejected(void)
@@ -109,10 +110,10 @@ static void test_mixed_forms_are_rejected(void)
     /* the challenge with the old fingerprint */
     snprintf(p, sizeof(p), "{\"fingerprint\":\"%s\",\"nonce\":\"AA==\",\"code\":\"x\","
              "\"challenge\":\"BwcHBwcHBwcHBwcHBwcHBw==\"}", fp_hex);
-    TEST_ASSERT_EQUAL(BINDING_REJECT, check(p, s_sdp, s_issued));
+    TEST_ASSERT_FALSE(check(p, s_sdp, s_issued));
 
     /* fp without the challenge */
-    TEST_ASSERT_EQUAL(BINDING_REJECT, check(
+    TEST_ASSERT_FALSE(check(
         "{\"fp\":\"q6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6s=\",\"nonce\":\"AA==\",\"code\":\"x\"}",
         s_sdp, s_issued));
 
@@ -120,10 +121,10 @@ static void test_mixed_forms_are_rejected(void)
     snprintf(p, sizeof(p), "{\"fp\":\"q6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6s=\","
              "\"fingerprint\":\"%s\",\"nonce\":\"AA==\",\"code\":\"x\","
              "\"challenge\":\"BwcHBwcHBwcHBwcHBwcHBw==\"}", fp_hex);
-    TEST_ASSERT_EQUAL(BINDING_REJECT, check(p, s_sdp, s_issued));
+    TEST_ASSERT_FALSE(check(p, s_sdp, s_issued));
 
     /* neither */
-    TEST_ASSERT_EQUAL(BINDING_REJECT, check("{\"nonce\":\"AA==\",\"code\":\"x\"}", s_sdp, s_issued));
+    TEST_ASSERT_FALSE(check("{\"nonce\":\"AA==\",\"code\":\"x\"}", s_sdp, s_issued));
 }
 
 static void test_the_older_form_is_rejected(void)
@@ -134,18 +135,18 @@ static void test_the_older_form_is_rejected(void)
     const char *p =
         "{\"fingerprint\":\"AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:"
         "AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB\",\"nonce\":\"AA==\",\"code\":\"x\"}";
-    TEST_ASSERT_EQUAL(BINDING_REJECT, check(p, s_sdp, s_issued));
-    TEST_ASSERT_EQUAL(BINDING_REJECT, check(p, s_sdp, NULL));
+    TEST_ASSERT_FALSE(check(p, s_sdp, s_issued));
+    TEST_ASSERT_FALSE(check(p, s_sdp, NULL));
 }
 
 static void test_an_answer_without_a_sha256_fingerprint_is_rejected(void)
 {
     set_vector_state();
-    TEST_ASSERT_EQUAL(BINDING_REJECT, check(VECTOR, "v=0\r\ns=-\r\n", s_issued));
-    TEST_ASSERT_EQUAL(BINDING_REJECT, check(VECTOR,
+    TEST_ASSERT_FALSE(check(VECTOR, "v=0\r\ns=-\r\n", s_issued));
+    TEST_ASSERT_FALSE(check(VECTOR,
         "v=0\r\na=fingerprint:sha-1 AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB\r\n",
         s_issued));
-    TEST_ASSERT_EQUAL(BINDING_REJECT, check(VECTOR, NULL, s_issued));
+    TEST_ASSERT_FALSE(check(VECTOR, NULL, s_issued));
 }
 
 static void test_the_sdp_fingerprint_parses_with_lf_and_any_case(void)
@@ -165,10 +166,10 @@ static void test_the_sdp_fingerprint_parses_with_lf_and_any_case(void)
 static void test_a_field_that_is_not_a_string_is_rejected(void)
 {
     set_vector_state();
-    TEST_ASSERT_EQUAL(BINDING_REJECT, check(
+    TEST_ASSERT_FALSE(check(
         "{\"fp\":\"q6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6s=\",\"nonce\":\"AA==\","
         "\"code\":\"x\",\"challenge\":7}", s_sdp, s_issued));
-    TEST_ASSERT_EQUAL(BINDING_REJECT, check(
+    TEST_ASSERT_FALSE(check(
         "{\"fp\":\"q6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6s=\",\"nonce\":\"AA==\","
         "\"code\":\"x\",\"challenge\":null}", s_sdp, s_issued));
 }
@@ -177,23 +178,25 @@ static void test_a_challenge_of_the_wrong_length_is_rejected(void)
 {
     set_vector_state();
     /* 15 and 17 bytes of 0x07 */
-    TEST_ASSERT_EQUAL(BINDING_REJECT, check(
+    TEST_ASSERT_FALSE(check(
         "{\"fp\":\"q6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6s=\",\"nonce\":\"AA==\","
         "\"code\":\"x\",\"challenge\":\"BwcHBwcHBwcHBwcHBwcH\"}", s_sdp, s_issued));
-    TEST_ASSERT_EQUAL(BINDING_REJECT, check(
+    TEST_ASSERT_FALSE(check(
         "{\"fp\":\"q6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6s=\",\"nonce\":\"AA==\","
         "\"code\":\"x\",\"challenge\":\"BwcHBwcHBwcHBwcHBwcHBwc=\"}", s_sdp, s_issued));
 }
 
+/* One code alone, every way a guess can miss it. */
 static void test_the_code_compare(void)
 {
-    TEST_ASSERT_TRUE(verify_code_equal("ABCDEFGHIJK", "ABCDEFGHIJK"));
-    TEST_ASSERT_FALSE(verify_code_equal("ABCDEFGHIJL", "ABCDEFGHIJK"));
-    TEST_ASSERT_FALSE(verify_code_equal("BBCDEFGHIJK", "ABCDEFGHIJK"));
-    TEST_ASSERT_FALSE(verify_code_equal("ABCDEFGHIJ", "ABCDEFGHIJK"));
-    TEST_ASSERT_FALSE(verify_code_equal("ABCDEFGHIJKL", "ABCDEFGHIJK"));
-    TEST_ASSERT_FALSE(verify_code_equal("", "ABCDEFGHIJK"));
-    TEST_ASSERT_FALSE(verify_code_equal(NULL, "ABCDEFGHIJK"));
+    const char *const one[] = { "ABCDEFGHIJK" };
+    TEST_ASSERT_EQUAL_INT(0, verify_code_lookup("ABCDEFGHIJK", one, 1));
+    TEST_ASSERT_EQUAL_INT(-1, verify_code_lookup("ABCDEFGHIJL", one, 1));
+    TEST_ASSERT_EQUAL_INT(-1, verify_code_lookup("BBCDEFGHIJK", one, 1));
+    TEST_ASSERT_EQUAL_INT(-1, verify_code_lookup("ABCDEFGHIJ", one, 1));
+    TEST_ASSERT_EQUAL_INT(-1, verify_code_lookup("ABCDEFGHIJKL", one, 1));
+    TEST_ASSERT_EQUAL_INT(-1, verify_code_lookup("", one, 1));
+    TEST_ASSERT_EQUAL_INT(-1, verify_code_lookup(NULL, one, 1));
 }
 
 /* The owner code first and the share code second, as bb_code_role_t has them. */

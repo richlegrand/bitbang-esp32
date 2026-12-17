@@ -27,15 +27,6 @@
 #include "mbedtls/constant_time.h"
 #include "verify_binding.h"
 
-bool verify_code_equal(const char *got, const char *want)
-{
-    size_t n = strlen(want);
-    if (got == NULL || strlen(got) != n) {
-        return false;
-    }
-    return mbedtls_ct_memcmp(got, want, n) == 0;
-}
-
 int verify_code_lookup(const char *got, const char *const *codes, int n)
 {
     if (got == NULL) {
@@ -141,8 +132,8 @@ static bool field(const cJSON *req, const char *name, const char **val, bool *ok
     return true;
 }
 
-binding_result_t verify_check_binding(const cJSON *req, const char *answer_sdp,
-                                      const uint8_t *issued, const char **why)
+bool verify_check_binding(const cJSON *req, const char *answer_sdp,
+                          const uint8_t *issued, const char **why)
 {
     const char *dummy;
     if (why == NULL) why = &dummy;
@@ -154,41 +145,41 @@ binding_result_t verify_check_binding(const cJSON *req, const char *answer_sdp,
     bool has_fingerprint = field(req, "fingerprint", &fingerprint, &ok);
     if (!ok) {
         *why = "a payload field is not a string";
-        return BINDING_REJECT;
+        return false;
     }
 
     if (has_fingerprint && !has_fp && !has_challenge) {
         *why = "payload answers no challenge (an older connector; update it)";
-        return BINDING_REJECT;
+        return false;
     }
     if (!has_fp || !has_challenge || has_fingerprint) {
         *why = "payload is not the challenge form";
-        return BINDING_REJECT;
+        return false;
     }
 
     if (issued == NULL) {
         *why = "payload names a challenge, but this peer's offer carried none";
-        return BINDING_REJECT;
+        return false;
     }
     uint8_t got[VERIFY_CHALLENGE_LEN];
     if (!b64_exact(challenge, got, sizeof(got)) ||
         mbedtls_ct_memcmp(got, issued, sizeof(got)) != 0) {
         *why = "challenge is not this connection's";
-        return BINDING_REJECT;
+        return false;
     }
 
     uint8_t want[VERIFY_FINGERPRINT_LEN];
     if (answer_sdp == NULL || verify_sdp_fingerprint(answer_sdp, want) != 0) {
         *why = "no sha-256 fingerprint in the answer SDP";
-        return BINDING_REJECT;
+        return false;
     }
 
     uint8_t claimed[VERIFY_FINGERPRINT_LEN];
     if (!b64_exact(fp, claimed, sizeof(claimed)) ||
         mbedtls_ct_memcmp(claimed, want, sizeof(want)) != 0) {
         *why = "DTLS fingerprint is not the answer SDP's -- possible rogue relay";
-        return BINDING_REJECT;
+        return false;
     }
 
-    return BINDING_OK;
+    return true;
 }

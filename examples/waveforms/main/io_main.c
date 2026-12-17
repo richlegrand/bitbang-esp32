@@ -25,8 +25,9 @@
  * columns come and nothing queues. A WebSocket would save each request's
  * overhead, but BitBang's HTTP bridge on the device carries HTTP and the
  * console, not an app's WebSockets (bitbang_httpd.c, where a stream's type
- * is dispatched). The column numbers go in the body because the bridge takes
- * a URL of at most 512 bytes, which 40 pins' numbers come close to.
+ * is dispatched). The column numbers go in the body because esp_http_server
+ * takes a URI of at most 512 bytes (HTTPD_MAX_URI_LEN), which 40 pins'
+ * numbers come close to.
  *
  * The settings (an application's keys have no dot):
  *
@@ -51,12 +52,10 @@
 #include <string.h>
 
 #include "esp_app_desc.h"
-#include "esp_heap_caps.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "nvs_flash.h"
 
 #include "bitbang.h"
 #include "bitbang_settings.h"
@@ -85,20 +84,6 @@ static esp_err_t root_get(httpd_req_t *req)
     return bitbang_send_web(req, waveforms_web_find, "index.html");
 }
 
-static esp_err_t send_json(httpd_req_t *req, cJSON *o)
-{
-    char *s = cJSON_PrintUnformatted(o);
-    cJSON_Delete(o);
-    if (s == NULL) {
-        return httpd_resp_send_500(req);
-    }
-    httpd_resp_set_type(req, "application/json");
-    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    esp_err_t err = httpd_resp_sendstr(req, s);
-    free(s);
-    return err;
-}
-
 static esp_err_t io_get(httpd_req_t *req)
 {
     if (!s_ready) {
@@ -112,7 +97,7 @@ static esp_err_t io_get(httpd_req_t *req)
     cJSON_AddNumberToObject(o, "period_min", io_history_period_min());
     cJSON_AddItemToObject(o, "scope", scope_json());
     cJSON_AddItemToObject(o, "pins", io_pins_state());
-    return send_json(req, o);
+    return bitbang_send_json(req, o);
 }
 
 /* POST /io/reset: every pin that was set goes back to off -- undriven, no
@@ -401,10 +386,9 @@ static esp_err_t trigger_post(httpd_req_t *req)
     if (io_history_trigger(gpio, edge, pre, cols, from) != ESP_OK) {
         return bad(req, "gpio is a followed pin, cols 2 to 1024, pre fewer than cols");
     }
-    char reply[32];
-    snprintf(reply, sizeof(reply), "{\"cap\":%u}", (unsigned) id);
-    httpd_resp_set_type(req, "application/json");
-    return httpd_resp_sendstr(req, reply);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddNumberToObject(o, "cap", id);
+    return bitbang_send_json(req, o);
 }
 
 static httpd_handle_t page_start(void)
@@ -748,13 +732,7 @@ static void pins_restore(void)
 
 static void heap_report(void)
 {
-    ESP_LOGI(TAG, "heap: internal %u/%u free (low %u) | psram %u/%u free (low %u)",
-             (unsigned) heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-             (unsigned) heap_caps_get_total_size(MALLOC_CAP_INTERNAL),
-             (unsigned) heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
-             (unsigned) heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
-             (unsigned) heap_caps_get_total_size(MALLOC_CAP_SPIRAM),
-             (unsigned) heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM));
+    bitbang_log_heap(TAG);
     if (s_httpd_task != NULL) {
         ESP_LOGI(TAG, "httpd stack: %u of 8192 bytes free at worst",
                  (unsigned) uxTaskGetStackHighWaterMark(s_httpd_task));
@@ -784,11 +762,7 @@ void app_main(void)
 {
     /* This program keeps only BitBang's own data in NVS -- its identity and
      * settings -- so it may erase a partition it can't read. */
-    esp_err_t err = nvs_flash_init();
-    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_ERROR_CHECK(nvs_flash_erase());
-        ESP_ERROR_CHECK(nvs_flash_init());
-    }
+    ESP_ERROR_CHECK(bitbang_nvs_init());
 
     const esp_app_desc_t *desc = esp_app_get_description();
     ESP_LOGI(TAG, "bitBang I/O %s", desc->version);

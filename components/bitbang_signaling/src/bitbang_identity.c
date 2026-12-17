@@ -7,12 +7,10 @@
  * way for a stored UID to disagree with the key it names.
  *
  * The codes (bitbang-docs device-access.md, *One link at a time*):
- *   code   the share code -- the one device URLs have always carried, kept
- *          under its old key so links already handed out keep working, and
- *          so does older firmware flashed back on;
- *   ocode  the owner code, made beside it: at first boot, or at the first
- *          boot of a device that predates it.
- * Their masks come from their roles (bitbang_access.h), not from NVS.
+ *   code   the share code
+ *   ocode  the owner code
+ * All three are made together at first boot and stored in one commit. Their
+ * masks come from their roles (bitbang_access.h), not from NVS.
  */
 
 #include <string.h>
@@ -24,6 +22,7 @@
 #include "esp_timer.h"
 #include "nvs_flash.h"
 #include "nvs.h"
+#include "mbedtls/base64.h"
 #include "mbedtls/pk.h"
 #include "mbedtls/rsa.h"
 #include "mbedtls/sha256.h"
@@ -54,59 +53,39 @@ static struct {
     mbedtls_pk_context      pk;
     mbedtls_entropy_context entropy;
     mbedtls_ctr_drbg_context drbg;
-    char                    uid[23];        /* 22 + NUL */
-    char                    code[12];       /* the share code: 11 + NUL */
-    char                    ocode[12];      /* the owner code */
+    /* Each with room for its padded standard base64 (b64url_nopad). */
+    char                    uid[25];        /* 22 + NUL */
+    char                    code[13];       /* the share code: 11 + NUL */
+    char                    ocode[13];      /* the owner code */
     char                    public_b64[512];
 } g;
 
-/* base64url, no padding -- '+/' become '-_' and the '=' tail is dropped,
- * matching base64.RawURLEncoding on the Go side. */
-static void b64url_nopad(const uint8_t *in, size_t n, char *out)
-{
-    static const char A[] =
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    size_t i = 0, o = 0;
-    while (i + 2 < n) {
-        uint32_t v = (in[i] << 16) | (in[i + 1] << 8) | in[i + 2];
-        out[o++] = A[(v >> 18) & 63]; out[o++] = A[(v >> 12) & 63];
-        out[o++] = A[(v >> 6) & 63];  out[o++] = A[v & 63];
-        i += 3;
-    }
-    if (n - i == 1) {
-        uint32_t v = in[i] << 16;
-        out[o++] = A[(v >> 18) & 63]; out[o++] = A[(v >> 12) & 63];
-    } else if (n - i == 2) {
-        uint32_t v = (in[i] << 16) | (in[i + 1] << 8);
-        out[o++] = A[(v >> 18) & 63]; out[o++] = A[(v >> 12) & 63];
-        out[o++] = A[(v >> 6) & 63];
-    }
-    out[o] = '\0';
-}
-
 /* Standard base64 with padding, which is what the register message wants --
- * base64.StdEncoding, not the URL alphabet. */
+ * base64.StdEncoding, not the URL alphabet. Empty if `cap` is too small. */
 static void b64_std(const uint8_t *in, size_t n, char *out, size_t cap)
 {
-    static const char A[] =
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    size_t i = 0, o = 0;
-    while (i + 2 < n && o + 4 < cap) {
-        uint32_t v = (in[i] << 16) | (in[i + 1] << 8) | in[i + 2];
-        out[o++] = A[(v >> 18) & 63]; out[o++] = A[(v >> 12) & 63];
-        out[o++] = A[(v >> 6) & 63];  out[o++] = A[v & 63];
-        i += 3;
+    size_t olen = 0;
+    if (mbedtls_base64_encode((unsigned char *) out, cap, &olen, in, n) != 0) {
+        olen = 0;
     }
-    if (n - i == 1 && o + 4 < cap) {
-        uint32_t v = in[i] << 16;
-        out[o++] = A[(v >> 18) & 63]; out[o++] = A[(v >> 12) & 63];
-        out[o++] = '='; out[o++] = '=';
-    } else if (n - i == 2 && o + 4 < cap) {
-        uint32_t v = (in[i] << 16) | (in[i + 1] << 8);
-        out[o++] = A[(v >> 18) & 63]; out[o++] = A[(v >> 12) & 63];
-        out[o++] = A[(v >> 6) & 63];  out[o++] = '=';
+    out[olen] = '\0';
+}
+
+/* base64url, no padding -- '+/' become '-_' and the '=' tail is dropped,
+ * matching base64.RawURLEncoding on the Go side. The standard encoding,
+ * translated: `out` needs room for that, padding and all. */
+static void b64url_nopad(const uint8_t *in, size_t n, char *out, size_t cap)
+{
+    b64_std(in, n, out, cap);
+    char *c = out;
+    for (; *c != '\0' && *c != '='; c++) {
+        if (*c == '+') {
+            *c = '-';
+        } else if (*c == '/') {
+            *c = '_';
+        }
     }
-    out[o] = '\0';
+    *c = '\0';
 }
 
 /* UID and public_b64 both come from the SubjectPublicKeyInfo DER, so derive
@@ -128,7 +107,7 @@ static esp_err_t derive_public(void)
         ESP_LOGE(TAG, "sha256: -0x%04x", -rc);
         return ESP_FAIL;
     }
-    b64url_nopad(hash, 16, g.uid);
+    b64url_nopad(hash, 16, g.uid, sizeof(g.uid));
     b64_std(der, (size_t) len, g.public_b64, sizeof(g.public_b64));
     return ESP_OK;
 }
@@ -182,38 +161,11 @@ static esp_err_t generate_key(void)
     return ESP_OK;
 }
 
-static void new_code(char out[12])
+static void new_code(char *out, size_t cap)
 {
     uint8_t raw[CODE_BYTES];
     esp_fill_random(raw, sizeof(raw));
-    b64url_nopad(raw, sizeof(raw), out);
-}
-
-/* The owner code, made if the device has none: a new device, or one from
- * before there was one. Kept apart from store(), so a device's key and
- * share code are never rewritten to add it. */
-static esp_err_t load_owner_code(nvs_handle_t h)
-{
-    size_t len = sizeof(g.ocode);
-    esp_err_t err = nvs_get_str(h, NVS_KEY_OCODE, g.ocode, &len);
-    if (err == ESP_OK && strlen(g.ocode) == strlen(g.code)) {
-        return ESP_OK;
-    }
-    if (err != ESP_ERR_NVS_NOT_FOUND) {
-        ESP_LOGW(TAG, "owner code in nvs unreadable (%s); making a new one",
-                 err == ESP_OK ? "wrong length" : esp_err_to_name(err));
-    }
-    new_code(g.ocode);
-    err = nvs_set_str(h, NVS_KEY_OCODE, g.ocode);
-    if (err == ESP_OK) {
-        err = nvs_commit(h);
-    }
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "storing the owner code: %s", esp_err_to_name(err));
-        return err;
-    }
-    ESP_LOGI(TAG, "owner code made");
-    return ESP_OK;
+    b64url_nopad(raw, sizeof(raw), out, cap);
 }
 
 static esp_err_t store(nvs_handle_t h)
@@ -233,8 +185,12 @@ static esp_err_t store(nvs_handle_t h)
     if (err != ESP_OK) {
         return err;
     }
-    /* Commit both or neither: a key without its code would come back as a
-     * device nobody can open. */
+    err = nvs_set_str(h, NVS_KEY_OCODE, g.ocode);
+    if (err != ESP_OK) {
+        return err;
+    }
+    /* All or none: a key without its codes would come back as a device
+     * nobody can open. */
     return nvs_commit(h);
 }
 
@@ -265,8 +221,10 @@ esp_err_t bitbang_identity_init(void)
     uint8_t der[PRIV_DER_MAX];
     size_t der_len = sizeof(der);
     size_t code_len = sizeof(g.code);
+    size_t ocode_len = sizeof(g.ocode);
     esp_err_t kerr = nvs_get_blob(h, NVS_KEY_PRIVATE, der, &der_len);
     esp_err_t cerr = nvs_get_str(h, NVS_KEY_CODE, g.code, &code_len);
+    esp_err_t oerr = nvs_get_str(h, NVS_KEY_OCODE, g.ocode, &ocode_len);
 
     if (kerr == ESP_OK && cerr == ESP_OK) {
         /* mbedtls_pk_parse_key takes DER when the length excludes a NUL. */
@@ -277,22 +235,39 @@ esp_err_t bitbang_identity_init(void)
             err = ESP_FAIL;
             goto done;
         }
+        /* The key and share code are the device's URL and its guests'
+         * links. An owner code that is missing (an identity from before
+         * there was one) or unreadable is remade on its own, so the URL
+         * survives. */
+        if (oerr != ESP_OK) {
+            ESP_LOGW(TAG, "owner code %s; making a new one",
+                     oerr == ESP_ERR_NVS_NOT_FOUND ? "missing" : esp_err_to_name(oerr));
+            new_code(g.ocode, sizeof(g.ocode));
+            err = nvs_set_str(h, NVS_KEY_OCODE, g.ocode);
+            if (err == ESP_OK) {
+                err = nvs_commit(h);
+            }
+            if (err != ESP_OK) {
+                ESP_LOGE(TAG, "storing owner code: %s", esp_err_to_name(err));
+                goto done;
+            }
+        }
         ESP_LOGI(TAG, "identity loaded from nvs");
     } else {
-        /* Either missing, or one present without the other -- regenerate
-         * both rather than pair a new key with a stale code. */
-        if (kerr != ESP_ERR_NVS_NOT_FOUND || cerr != ESP_ERR_NVS_NOT_FOUND) {
-            ESP_LOGW(TAG, "partial identity in nvs (key %s, code %s); "
-                          "regenerating both",
-                     esp_err_to_name(kerr), esp_err_to_name(cerr));
+        /* No key or no share code: regenerate all of it rather than pair a
+         * new key with a stale code. */
+        if (kerr != ESP_ERR_NVS_NOT_FOUND || cerr != ESP_ERR_NVS_NOT_FOUND ||
+            oerr != ESP_ERR_NVS_NOT_FOUND) {
+            ESP_LOGW(TAG, "partial identity in nvs (key %s, code %s, owner code %s); "
+                          "regenerating it",
+                     esp_err_to_name(kerr), esp_err_to_name(cerr), esp_err_to_name(oerr));
         }
         err = generate_key();
         if (err != ESP_OK) {
             goto done;
         }
-        new_code(g.code);
-        /* A new identity gets a new owner code too, never one left over. */
-        nvs_erase_key(h, NVS_KEY_OCODE);
+        new_code(g.code, sizeof(g.code));
+        new_code(g.ocode, sizeof(g.ocode));
 
         err = store(h);
         if (err != ESP_OK) {
@@ -300,11 +275,6 @@ esp_err_t bitbang_identity_init(void)
             goto done;
         }
         ESP_LOGI(TAG, "identity generated and stored");
-    }
-
-    err = load_owner_code(h);
-    if (err != ESP_OK) {
-        goto done;
     }
 
     err = derive_public();
@@ -339,7 +309,7 @@ void bitbang_identity_set_share(bool on)
 
 bool bitbang_identity_share_on(void) { return s_share_on; }
 
-const char *bitbang_identity_access_code(void) { return g.ready && s_share_on ? g.code : NULL; }
+const char *bitbang_identity_share_code(void)  { return g.ready && s_share_on ? g.code : NULL; }
 const char *bitbang_identity_owner_code(void)  { return g.ready ? g.ocode : NULL; }
 
 const char *bitbang_identity_code(bb_code_role_t role)

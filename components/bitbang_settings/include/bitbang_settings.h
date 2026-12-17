@@ -690,6 +690,18 @@ char *bitbang_settings_handle(const char *method, const char *query,
                             const char *body, size_t body_len,
                             uint64_t access, int *status);
 
+/* Internal: the one query-string reader for bitBang's own paths, here and in
+ * bitbang_httpd.
+ *
+ * True when `query` (what followed '?', or NULL) has a parameter called
+ * `name`, matched on the whole name: "g" is not found in "tag=1", and every
+ * parameter is looked at, so "tag=1&g=Camera" finds g. *val points at its
+ * value, still percent-encoded and not terminated, and *len is its length, 0
+ * for a bare flag such as "reset". Either may be NULL. The first of several
+ * wins. */
+bool bitbang_query_param(const char *query, const char *name,
+                         const char **val, size_t *len);
+
 #ifdef __cplusplus
 }
 #endif

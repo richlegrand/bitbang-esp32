@@ -4,7 +4,7 @@ config BITBANG_OTA
     bool "Firmware updates over bitBang"
     default n
     help
-        Lets an admin link upload new firmware to the device, at
+        Lets the owner link upload new firmware to the device, at
         /__bitbang/ota. Off, the device reports that it cannot update
         itself and refuses an upload.
 

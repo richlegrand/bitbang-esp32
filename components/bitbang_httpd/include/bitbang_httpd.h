@@ -1,21 +1,20 @@
 /*
- * Bridge between BitBang's SWSP streams and an ordinary esp_http_server
- * running on loopback.
+ * Bridge between BitBang's SWSP streams and an ordinary esp_http_server.
  *
  * The point is that the user's HTTP program is not modified at all. It calls
  * httpd_start() and registers handlers exactly as it would for Wi-Fi; this
- * bridge turns each inbound SWSP stream into a real HTTP request against
- * 127.0.0.1 and turns the response back into SWSP frames.
+ * bridge turns each inbound SWSP stream into an HTTP request to that server
+ * and turns the response back into SWSP frames, by one of the modes below.
  *
  * Reusing esp_http_server rather than reimplementing its API means request
- * parsing, URI matching, wildcards, chunked encoding, and the WebSocket
- * upgrade all keep working, because they are the same code that works today.
- * It also means the program's concurrency behaves exactly as it does over
- * Wi-Fi -- a handler that blocks still blocks its own server and nothing
- * else, and a program that starts two servers still gets two.
+ * parsing, URI matching, wildcards and chunked encoding all keep working,
+ * because they are the same code that works today. It also means the
+ * program's concurrency behaves as it does over Wi-Fi -- a handler that
+ * blocks still blocks its own server and nothing else.
  *
- * The cost is a copy of every byte through lwIP loopback. Measure before
- * trading it for something cleverer.
+ * In every mode the bridge also answers /__bitbang/ itself: settings, the
+ * console, updates, and the device's own browser files. A sketch's handler
+ * cannot shadow those paths, which are the only way to fix a sketch remotely.
  */
 #pragma once
 
@@ -23,6 +22,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "esp_err.h"
+#include "bitbang_web.h"
 
 /* How a request reaches the local server.
  *
@@ -37,12 +37,8 @@
  * RESERVED_ONLY has nothing behind it. The /__bitbang/ paths are served as in
  * any other mode, and everything else gets a 404 rather than being carried
  * somewhere there is no server listening. For a device whose whole interface
- * is the settings or console page.
- *
- * That last one exists because the alternative was not starting this component
- * at all, and this component is what answers the reserved paths -- so a device
- * with no pages of its own lost its settings page as the price of not bridging
- * to a server it did not have. */
+ * is the settings or console page: this component is what answers the reserved
+ * paths, so it runs even with nothing to bridge to. */
 typedef enum {
     BITBANG_HTTPD_DIRECT = 0,
     BITBANG_HTTPD_LOOPBACK,
@@ -61,13 +57,6 @@ typedef struct {
     uint32_t    worker_stack;/* bytes, 0 for the default */
 } bitbang_httpd_config_t;
 
-/* Finds one of a component's browser files by name: its stored bytes, its
- * Content-Type, and whether the bytes are gzipped. web_embed.py generates one
- * per bitbang_embed_web call, as <prefix>_web_find. */
-typedef bool (*bitbang_httpd_web_fn)(const char *name, size_t name_len,
-                                     const uint8_t **data, size_t *data_len,
-                                     const char **type, bool *gzipped);
-
 /* Serve a component's browser files: GET /__bitbang__/<name>, and each
  * meta-page -- a slash, a star and <page>, as in the settings page's path --
  * as <page>.html, with Content-Encoding: gzip where stored so. `build` is the
@@ -77,7 +66,7 @@ typedef bool (*bitbang_httpd_web_fn)(const char *name, size_t name_len,
  *
  * Internal: called by bitbang_start for each component in the build, before
  * the bridge starts. */
-esp_err_t bitbang_httpd_add_web(bitbang_httpd_web_fn find, const char *build);
+esp_err_t bitbang_httpd_add_web(bitbang_web_fn find, const char *build);
 
 /* Start the worker pool. Call once, after the local server is listening. */
 esp_err_t bitbang_httpd_bridge_start(const bitbang_httpd_config_t *cfg);
@@ -85,20 +74,11 @@ esp_err_t bitbang_httpd_bridge_start(const bitbang_httpd_config_t *cfg);
 /* Hand one SWSP frame to the bridge. Returns 0 if the bridge took it.
  *
  * Runs on the data-channel task, so it only ever parks work on a queue --
- * the HTTP request itself happens on a worker, because esp_http_client
- * blocks and a streaming response never finishes on its own. */
+ * the request itself happens on a worker, which may wait for a body, write
+ * flash for an update, or in LOOPBACK block in esp_http_client for the life
+ * of a streaming response. */
 int bitbang_httpd_on_frame(const char *peer_id, void *dc, uint32_t stream,
                            uint16_t flags, const uint8_t *payload, size_t len);
 
 /* Drop any streams belonging to a peer that has gone away. */
 void bitbang_httpd_forget_peer(const char *peer_id);
-
-/* Updates live in bitbang_ota.h -- BITBANG_OTA_PATH and bitbang_ota_active().
- *
- * This component serves that path, the way it serves the settings and console
- * paths, but it does not own what happens there. An application that stands
- * down during an update was including this header to read a bool about
- * firmware, which said nothing true about either module.
- *
- * The path is reserved like the rest of /__bitbang/: a sketch that registered
- * it would otherwise shadow the only way to fix that sketch remotely. */

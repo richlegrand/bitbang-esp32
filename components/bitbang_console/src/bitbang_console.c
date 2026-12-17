@@ -181,10 +181,18 @@ uint64_t bitbang_console_head(void)
 
 uint64_t bitbang_console_first(void)
 {
-    portENTER_CRITICAL(&s_lock);
-    uint64_t h = s_hdr.head;
-    portEXIT_CRITICAL(&s_lock);
+    uint64_t h = bitbang_console_head();
     return (h > s_cap) ? h - s_cap : 0;
+}
+
+uint64_t bitbang_console_tail_cursor(uint64_t tail, uint64_t *head,
+                                     uint64_t *first)
+{
+    uint64_t h = bitbang_console_head();
+    uint64_t f = (h > s_cap) ? h - s_cap : 0;
+    if (head != NULL) *head = h;
+    if (first != NULL) *first = f;
+    return h - (tail < h - f ? tail : h - f);
 }
 
 size_t bitbang_console_read(uint64_t *cursor, void *out, size_t max,
@@ -286,17 +294,7 @@ static void emit_out(const char *p, size_t size)
         return;
     }
     bitbang_console_write(p, size);
-    if (s_out_fd >= 0) {
-        size_t left = size;
-        while (left > 0) {
-            ssize_t n = write(s_out_fd, p, left);
-            if (n <= 0) {
-                break;          /* the serial side is best effort */
-            }
-            p += n;
-            left -= (size_t) n;
-        }
-    }
+    console_serial_write(p, size);      /* best effort */
 }
 
 /* -- answering for the terminal --
@@ -435,7 +433,6 @@ static int dev_close(int fd)
  * task of our own). A queue rather than a stream buffer because there are two
  * writers, and a FreeRTOS queue is safe for any number of them. */
 #define INPUT_QUEUE_BYTES 512
-static uint32_t s_in_dropped;
 
 static ssize_t dev_read(int fd, void *dst, size_t size)
 {
@@ -687,9 +684,8 @@ void bitbang_console_input_push(const void *data, size_t len)
             continue;
         }
 #endif
-        if (xQueueSend(s_in, &c, 0) != pdTRUE) {
-            s_in_dropped++;     /* typed faster than anything is reading */
-        }
+        /* A full queue drops the byte: typed faster than anything is reading. */
+        (void) xQueueSend(s_in, &c, 0);
     }
 }
 
@@ -719,8 +715,8 @@ static bool s_reader_up;
 static void forward(uint8_t c)
 {
     QueueHandle_t q = s_in;
-    if (q != NULL && xQueueSend(q, &c, pdMS_TO_TICKS(100)) != pdTRUE) {
-        s_in_dropped++;
+    if (q != NULL) {
+        (void) xQueueSend(q, &c, pdMS_TO_TICKS(100));
     }
 }
 
@@ -860,8 +856,8 @@ esp_err_t bitbang_console_input_enable(void)
         ESP_LOGE("bb_console", "cannot reopen stdin onto %s", CONSOLE_DEV);
         return ESP_FAIL;
     }
-    ESP_LOGW("bb_console", "input enabled: anyone with this device's access code "
-                           "can type into its console");
+    ESP_LOGW("bb_console", "input enabled: a link with console.input "
+                           "can type into this device's console");
     return ESP_OK;
 }
 
