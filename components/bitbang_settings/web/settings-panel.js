@@ -18,11 +18,9 @@
  * rule until the afternoon its controls became settings. Uncontrolled leakage is
  * a different thing from the deliberate override the variables allow.
  *
- * What does not need solving: the session. A fetch from here resolves against
- * the requesting client's URL, and embedded the client *is* the device page at
- * /__device__/<sid>/..., so `fetch('/__bitbang/settings')` reaches the right
- * device with nothing injected. That is the same reason the settings page worked
- * before ws-shim existed -- see the note in sw.js.
+ * What does not need solving: the session. Each device has an origin of its
+ * own, so `fetch('/__bitbang/settings')` from the device page reaches that
+ * device with nothing injected.
  *
  * The settings component's, with settings.html, both compiled into the
  * firmware from its web/.

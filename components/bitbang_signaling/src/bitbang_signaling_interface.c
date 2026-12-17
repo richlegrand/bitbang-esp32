@@ -148,15 +148,29 @@ static void offer_task_fn(void *arg)
             int vrc = bitbang_verify_handle_answer(root);
             cJSON_Delete(root);
             if (vrc != 0) {
-                ESP_LOGE(TAG, "verify failed; dropping answer from %s",
-                         msg.peer_client_id);
-                /* A wrong code is the person's to fix, so say so rather than
-                 * leave the page waiting out its timeout. Other failures stay
-                 * in the log. */
-                if (vrc == BITBANG_VERIFY_BAD_CODE) {
-                    send_peer_error(msg.peer_client_id, "bad_code");
-                } else if (vrc == BITBANG_VERIFY_SHARE_OFF) {
-                    send_peer_error(msg.peer_client_id, "share_off");
+                /* A wrong code or a share link that's off is a refusal working
+                 * as meant, and the person's to fix, so say so rather than
+                 * leave the page waiting out its timeout. Anything else is a
+                 * payload that didn't decrypt, parse or bind, and stays in the
+                 * log. */
+                if (vrc == BITBANG_VERIFY_BAD_CODE || vrc == BITBANG_VERIFY_SHARE_OFF) {
+                    ESP_LOGI(TAG, "refused answer from %s; closing its session",
+                             msg.peer_client_id);
+                    send_peer_error(msg.peer_client_id,
+                                    vrc == BITBANG_VERIFY_BAD_CODE ? "bad_code" : "share_off");
+                } else {
+                    ESP_LOGE(TAG, "verify failed; dropping answer from %s and closing its session",
+                             msg.peer_client_id);
+                }
+                /* The session made for this peer's offer would otherwise hold
+                 * its slot until the offer-answer timeout, and a few quick
+                 * retries could crowd out a real viewer. Closed after the
+                 * error is sent, so the browser hears why before the session
+                 * goes. The notify clears the peer's record; the SDK raises no
+                 * departure event for a session it is told to close. */
+                if (msg.peer_client_id[0] != '\0') {
+                    bitbang_peer_gone_notify(msg.peer_client_id);
+                    app_webrtc_close_peer(msg.peer_client_id);
                 }
                 free(msg.payload);
                 free(w.json);

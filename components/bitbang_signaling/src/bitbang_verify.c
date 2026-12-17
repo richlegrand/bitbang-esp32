@@ -242,7 +242,7 @@ int bitbang_verify_handle_answer(const cJSON *root)
     int role = cJSON_IsString(code)
         ? verify_code_lookup(cJSON_GetStringValue(code), codes, BB_CODE_COUNT) : -1;
     if (role < 0) {
-        ESP_LOGE(TAG, "bad access code");
+        ESP_LOGW(TAG, "bad access code");
         rc = BITBANG_VERIFY_BAD_CODE;
         goto done;
     }
