@@ -130,22 +130,23 @@ uint64_t bitbang_access_mask(const char *peer_id)
     return mask;
 }
 
-/* Close a session: tell the peer-gone listeners first when `notify`, then
- * have the SDK end it. */
-static void close_session(const char *peer, const char *why, bool notify)
+/* Close a session: tell the peer-gone listeners first, then have the SDK end
+ * it. The SDK raises no departure event for a session it is told to close, so
+ * this notify is the only one those listeners get; without it the peer's
+ * stream subscriber slots and console viewers stay taken and it goes on being
+ * counted as connected. Should the SDK report the same peer later after all,
+ * every listener and the peer table find nothing left to release. */
+static void close_session(const char *peer, const char *why)
 {
     ESP_LOGW(TAG, "%s: %s; closing the session", peer, why);
-    if (notify) {
-        bitbang_peer_gone_notify(peer);
-    }
+    bitbang_peer_gone_notify(peer);
     app_webrtc_close_peer(peer);
 }
 
 int bitbang_verify_close_share_sessions(void)
 {
-    /* Copied out under the lock and closed after it. Closed without telling
-     * the peer-gone listeners, as it always has been: the SDK reports the
-     * departure, if at all, when the session ends. */
+    /* Copied out under the lock and closed after it, since closing calls the
+     * peer-gone listeners, which take locks of their own. */
     char peers[BB_PEER_SLOTS][BITBANG_PEER_ID_MAX];
     int n = 0;
     portENTER_CRITICAL(&bb_peer_lock);
@@ -156,7 +157,7 @@ int bitbang_verify_close_share_sessions(void)
     }
     portEXIT_CRITICAL(&bb_peer_lock);
     for (int i = 0; i < n; i++) {
-        close_session(peers[i], "the share link is off", false);
+        close_session(peers[i], "the share link is off");
     }
     return n;
 }
@@ -456,7 +457,7 @@ static void close_if_dead(const char *peer, void *dc)
     char why[80];
     snprintf(why, sizeof(why), "nothing acknowledged for %u ms (last heard from %u ms ago)",
              (unsigned) l.ack_wait_ms, (unsigned) l.quiet_ms);
-    close_session(peer, why, true);
+    close_session(peer, why);
 }
 
 static void bb_sender_task(void *arg)
@@ -815,7 +816,7 @@ static void auth_fail_reply(void *arg)
     }
     portEXIT_CRITICAL(&bb_peer_lock);
     if (close) {
-        close_session(peer, "three wrong PINs", true);
+        close_session(peer, "three wrong PINs");
     }
 }
 

@@ -1020,6 +1020,12 @@ static void do_loopback(stream_t *s)
      * what comes back here is the payload itself. */
     char *buf = malloc(BODY_CHUNK_MAX);
     if (buf == NULL) {
+        /* The head is already out, so the browser is waiting on a body. The
+         * FIN ends it short rather than leaving it open; do_request releases
+         * the stream once this returns. */
+        ESP_LOGE(TAG, "stream %u: no memory for the response body",
+                 (unsigned) s->stream);
+        send_fin(s);
         goto done;
     }
     for (;;) {

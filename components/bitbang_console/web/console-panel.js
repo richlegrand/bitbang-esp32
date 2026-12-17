@@ -247,8 +247,7 @@ export async function mount(host, opts = {}) {
     if (opts.title === false || opts.drawer === true) {
       host.hidden = true;
     } else {
-      host.textContent = 'The console is for the owner link. This link uses the '
-        + 'device without seeing its log.';
+      host.textContent = 'Console needs the owner link';
       host.style.padding = '1rem';
     }
     return;

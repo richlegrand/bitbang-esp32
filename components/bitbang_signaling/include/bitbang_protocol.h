@@ -37,3 +37,7 @@ void bitbang_protocol_set_observer(bitbang_state_cb_t on_state,
  * reports DISCONNECTED: a network that hands out a DNS server which never
  * answers leaves the device here until something renews its lease. */
 int bitbang_protocol_dns_failures(void);
+
+/* Start that count again, for a new lease: lookups that failed without one,
+ * or against the old one's DNS server, say nothing about the new one. */
+void bitbang_protocol_dns_reset(void);

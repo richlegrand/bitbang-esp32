@@ -225,6 +225,14 @@ The numbers below come from that line, in bytes: once with no browser
 connected, then with one, then with two. "Low" is the least the heap has had
 free since boot.
 
+For internal RAM, read that low with care. Internal RAM is several regions,
+and `heap_caps_get_minimum_free_size` adds up each region's own lowest point,
+reached at different moments, so the sum can sit far below anything the
+device went through. On the ESP32-S3-EYE camera it reported about 10 KB where
+the real low was about 42 KB. The internal lows and "free minus low" below
+come from that sum. The camera's heap line now reports the largest free
+internal block instead, the figure that decides whether an allocation fails.
+
 ### Internal RAM
 
 | | Stock | bitBang, 0 clients | 1 client | 2 clients |

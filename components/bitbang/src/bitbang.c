@@ -499,18 +499,29 @@ static void observe_state(bitbang_protocol_state_t state, void *user)
     case BITBANG_PROTO_CONNECTED:  pub = BITBANG_STATE_CONNECTED;    break;
     default:                       pub = BITBANG_STATE_DISCONNECTED; break;
     }
+    static bool registered_once;
     if (pub == BITBANG_STATE_CONNECTED) {
+        registered_once = true;
         on_registered();
     } else {
         /* So the serial `hello` stops offering a link nobody can reach. */
         bb_serial_registered(false);
     }
-    /* Every third attempt in a row that couldn't look up the server, about
-     * 45 s: a lease whose DNS server never answers -- seen after a cold
-     * power-on, with a reset fixing it -- otherwise strands the device for
-     * good. A new lease is what the reset gave it. */
+    /* A lease whose DNS server never answers -- seen after a cold power-on,
+     * with a reset fixing it -- otherwise strands the device for good, and a
+     * new lease is what the reset gave it. Each failed lookup is about 15 s of
+     * lwIP's own retries, which no Kconfig option shortens.
+     *
+     * A cold boot is where the bad lease shows up, and a device that has
+     * not registered yet has nothing to lose by rejoining, so there the first
+     * failure rejoins, once. Otherwise it takes three failures in a row
+     * (about 45 s), so a flaky resolver is not answered by dropping Wi-Fi
+     * each time. A new lease starts the count again (bb_wifi.c). */
+    static bool fast_rejoined;
     int dns = bitbang_protocol_dns_failures();
-    if (pub == BITBANG_STATE_DISCONNECTED && dns > 0 && dns % 3 == 0) {
+    bool fast = !registered_once && !fast_rejoined && dns == 1;
+    if (pub == BITBANG_STATE_DISCONNECTED && dns > 0 && (fast || dns % 3 == 0)) {
+        fast_rejoined |= fast;
         char why[64];
         snprintf(why, sizeof(why), "%d lookups of the server failed", dns);
         bb_wifi_renew(why);

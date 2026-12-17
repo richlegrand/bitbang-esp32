@@ -480,8 +480,7 @@ loadStatus().catch(e => {
            (device-access.md). */
         $('update-head').classList.add('hide');
         $('drop').classList.add('hide');
-        say('Updates are for the owner link. This link uses the device '
-          + 'without changing it.', 'warn');
+        say('Updates need the owner link', 'warn');
         return;
     }
     say(e.status ? `The device answered ${e.status}.`

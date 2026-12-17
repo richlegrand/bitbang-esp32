@@ -66,6 +66,8 @@ typedef struct {
     uint64_t first;     /* the oldest byte in the ring when it opened, for that reply */
     uint32_t fail_first_ms;   /* start of the current run of failures; 0 when none */
     uint32_t fail_last_ms;    /* the latest failure in it */
+    uint32_t opened;    /* open order, for replacing a peer's oldest viewer */
+    uint32_t opened_ms; /* when it opened, for telling a stuck one */
 } viewer_t;
 
 static uint32_t now_ms(void)
@@ -85,6 +87,7 @@ static void mark_failed_locked(viewer_t *v)
 }
 
 static viewer_t s_viewers[MAX_VIEWERS];
+static uint32_t s_opens;   /* viewers opened so far; guarded by s_lock */
 static SemaphoreHandle_t s_lock;
 static TaskHandle_t s_pump;
 #define PUMP_STACK 4096
@@ -94,6 +97,46 @@ static TaskHandle_t s_pump;
 static void drop_locked(viewer_t *v)
 {
     memset(v, 0, sizeof(*v));
+}
+
+/* FINs owed to viewers that were replaced, for the pump to send. One per slot
+ * is room enough, since the pump empties this every tick. */
+typedef struct {
+    bool     owed;
+    char     peer[sizeof(((viewer_t *) 0)->peer)];
+    void    *dc;
+    uint32_t stream;
+} fin_owed_t;
+static fin_owed_t s_fins[MAX_VIEWERS];
+
+/* Caller holds the lock. False with every entry taken, and then the caller
+ * keeps the viewer rather than leave its panel open with no FIN coming. */
+static bool owe_fin_locked(const viewer_t *v)
+{
+    for (int i = 0; i < MAX_VIEWERS; i++) {
+        if (!s_fins[i].owed) {
+            s_fins[i].owed = true;
+            strlcpy(s_fins[i].peer, v->peer, sizeof(s_fins[i].peer));
+            s_fins[i].dc = v->dc;
+            s_fins[i].stream = v->stream;
+            return true;
+        }
+    }
+    return false;
+}
+
+/* How long a viewer's SYN reply may stay unsent before the viewer counts as
+ * stuck. The pump tries it every tick, so this is many tries. */
+#define STUCK_MS 3000
+
+/* Caller holds the lock. A viewer that is failing sends, or whose SYN reply
+ * has not gone out in STUCK_MS: one the same peer may take the slot of. A
+ * healthy one is not, or two live panels on one page would take turns
+ * replacing each other, each reconnecting a second after its FIN. */
+static bool looks_dead_locked(const viewer_t *v)
+{
+    return v->fail_first_ms != 0 ||
+           (v->syn_owed && now_ms() - v->opened_ms > STUCK_MS);
 }
 
 /* A peer's session has ended: its viewers go now, without a FIN, since there
@@ -116,6 +159,9 @@ static void on_peer_gone(const char *peer_id)
         if (s_viewers[i].in_use && strcmp(s_viewers[i].peer, peer_id) == 0) {
             drop_locked(&s_viewers[i]);
             closed++;
+        }
+        if (s_fins[i].owed && strcmp(s_fins[i].peer, peer_id) == 0) {
+            s_fins[i].owed = false;
         }
     }
     xSemaphoreGive(s_lock);
@@ -194,6 +240,18 @@ static void console_pump(void *arg)
 
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(100));
+
+        /* FINs for replaced viewers, each copied out and sent after the
+         * lock, like everything else this task sends. */
+        for (int i = 0; i < MAX_VIEWERS; i++) {
+            xSemaphoreTake(s_lock, portMAX_DELAY);
+            fin_owed_t f = s_fins[i];
+            s_fins[i].owed = false;
+            xSemaphoreGive(s_lock);
+            if (f.owed) {
+                bitbang_swsp_send_frame(f.peer, f.dc, f.stream, BB_SWSP_FIN, "", 0);
+            }
+        }
 
         for (int i = 0; i < MAX_VIEWERS; i++) {
             /* Snapshot, send, write back. Never send while holding the lock:
@@ -361,13 +419,33 @@ int bitbang_console_stream_open(const char *peer_id, void *dc, uint32_t stream,
         cursor = (uint64_t) since->valuedouble;
     }
 
+    /* A free slot, or with none free the oldest of this peer's viewers that
+     * looks dead. With as many slots as sessions, a peer's stale viewers
+     * would otherwise lock a second person out; replacing the peer's own
+     * spends nobody else's. A peer whose viewers are all healthy is refused
+     * as before, and its page backs off. The replaced stream is owed a FIN,
+     * so its panel sees the close; the pump sends it, for the reason the SYN
+     * reply below is the pump's. */
     xSemaphoreTake(s_lock, portMAX_DELAY);
     viewer_t *v = NULL;
+    viewer_t *oldest = NULL;
     for (int i = 0; i < MAX_VIEWERS; i++) {
-        if (!s_viewers[i].in_use) {
-            v = &s_viewers[i];
+        viewer_t *c = &s_viewers[i];
+        if (!c->in_use) {
+            v = c;
             break;
         }
+        if (strcmp(c->peer, peer_id ? peer_id : "") == 0 && looks_dead_locked(c) &&
+            (oldest == NULL || c->opened < oldest->opened)) {
+            oldest = c;
+        }
+    }
+    bool replaced = false;
+    uint32_t replaced_stream = 0;
+    if (v == NULL && oldest != NULL && owe_fin_locked(oldest)) {
+        v = oldest;
+        replaced = true;
+        replaced_stream = v->stream;
     }
     if (v == NULL) {
         xSemaphoreGive(s_lock);
@@ -377,6 +455,8 @@ int bitbang_console_stream_open(const char *peer_id, void *dc, uint32_t stream,
     }
     memset(v, 0, sizeof(*v));
     v->in_use = true;
+    v->opened = ++s_opens;
+    v->opened_ms = now_ms();
     v->dc = dc;
     v->stream = stream;
     v->cursor = cursor;
@@ -398,6 +478,11 @@ int bitbang_console_stream_open(const char *peer_id, void *dc, uint32_t stream,
      * time stuck the full 10 s and then dropped as "send queue full". */
     v->syn_owed = true;
     xSemaphoreGive(s_lock);
+
+    if (replaced) {
+        ESP_LOGI(TAG, "viewer on stream %u replaced by stream %u, same peer",
+                 (unsigned) replaced_stream, (unsigned) stream);
+    }
 
     if (s_pump == NULL) {
         bitbang_swsp_set_send_failed_handler(on_send_failed);

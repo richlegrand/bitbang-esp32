@@ -542,3 +542,8 @@ int bitbang_protocol_dns_failures(void)
 {
     return g.dns_failures;
 }
+
+void bitbang_protocol_dns_reset(void)
+{
+    g.dns_failures = 0;
+}

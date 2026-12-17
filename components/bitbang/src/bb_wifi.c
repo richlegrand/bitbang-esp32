@@ -45,6 +45,7 @@
 #include "nvs.h"
 
 #include "bitbang_identity.h"
+#include "bitbang_protocol.h"
 #include "bitbang_settings.h"
 #include "bb_wifi.h"
 
@@ -295,6 +296,10 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
             ESP_LOGW(TAG, "got ip " IPSTR ", but no DNS server with it", IP2STR(&e->ip_info.ip));
         }
         s.renewing = false;
+        /* Lookups that failed while the station was down, as it is during
+         * a rejoin, would otherwise count toward rejoining again right after
+         * this fresh lease. */
+        bitbang_protocol_dns_reset();
         esp_timer_stop(s.outage);
         xEventGroupSetBits(s.ev, B_GOT_IP);
     }
