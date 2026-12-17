@@ -121,5 +121,5 @@ const camera_board_t camera_board = {
 };
 
 #else
-#error "no camera board chosen: build with -D BITBANG_BOARD=<id> (README.md, Boards)"
+#error "no camera board chosen: pick one in menuconfig, bitBang camera > Board"
 #endif

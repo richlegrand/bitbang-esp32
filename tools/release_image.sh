@@ -101,7 +101,7 @@ fi
 grep -q '^CONFIG_BITBANG_WIFI_AP_TEST=y' "$WORK/sdkconfig" && { echo "AP test build; refusing" >&2; exit 1; }
 
 # What the build says it is, rather than what the arguments asked for: the
-# project name (camera-esp32s3-eye, hello) and the chip.
+# project name (camera, hello) and the chip.
 PROJECT=$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["project_name"])' \
           "$WORK/build/project_description.json")
 CHIP=$(sed -n 's/^CONFIG_IDF_TARGET="\(.*\)"/\1/p' "$WORK/sdkconfig")

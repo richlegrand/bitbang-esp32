@@ -1,10 +1,10 @@
 /*
  * The board this image is built for: its camera pins, microphone, flash LED
- * and screen, as data (board.c). Chosen at build time, with
- * -D BITBANG_BOARD=<id> (README.md, *Boards*), so an image knows its board from
- * the first instruction and carries nothing for any other. The camera server,
- * the microphone and the screen are each handed it, and know nothing of how
- * it was chosen.
+ * and screen, as data (board.c). Chosen at build time, in menuconfig
+ * (bitBang camera > Board, after idf.py set-target), so an image knows its
+ * board from the first instruction and carries nothing for any other. The
+ * camera server, the microphone and the screen are each handed it, and know
+ * nothing of how it was chosen.
  */
 #pragma once
 

@@ -10,9 +10,8 @@ choice BITBANG_CAMERA_BOARD
       microphone, a flash LED or a screen (main/board.c). An image runs on
       the board it was built for and no other.
 
-      Choose it with -D BITBANG_BOARD=<id> rather than here: that also sets
-      the chip and names the image camera-<id> (README.md, Boards). Anything
-      not listed uses Custom, with the pins below.
+      Only boards for the chip set with idf.py set-target are listed.
+      Anything not listed uses Custom, with the pins below.
 
 config BITBANG_CAMERA_BOARD_ESP32S3_EYE
     bool "ESP32-S3-EYE"

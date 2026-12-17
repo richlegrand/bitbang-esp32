@@ -180,7 +180,7 @@ so it is the version built into the running firmware.
 
 ```json
 {"running":"ota_1","state":"pending-verify","target":"ota_0",
- "target_size":3145728,"chip_id":9,"version":"...","project":"camera-esp32s3-eye",
+ "target_size":3145728,"chip_id":9,"version":"...","project":"camera",
  "date":"...","time":"...","idf":"v5.5.5","sha256":"..."}
 ```
 
