@@ -138,9 +138,8 @@ You'll need ESP-IDF v5.5 or later and an ESP32 or ESP32-S3 with PSRAM. In short:
 
 6. Delete the old `sdkconfig`, build and flash.
 
-The [component's README](components/bitbang/README.md) walks through each step
-with the exact files and commands, and [api.md](docs/api.md) covers the rest of
-the API.
+[api.md](docs/api.md#adding-bitbang-to-a-project) walks through each step
+with the exact files and commands, and covers the rest of the API.
 
 ## Documentation
 
