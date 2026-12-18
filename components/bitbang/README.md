@@ -22,70 +22,13 @@ This component pulls in the rest: `bitbang_signaling`, `bitbang_httpd`,
 `bitbang_settings`, `bitbang_console`, `bitbang_ota`, `bitbang_stream`, and
 our build of the KVS WebRTC SDK's ESP-IDF port.
 
-## Requirements
-
-- ESP-IDF v5.5 or later.
-- An ESP32 or ESP32-S3 **with PSRAM**: an ESP32 WROVER module or the
-  ESP32-CAM; an ESP32-S3 with octal PSRAM (N8R8 modules, the ESP32-S3-EYE,
-  the XIAO ESP32S3 Sense). Boards without PSRAM can't run it.
-- 4 MB of flash or more. A bitBang image is 1.7 to 1.9 MB, larger than
-  ESP-IDF's default partition tables allow.
-
 ## Adding it to a project
 
-1. **Add the component,** and let ESP-IDF download it. A new project targets
-   the original ESP32; for an S3, run `idf.py set-target esp32s3` first.
-
-       idf.py add-dependency "richlegrand/bitbang"
-       idf.py reconfigure
-
-2. **Copy its settings and a partition table** next to your top-level
-   `CMakeLists.txt`:
-
-       cp managed_components/richlegrand__bitbang/sdkconfig.bitbang* .
-       cp managed_components/richlegrand__bitbang/partitions/ota_4mb.csv partitions.csv
-
-   `sdkconfig.bitbang` has the settings bitBang can't work without, and the
-   tuning it was measured with; `sdkconfig.bitbang.esp32s3` is read by itself
-   on an S3. The partition table has two app slots, so the device can be
-   updated from the browser, and a core dump partition for crash reports. On
-   8 MB of flash, take `ota_8mb.csv` instead.
-
-3. **List the settings first** in your top-level `CMakeLists.txt`, before
-   `project.cmake`, so your own file overrides them:
-
-   ```cmake
-   set(SDKCONFIG_DEFAULTS "sdkconfig.bitbang" "sdkconfig.defaults")
-   include($ENV{IDF_PATH}/tools/cmake/project.cmake)
-   ```
-
-4. **Describe your board** in `sdkconfig.defaults`:
-
-   ```
-   CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
-   CONFIG_PARTITION_TABLE_CUSTOM=y
-   CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
-   ```
-
-   With 8 MB, `CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y` instead. An ESP32-S3 with
-   octal PSRAM also needs `CONFIG_SPIRAM_MODE_OCT=y`.
-
-5. **Require the component** in your main component's `CMakeLists.txt`:
-
-   ```cmake
-   idf_component_register(
-       SRCS "main.c"
-       INCLUDE_DIRS "."
-       REQUIRES bitbang esp_http_server
-   )
-   ```
-
-6. **Delete any generated `sdkconfig`,** so the defaults are read, and build.
-
-A build missing a setting bitBang can't work without stops with an `#error`
-naming it.
-[configuration.md](https://github.com/richlegrand/bitbang-esp32/blob/main/docs/configuration.md)
-lists every option and what `sdkconfig.bitbang` sets and why.
+It needs ESP-IDF v5.5 or later, an ESP32 or ESP32-S3 with PSRAM, and 4 MB of
+flash.
+[Adding bitBang to a project](https://github.com/richlegrand/bitbang-esp32/blob/main/docs/api.md#adding-bitbang-to-a-project)
+has the steps: the dependency, its settings and partition table, and two
+calls.
 
 ## A first device
 
@@ -172,8 +115,9 @@ and restart into the previous image if that hasn't happened in 10 minutes.
 The guides ship in this component's `docs/` folder, and are on
 [GitHub](https://github.com/richlegrand/bitbang-esp32/tree/main/docs):
 
-- `api.md`: `bitbang_init` and `bitbang_start`, the config struct, serving
-  pages, Wi-Fi and provisioning, the device's links and PIN
+- `api.md`: adding bitBang to a project, `bitbang_init` and `bitbang_start`,
+  the config struct, serving pages, Wi-Fi and provisioning, the device's
+  links and PIN
 - `configuration.md`: every menuconfig option, and what `sdkconfig.bitbang`
   sets and why
 - `settings.md`: settings tables, persistence, the settings page

@@ -8,35 +8,44 @@ their own: [settings.md](settings.md), [console.md](console.md),
 
 ## Adding bitBang to a project
 
-ESP-IDF v5.5 or later, and an ESP32 or ESP32-S3 with PSRAM and at least 4 MB
-of flash; a bitBang image is 1.7 to 1.9 MB, more than ESP-IDF's default
-partition tables allow.
+You'll need:
 
-1. Add the component. A new project targets the original ESP32; run
-   `idf.py set-target esp32s3` first for an S3.
+- ESP-IDF v5.5 or later.
+- An ESP32 or ESP32-S3 **with PSRAM**: an ESP32 WROVER module or the
+  ESP32-CAM; an ESP32-S3 with octal PSRAM (N8R8 modules, the ESP32-S3-EYE,
+  the XIAO ESP32S3 Sense). Boards without PSRAM can't run it.
+- 4 MB of flash or more. A bitBang image is 1.7 to 1.9 MB, larger than
+  ESP-IDF's default partition tables allow.
+
+Then:
+
+1. **Add the component,** and let ESP-IDF download it. A new project targets
+   the original ESP32; for an S3, run `idf.py set-target esp32s3` first.
 
        idf.py add-dependency "richlegrand/bitbang"
        idf.py reconfigure
 
-2. Copy its settings and a partition table next to the top-level
-   `CMakeLists.txt` (`ota_8mb.csv` on 8 MB of flash):
+2. **Copy its settings and a partition table** next to your top-level
+   `CMakeLists.txt`:
 
        cp managed_components/richlegrand__bitbang/sdkconfig.bitbang* .
        cp managed_components/richlegrand__bitbang/partitions/ota_4mb.csv partitions.csv
 
-   `sdkconfig.bitbang` is what bitBang needs, plus its measured tuning;
-   `sdkconfig.bitbang.esp32s3` is read by itself on an S3. The table has two
-   app slots, for updates from the browser, and a core dump partition.
+   `sdkconfig.bitbang` has the settings bitBang can't work without, and the
+   tuning it was measured with; `sdkconfig.bitbang.esp32s3` is read by itself
+   on an S3. The partition table has two app slots, so the device can be
+   updated from the browser, and a core dump partition for crash reports. On
+   8 MB of flash, take `ota_8mb.csv` instead.
 
-3. List the settings first, before `project.cmake`, so your own file
-   overrides them:
+3. **List the settings first** in your top-level `CMakeLists.txt`, before
+   `project.cmake`, so your own file overrides them:
 
    ```cmake
    set(SDKCONFIG_DEFAULTS "sdkconfig.bitbang" "sdkconfig.defaults")
    include($ENV{IDF_PATH}/tools/cmake/project.cmake)
    ```
 
-4. Describe the board in `sdkconfig.defaults`:
+4. **Describe your board** in `sdkconfig.defaults`:
 
    ```
    CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
@@ -44,34 +53,50 @@ partition tables allow.
    CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
    ```
 
-   `CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y` for 8 MB; an S3 with octal PSRAM also
-   needs `CONFIG_SPIRAM_MODE_OCT=y`.
+   With 8 MB, `CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y` instead. An ESP32-S3 with
+   octal PSRAM also needs `CONFIG_SPIRAM_MODE_OCT=y`.
 
-5. List `bitbang` in your `main` component's `REQUIRES`, plus the component
-   of each other bitBang header you include:
+5. **Require the component** in your main component's `CMakeLists.txt`, plus
+   the component of each other bitBang header you include, such as
+   `bitbang_settings` ([Headers](#headers)):
 
    ```cmake
-   idf_component_register(SRCS "hello_main.c" INCLUDE_DIRS "."
-       REQUIRES bitbang bitbang_settings esp_http_server esp_driver_gpio nvs_flash)
+   idf_component_register(
+       SRCS "main.c"
+       INCLUDE_DIRS "."
+       REQUIRES bitbang esp_http_server
+   )
    ```
 
-6. Delete any generated `sdkconfig`, so the defaults are read, and build. A
-   build missing a setting bitBang can't work without stops with an `#error`
-   naming it; [configuration.md](configuration.md) lists every option.
+6. **Call two functions** ([Lifecycle](#lifecycle)):
 
-From a clone of this repository instead of the registry
-([CONTRIBUTING.md](../CONTRIBUTING.md#building-from-a-clone)), skip step 1 and
-the settings copy: `bitbang.cmake` adds the components and names the settings
-file. Copy the partition table from the clone's `partitions/`, and step 3
-becomes:
+   ```c
+   bitbang_config_t cfg = BITBANG_CONFIG_DEFAULT();
+   ESP_ERROR_CHECK(bitbang_init(&cfg));          /* NVS, identity, Wi-Fi */
+
+   /* start esp_http_server and register your pages, as always */
+
+   ESP_ERROR_CHECK(bitbang_start(server));       /* connect and serve */
+   ```
+
+7. **Delete any generated `sdkconfig`,** so the defaults are read, then build
+   and flash. A build missing a setting bitBang can't work without stops with
+   an `#error` naming it. [configuration.md](configuration.md) lists every
+   option, and what `sdkconfig.bitbang` sets and why.
+
+### From a clone
+
+To build against a checkout of this repository instead of the registry
+([CONTRIBUTING.md](../CONTRIBUTING.md#building-from-a-clone)), skip step 1
+and the settings copy in step 2: `bitbang.cmake` adds the components and
+names the settings file. Copy the partition table from the clone's
+`partitions/`, and step 3 becomes:
 
 ```cmake
 include(path/to/bitbang-esp32/bitbang.cmake)
 set(SDKCONFIG_DEFAULTS "${BITBANG_SDKCONFIG_DEFAULTS}" "sdkconfig.defaults")
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 ```
-
-Steps 4 to 6 are the same.
 
 ## Headers
 

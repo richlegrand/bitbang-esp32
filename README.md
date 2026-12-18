@@ -16,7 +16,7 @@ forwarding, no cloud account, no app to install.
 
 [**Give it a try**](https://bitba.ng/setup/) with the web installer (literally takes 2 minutes).
 
-## What bitBang includes 
+## What bitBang includes
 
 - **Access your device with a browser from anywhere** That's the main thing
   [bitBang](https://github.com/richlegrand/bitbang) does.
@@ -117,34 +117,16 @@ The owner link includes privileged things like a restart button, console, device
 ## Add bitBang to your project
 
 BitBang is an ESP-IDF component on the
-[component registry](https://components.espressif.com/components/richlegrand/bitbang).
-You'll need ESP-IDF v5.5 or later and an ESP32 or ESP32-S3 with PSRAM. In short:
-
-1. Add it: `idf.py add-dependency "richlegrand/bitbang"`.
-2. Copy in its settings (`sdkconfig.bitbang*`) and a partition table.
-3. List `sdkconfig.bitbang` first in `SDKCONFIG_DEFAULTS`.
-4. Describe your board in `sdkconfig.defaults`: flash size, partition table,
-   PSRAM mode.
-5. Call two functions:
-
-   ```c
-   bitbang_config_t cfg = BITBANG_CONFIG_DEFAULT();
-   ESP_ERROR_CHECK(bitbang_init(&cfg));          /* NVS, identity, Wi-Fi */
-
-   /* start esp_http_server and register your pages, as always */
-
-   ESP_ERROR_CHECK(bitbang_start(server));       /* connect and serve */
-   ```
-
-6. Delete the old `sdkconfig`, build and flash.
-
-[api.md](docs/api.md#adding-bitbang-to-a-project) walks through each step
-with the exact files and commands, and covers the rest of the API.
+[component registry](https://components.espressif.com/components/richlegrand/bitbang),
+for ESP-IDF v5.5 or later and an ESP32 or ESP32-S3 with PSRAM.
+[Adding bitBang to a project](docs/api.md#adding-bitbang-to-a-project) has
+the steps.
 
 ## Documentation
 
-- [api.md](docs/api.md): `bitbang_init` and `bitbang_start`, the config
-  struct, serving pages, Wi-Fi and provisioning, the device's links
+- [api.md](docs/api.md): adding bitBang to a project, `bitbang_init` and
+  `bitbang_start`, the config struct, serving pages, Wi-Fi and provisioning,
+  the device's links
 - [configuration.md](docs/configuration.md): every menuconfig option, and
   what `sdkconfig.bitbang` sets and why
 - [settings.md](docs/settings.md): the settings table, persistence, the
