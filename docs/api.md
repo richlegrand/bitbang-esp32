@@ -436,22 +436,45 @@ access point after 30 s, for testing all of this.
 
 ## The device's links
 
-Both are `https://<server>/<uid>#<code>`. The code decides access:
+Each bitBang URL has the following structure:
 
-- **Owner:** everything: every setting, the console, restart, Wi-Fi and
-  updates.
-- **Share:** the app's pages and streams, reading the settings, and changing
-  only rows marked `.guest` ([settings.md](settings.md)).
+    https://<server>/<uid>#<code>
 
-The owner can switch the share link off on the Device tab: its sessions are
-closed, it's refused until it's on again, and `bitbang_url()` returns an
-empty string. `CONFIG_BITBANG_SHARE_LINK` off leaves only the owner link.
+A device currently has two codes, owner and share.
+
+- **Owner link** (owner code): "all access" including every setting, the
+  console, restart, Wi-Fi and updates.
+- **Share link** (share code): limited access, usually the pages and
+  streams, reading the settings, and changing only rows marked `.guest`
+  ([settings.md](settings.md)).
+
+The owner can disable the share link on the Device tab: its sessions are
+closed, it's refused until it's enabled again, and `bitbang_url()` returns an
+empty string. `CONFIG_BITBANG_SHARE_LINK` off leaves only the owner link. A
+[PIN](#pin), if set, is asked for on either link.
+
+### From code to access
+
+When a browser connects, it sends the code from the URL's fragment, encrypted
+to the device's public key; the server never sees it. The device compares it
+with both of its codes (in constant time), which gives the code's role, owner
+or share. `bb_access_for_role()` turns the role into a 64-bit mask, and from
+then on every check asks the mask, never the code. A code is just a mapping
+to access bits. (The one exception: disabling the share link closes the
+sessions that came in on the share code.)
+
+Only the codes are stored, in NVS namespace `bitbang` beside the device's
+private key: `ocode` the owner code and `code` the share code, 8 random bytes
+each, as 11 base64url characters. The masks are not stored (for now); each
+role's mask is fixed in firmware, `BB_ACCESS_ALL` for the owner and
+`BB_ACCESS_SHARE` for the share link, so changing what a link may do is a
+firmware change. The share link's on/off switch is the `device.share`
+setting, saved with the other settings.
 
 ### Access bits
 
-Each session gets a 64-bit mask from the code it came in with, and everything
-after asks the mask, not which link it was. Bits are independent permissions,
-not levels. They're in `bitbang_access.h`:
+The bits are independent permissions, not levels. They're in
+`bitbang_access.h`:
 
 | Bit | Name | Guards | Share |
 |---|---|---|---|
@@ -470,14 +493,17 @@ not levels. They're in `bitbang_access.h`:
 | 17 | `BB_ACCESS_IO` | reserved for driving pins; nothing checks it yet | yes |
 
 Bits 0 to 15 are bitBang's core, 16 to 31 its modules (the share link holds
-all of them), and 32 to 63 the app's own. The owner's mask is every bit,
-`BB_ACCESS_ALL`; the share link's is `BB_ACCESS_SHARE`, which holds none of
-the app's bits. An app uses its bits in a settings row's `access` and `see`
-([settings.md](settings.md)), so a row guarded by one is the owner's alone.
+all of them), and 32 to 63 the app's own. The owner holds every bit; the
+share link holds none of the app's. So an app that guards a settings row with
+one of its bits, in the row's `access` or `see` ([settings.md](settings.md)),
+makes that row the owner's alone.
 
-With `print_url`, each registration prints both in a box on the serial port;
-with `print_qr`, the first after boot also prints the owner link as a QR code.
-Neither goes to the console backlog, where a remote session could read it.
+### Getting the links
+
+With `print_url`, each registration prints both links in a box on the serial
+port; with `print_qr`, the first after boot also prints the owner link as a
+QR code. Neither goes to the console backlog, where a remote session could
+read it. In code:
 
 ```c
 size_t      bitbang_url(char *buf, size_t cap);        /* share link */
