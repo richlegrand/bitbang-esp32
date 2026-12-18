@@ -74,9 +74,10 @@ uint64_t bitbang_console_first(void);
 size_t bitbang_console_read(uint64_t *cursor, void *out, size_t max,
                             uint64_t *dropped);
 
-/* Where a reader starts to get the last `tail` bytes, or everything the ring
- * holds when that is less; UINT64_MAX asks for everything. *head and *first,
- * when not NULL, are bitbang_console_head and _first at the same moment. */
+/* Internal: where a reader starts to get the last `tail` bytes, or everything
+ * the ring holds when that is less; UINT64_MAX asks for everything. *head and
+ * *first, when not NULL, are bitbang_console_head and _first at the same
+ * moment. */
 uint64_t bitbang_console_tail_cursor(uint64_t tail, uint64_t *head,
                                      uint64_t *first);
 
@@ -89,9 +90,9 @@ uint64_t bitbang_console_tail_cursor(uint64_t tail, uint64_t *head,
 int bitbang_console_stream_open(const char *peer_id, void *dc, uint32_t stream,
                                 const void *syn);
 
-/* A later frame on a stream the console may own. Returns true when it did,
- * which is how the caller knows not to treat it as an HTTP body. A DAT frame
- * is a viewer's input, framed as shell input is (swsp.md 5.4 and 5.6). */
+/* Internal: a later frame on a stream the console may own. Returns true when
+ * it did, which is how the caller knows not to treat it as an HTTP body. A DAT
+ * frame is a viewer's input, framed as shell input is (swsp.md 5.4 and 5.6). */
 bool bitbang_console_stream_frame(const char *peer_id, uint32_t stream,
                                   uint16_t flags, const uint8_t *payload,
                                   size_t len);
@@ -179,9 +180,9 @@ esp_err_t bitbang_console_crash_seen(void);
 /* "panic", "task watchdog", "power-on": for an esp_reset_reason_t. */
 const char *bitbang_console_reason_name(uint32_t reason);
 
-/* The saved crash as JSON, which the caller deletes: boot, reason, uptime_ms,
- * in_a_row and seen, as the console stream's opening reply carries it; with
- * `full`, also this_boot, app, elf and the excerpt as text, as GET
+/* Internal: the saved crash as JSON, which the caller deletes: boot, reason,
+ * uptime_ms, in_a_row and seen, as the console stream's opening reply carries
+ * it; with `full`, also this_boot, app, elf and the excerpt as text, as GET
  * BITBANG_CONSOLE_CRASH_PATH answers. NULL when none is saved or there is no
  * memory. */
 cJSON *bitbang_console_crash_json(bool full);

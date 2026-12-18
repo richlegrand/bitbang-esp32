@@ -1,34 +1,41 @@
-# The core API
+# The bitBang API
 
-`bitbang.h`: starting bitBang, `bitbang_config_t`, serving pages, Wi-Fi and the
-device's links. The other components have their own guides:
-[settings.md](settings.md), [console.md](console.md), [streams.md](streams.md)
-and [ota.md](ota.md). Options are in [configuration.md](configuration.md).
+How to start bitBang, configure it, serve pages, handle Wi-Fi, and give out
+the device's links. Settings, the console, streams and updates have guides of
+their own: [settings.md](settings.md), [console.md](console.md),
+[streams.md](streams.md) and [ota.md](ota.md). Every build option is in
+[configuration.md](configuration.md).
 
-## Components and headers
+## Adding bitBang to a project
 
-| Component | Header | |
-|---|---|---|
-| `bitbang` | `bitbang.h` | Init, start, links, Wi-Fi and provisioning |
-| `bitbang_settings` | `bitbang_settings.h` | Settings registry and page |
-| `bitbang_stream` | `bitbang_stream.h` | Data channels of your own |
-| `bitbang_console` | `bitbang_console.h` | Log backlog and console page |
-| `bitbang_ota` | `bitbang_ota.h` | Firmware updates |
-| `bitbang_signaling` | | Signaling client, identity, protocol (internal) |
-| `bitbang_httpd` | | Data channel to HTTP bridge (internal) |
+From the component registry:
 
-Only the five headers listed are API; functions in them marked "Internal" are
-not. `bitbang` requires the rest, so `main` needs `bitbang`, plus each
-component whose header it includes:
+    idf.py add-dependency "richlegrand/bitbang"
+
+Or from a clone of this repository, include `bitbang.cmake` before
+`project.cmake` ([CONTRIBUTING.md](../CONTRIBUTING.md#building-from-a-clone)).
+
+Then list `bitbang` in your `main` component's `REQUIRES`, plus the component
+of each other bitBang header you include:
 
 ```cmake
 idf_component_register(SRCS "hello_main.c" INCLUDE_DIRS "."
     REQUIRES bitbang bitbang_settings esp_http_server esp_driver_gpio nvs_flash)
 ```
 
-From the registry, add `richlegrand/bitbang` (see the
-[component README](../components/bitbang/README.md)). From a checkout, include
-`bitbang.cmake` before `project.cmake` (see [CONTRIBUTING.md](../CONTRIBUTING.md#building-from-a-clone)).
+## Headers
+
+| Header | Component | For |
+|---|---|---|
+| `bitbang.h` | `bitbang` | Starting bitBang, Wi-Fi, the device's links |
+| `bitbang_settings.h` | `bitbang_settings` | Settings and the settings page |
+| `bitbang_console.h` | `bitbang_console` | The log backlog and console page |
+| `bitbang_stream.h` | `bitbang_stream` | Data channels of your own, such as video |
+| `bitbang_ota.h` | `bitbang_ota` | Firmware updates |
+
+These five are the API. A function in them marked "Internal" is for bitBang's
+own components, not your code. `bitbang_signaling` and `bitbang_httpd` are
+internal too, and `bitbang` brings them in for you.
 
 ## Lifecycle
 
@@ -48,7 +55,9 @@ be registered once the network is up, hence two calls.
 must outlive the call.
 
 1. `nvs_flash_init()`. It never erases NVS: `ESP_ERR_NVS_NO_FREE_PAGES` and
-   `ESP_ERR_NVS_NEW_VERSION_FOUND` are returned to you.
+   `ESP_ERR_NVS_NEW_VERSION_FOUND` are returned to you. Call
+   `bitbang_nvs_init()` first if the app keeps nothing of its own in NVS
+   ([Utilities](#utilities)).
 2. Load the device identity, or generate an RSA-2048 key on a blank device.
 3. With `netif` NULL, bring up Wi-Fi, provisioning if needed
    ([Wi-Fi](#wi-fi)). Otherwise use the network as it is.
@@ -110,7 +119,7 @@ Start from `BITBANG_CONFIG_DEFAULT()`. A zeroed struct turns off `console`,
 
 ### Network
 
-| Field | Default | |
+| Field | Default | Meaning |
 |---|---|---|
 | `netif` | NULL | NULL: bitBang owns Wi-Fi ([Wi-Fi](#wi-fi)). Otherwise the network is already up (Ethernet, your own Wi-Fi) and bitBang doesn't touch it. |
 | `ap_ssid` | NULL | Provisioning access point name. NULL: `bitbang-` and four characters of the UID. |
@@ -128,7 +137,7 @@ typedef void (*bitbang_net_cb_t)(bitbang_net_state_t state,
                                  const bitbang_net_info_t *info, void *user);
 ```
 
-| State | |
+| State | Meaning |
 |---|---|
 | `BITBANG_NET_CONNECTING` | Trying the stored network |
 | `BITBANG_NET_CONNECTED` | Has an address |
@@ -142,7 +151,7 @@ typedef void (*bitbang_net_cb_t)(bitbang_net_state_t state,
 
 ### Modules
 
-| Field | Default | |
+| Field | Default | Meaning |
 |---|---|---|
 | `console` | true | Start the console. |
 | `settings` | true | Register the Device tab. The registry works either way. |
@@ -153,7 +162,7 @@ These decide what starts, not what is linked.
 
 ### Signaling and callbacks
 
-| Field | Default | |
+| Field | Default | Meaning |
 |---|---|---|
 | `connect_timeout_ms` | 10000 | Signaling WebSocket network timeout. |
 | `on_state` | NULL | `void (*)(bitbang_state_t, void *user)`: `DISCONNECTED`, `CONNECTING`, `CONNECTED`. |
@@ -190,9 +199,33 @@ connect afterwards; sessions already open aren't asked. When the app sets
 
 One PIN per device; the CLI's per-path PINs aren't supported.
 
+## Utilities
+
+```c
+esp_err_t   bitbang_nvs_init(void);
+const char *bitbang_build_id(void);
+void        bitbang_log_heap(const char *tag);
+```
+
+`bitbang_nvs_init` calls `nvs_flash_init()`, and on `ESP_ERR_NVS_NO_FREE_PAGES`
+or `ESP_ERR_NVS_NEW_VERSION_FOUND` erases the partition and initializes it
+again. For an app that keeps nothing in NVS but bitBang's identity and
+settings; call it before `bitbang_init`, which never erases. Erasing loses the
+identity, so the device gets a new UID and new links.
+
+`bitbang_build_id` is the first 16 hex digits of the running image's ELF hash.
+It changes on every link, unlike the boot banner's compile time, so comparing
+it with what `idf.py build` printed confirms the flash took.
+
+`bitbang_log_heap` logs one line at INFO under `tag`: internal RAM free of
+total and its largest free block, then PSRAM free of total and its low-water
+mark. The internal figure is the largest block, not
+`heap_caps_get_minimum_free_size`: that sums each region's own low, which can
+be far below anything the device reached.
+
 ## Serving pages
 
-| `cfg.bridge` | `local_server` | Mode | |
+| `cfg.bridge` | `local_server` | Mode | Behavior |
 |---|---|---|---|
 | true | handle | Direct | Requests are injected into that `esp_http_server`, with no socket. |
 | true | NULL | Loopback | Requests go over TCP to `bridge_host:bridge_port`. |
