@@ -1,10 +1,12 @@
 # The device console
 
-The console keeps the device's recent output in a ring in PSRAM and serves it
-to a browser. A viewer that connects late still sees what was logged before it
-arrived, and the ring survives a crash, so the boot after one can show what
-led up to it. Firmware can also let viewers type into stdin, which turns the
-console into a remote serial terminal.
+The console shows the device's log in a browser, and can take typed input
+like a serial terminal. Add `/*console` to the owner link to access the
+console, or put the panel in your own page
+([Embedding the panel](#embedding-the-panel-in-your-page)). It needs no code:
+`bitbang_start` starts it. A viewer that connects late still sees what was
+logged before it arrived, and the log survives a crash, so the next boot can
+show what led up to it.
 
 The component is `bitbang_console`, header `bitbang_console.h`. Its options
 are in [configuration.md](configuration.md#console). The log level control on
@@ -27,14 +29,62 @@ The ring is a static buffer in `.ext_ram_noinit`, PSRAM that startup doesn't
 clear. It costs `CONFIG_BITBANG_CONSOLE_RING_BYTES` (64 KB by default) of
 PSRAM and none of the internal heap. The build stops with an error without
 `CONFIG_SPIRAM_ALLOW_NOINIT_SEG_EXTERNAL_MEMORY=y`, which `sdkconfig.bitbang`
-sets, so list it first in `SDKCONFIG_DEFAULTS`:
-
-```cmake
-set(SDKCONFIG_DEFAULTS "${BITBANG_SDKCONFIG_DEFAULTS}" "sdkconfig.defaults")
-```
+sets, so list it first in `SDKCONFIG_DEFAULTS`
+([setup](api.md#adding-bitbang-to-a-project)).
 
 `bitbang_console_init` is safe to call twice; the second call does nothing.
 You don't normally call it yourself.
+
+## Viewing it in a browser
+
+### The standalone page
+
+Every device with the console built in serves a console page that needs no
+HTML of yours. The device serves it, and `console-panel.js`, from files
+embedded in the firmware, so they always match the running build. Add
+`/*console` to the owner link to open it:
+
+```
+https://<server>/<uid>#<code>/*console
+```
+
+From a page the device serves, a relative link to `/*console` reaches it.
+
+### Embedding the panel in your page
+
+```html
+<div data-bitbang-page="console"></div>
+<script src="/__bitbang__/bitbang.js"></script>
+```
+
+`bitbang.js` loads `console-panel.js`, which mounts into a shadow root on the
+element. Embedded, the log is 18rem tall unless you set a height on the
+element.
+
+| Attribute | |
+|---|---|
+| `data-bitbang-collapsible` | A toggle that folds the console down to the toggle. Folded, the panel closes its stream; unfolding resumes where it left off. |
+| `data-bitbang-drawer` | Instead, a drawer up from the bottom, 18rem tall (full height on a phone), opened by a `<button data-bitbang-open="console">`. An empty button gets a terminal icon; a page without one gets one in the bottom right corner. A pin docks it at the bottom of the page, remembered per page by the browser. Closed, it closes its stream. |
+| `data-bitbang-keys="page"` | Keys typed anywhere on the page go to the device, except keys aimed at a field, button or link. Without it, click the log, then type. |
+| `data-bitbang-toolbar="none"` | No toolbar. The connection state shows in a corner only while it isn't "connected". |
+
+Style the panel with its CSS custom properties, such as `--accent`, `--dim`,
+`--line`, `--bad` and `--ok`, which cross the shadow boundary. The REPL page
+sets them on its element.
+
+### What the panel does
+
+- Resumes where it left off after a reconnect, instead of replaying the
+  backlog, and marks any gap: bytes older than the ring, or bytes dropped
+  because the viewer fell behind.
+- Colors lines by the IDF level letter, as `idf.py monitor` does, so
+  `CONFIG_LOG_COLORS` isn't needed.
+- Offers a cursor only when input is on ([Input from viewers](#input-from-viewers)).
+- When a crash hasn't been dismissed, shows a strip under the toolbar
+  ("Crash in boot #41, 3 boots ago: panic after 12.2 min") with Show,
+  Download and Dismiss. Dismiss marks it seen on the device.
+- Shows settings declared for the console panel, such as the log level, in
+  its toolbar ([settings.md](settings.md)).
 
 ## What is captured
 
@@ -120,10 +170,8 @@ reading.
 
 ## Serving it to viewers
 
-Once init succeeds, the device advertises the `console` stream type to
-sessions that may read it. Both ways in live under `/__bitbang/`, which bitBang
-answers before bridging anything to your server, so they work with
-`cfg.bridge = false` too.
+Both ways in live under `/__bitbang/`, which bitBang answers before bridging
+anything to your server, so they work with `cfg.bridge = false` too.
 
 ### The backlog: GET /__bitbang/console
 
@@ -134,52 +182,11 @@ request.
 
 ### The live stream
 
-A viewer opens a WebSocket on the same path:
-
-```js
-new WebSocket('/__bitbang/console?tail=65536')
-```
-
-The browser runtime turns this into a stream whose SYN is
-`{"type":"console","tail":65536}`, and `bitbang_httpd` hands it to the
-console. The SYN picks the starting point:
-
-| Field | |
-|---|---|
-| `since` | Resume from this sequence. One older than the ring is clamped, and the gap reported. |
-| `tail` | Bytes of history a fresh viewer wants, capped at what the ring holds. |
-| neither | Everything the ring holds. |
-
-The device replies before sending any data:
-
-```json
-{"first_seq":0,"head":5120,"from":0,"input":false,"boot":44,
- "crash":{"boot":41,"reason":"panic","uptime_ms":734120,"in_a_row":1,"seen":false}}
-```
-
-| Field | |
-|---|---|
-| `first_seq` | Oldest byte in the ring when the stream opened. |
-| `head` | Head at open. Bytes past it are live. |
-| `from` | Where this viewer starts. |
-| `input` | Whether this session may type. |
-| `boot` | This boot's number. |
-| `crash` | The saved crash, without its text. Absent when there is none. |
-
-After that, every DAT frame is one tag byte, then bytes:
-
-| Tag | |
-|---|---|
-| `0x00` | History, from before the stream opened. |
-| `0x01` | Live output. A chunk that crosses into live is tagged live. |
-| `0x02` | JSON control. `{"dropped":4096}` means the viewer fell behind and lost that many bytes. |
-
-The pump task, `bb_console`, polls every 100 ms and sends each viewer up to 8
-chunks of 1024 bytes per pass. Up to 4 viewers at once; a fifth is refused. A
-failed send makes the pump leave that viewer alone for 1 s while output waits
-in the ring; 2 s without another failure ends the run, and after 5 s of
-failures the device closes the stream with a FIN so a browser still there
-reconnects and resumes. When a session ends, its viewers are dropped at once.
+A WebSocket on the same path, which the browser runtime carries as a
+`console` stream. `?tail=N` asks for N bytes of history first, and
+`?since=<seq>` resumes from a sequence number, so a reconnect picks up where
+it left off. Up to 4 viewers at once; a fifth is refused. A viewer that falls
+behind is told how many bytes it lost. The panel speaks this for you.
 
 ## Input from viewers
 
@@ -209,9 +216,8 @@ waiting. A non-blocking descriptor returns `EAGAIN` when the queue is empty.
 With `CONFIG_BITBANG_SERIAL_SETUP` on, serial lines starting with `bb>` go to
 bitBang's setup protocol and never reach stdin.
 
-A viewer's keystrokes arrive as DAT frames on its console stream whose first
-byte is `0x00`, the same framing as a shell stream. With input off, they are
-dropped. Bytes that don't fit in the queue are lost. The serial console's line
+A viewer's keystrokes are dropped while input is off, and bytes that don't
+fit in the queue are lost. The serial console's line
 ending translation applies to them too: with
 `CONFIG_LIBC_STDIN_LINE_ENDING_CR` a CR becomes LF, and with
 `CONFIG_LIBC_STDIN_LINE_ENDING_CRLF` a CR is dropped. Browsers send CR for
@@ -219,13 +225,11 @@ Enter.
 
 ### Answering the terminal
 
-linenoise in full mode measures the terminal at the start of every line
-(`ESC[6n`, `ESC[999C`, `ESC[6n`, `ESC[nD`) and blocks for each answer. No
-single terminal can answer for many viewers and a serial monitor, so once
-input is enabled the device removes these sequences from the output and
-answers `ESC[6n` itself, at the front of the input queue: `ESC[1;256R` inside
-the width probe (`ESC[999C` to `ESC[nD`) and `ESC[1;1R` otherwise. The width
-is always 256 columns. Other escape sequences pass through.
+linenoise in full mode asks the terminal for its size at the start of every
+line, and no one terminal can answer for several viewers and a serial
+monitor. With input on, the device takes those queries out of the output and
+answers them itself, as a terminal 256 columns wide, so full-mode linenoise
+works for every viewer.
 
 ## The crash after a reset
 
@@ -343,11 +347,7 @@ Log lines print into the line being typed, so the example keeps them out:
 ### The loop
 
 `repl_task` is a plain linenoise loop in full mode (history, line editing,
-tab completion) that calls `esp_console_run`, and the console answers its
-width probe ([above](#answering-the-terminal)). It doesn't use
-`esp_console_new_repl_usb_serial_jtag`: that constructor probes the terminal
-with a short timeout, the bench terminal's late reply lands in the queue as
-typing, and it installs a serial driver the example doesn't need.
+tab completion) that calls `esp_console_run`.
 
 ### Commands
 
@@ -371,65 +371,3 @@ The example serves one page at `/`, the console filling the window:
 <div id=con data-bitbang-page=console data-bitbang-keys=page data-bitbang-toolbar=none></div>
 <script src=/__bitbang__/bitbang.js></script>
 ```
-
-## The browser side
-
-### Embedding the panel in your page
-
-```html
-<div data-bitbang-page="console"></div>
-<script src="/__bitbang__/bitbang.js"></script>
-```
-
-`bitbang.js` loads `console-panel.js`, which mounts into a shadow root on the
-element. Embedded, the log is 18rem tall unless you set a height on the
-element.
-
-| Attribute | |
-|---|---|
-| `data-bitbang-collapsible` | A toggle that folds the console down to the toggle. Folded, the panel closes its stream; unfolding resumes where it left off. |
-| `data-bitbang-drawer` | Instead, a drawer up from the bottom, 18rem tall (full height on a phone), opened by a `<button data-bitbang-open="console">`. An empty button gets a terminal icon; a page without one gets one in the bottom right corner. A pin docks it at the bottom of the page, remembered per page by the browser. Closed, it closes its stream. |
-| `data-bitbang-keys="page"` | Keys typed anywhere on the page go to the device, except keys aimed at a field, button or link. Without it, click the log, then type. |
-| `data-bitbang-toolbar="none"` | No toolbar. The connection state shows in a corner only while it isn't "connected". |
-
-Style the panel with its CSS custom properties, such as `--accent`, `--dim`,
-`--line`, `--bad` and `--ok`, which cross the shadow boundary. The REPL page
-sets them on its element.
-
-### The standalone page
-
-Every device with the console built in serves a console page that needs no
-HTML of yours. The device serves it, and `console-panel.js`, from files
-embedded in the firmware, so they always match the running build:
-
-```
-https://<server>/<uid>#<code>/*console
-```
-
-From a page the device serves, a relative link to `/*console` reaches it.
-
-### What the panel does
-
-- Opens `/__bitbang/console?tail=65536` the first time and `?since=<seq>` on
-  each reconnect, so a reconnect resumes instead of replaying.
-- Reconnects with backoff, from 1 s up to 15 s.
-- Shows `[N bytes older than the buffer are gone]` when `first_seq` is past
-  `from`, and `[N bytes dropped -- viewer fell behind]` on a `dropped`
-  control.
-- Colors lines by the IDF level letter (`E`, `W`, `I`, `D`, `V`), as
-  `idf.py monitor` does, so `CONFIG_LOG_COLORS` isn't needed. ANSI colors,
-  when present, win.
-- Handles the escapes linenoise uses on the current line and ignores moves
-  between lines.
-- Offers a cursor only when the SYN reply says `"input": true`. Keys and
-  pastes go out as `0x00` frames of at most 1024 bytes: Enter as CR,
-  Backspace as Ctrl-H, Ctrl-letter as its control character, and the arrows,
-  Home, End and Delete as their escape sequences. Ctrl-C with text selected
-  copies instead.
-- When the SYN reply reports a crash nobody has dismissed, shows a strip
-  under the toolbar ("Crash in boot #41, 3 boots ago: panic after 12.2 min")
-  with Show, Download and Dismiss. Dismiss marks it seen on the device. The
-  excerpt is rendered with the REPL's line editing applied, so a typed command
-  reads as one line; the endpoint keeps the raw bytes.
-- Shows settings declared for the console panel, such as the log level, in
-  its toolbar ([settings.md](settings.md)).
