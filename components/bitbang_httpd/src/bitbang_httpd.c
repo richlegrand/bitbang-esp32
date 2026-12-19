@@ -425,6 +425,10 @@ static bool refused(stream_t *s, uint64_t need, const char *what)
 
 static void serve_access(stream_t *s)
 {
+    if (strcasecmp(s->method, "GET") != 0) {
+        send_error(s, 405, "bitbang: GET only\n");
+        return;
+    }
     char names[200];
     bb_access_names(bitbang_access_mask(s->peer_id), names, sizeof(names));
     cJSON *o = cJSON_CreateObject();
@@ -446,6 +450,10 @@ static void serve_access(stream_t *s)
  * (console_stream.c), a SYN of type "console" that on_syn hands over. */
 static void serve_console_backlog(stream_t *s, const char *query)
 {
+    if (strcasecmp(s->method, "GET") != 0) {
+        send_error(s, 405, "bitbang: GET only\n");
+        return;
+    }
     /* ?tail=N caps how far back to go. Absent means everything retained. */
     uint64_t tail = UINT64_MAX;
     const char *t;
