@@ -5,6 +5,9 @@ settings, each with a getter and a setter, and bitBang renders it in the
 browser, checks every write against the declaration, saves the value to NVS
 and puts it back at the next boot. You write no HTML and no JSON.
 
+Add `/*settings` to a device's link to open its settings page, or put the
+panel in your own page ([Embedding the panel](#embedding-the-panel)).
+
 This guide covers `bitbang_settings.h`, the HTTP endpoint behind the page, and
 the panel you can embed in your own page. Options are in
 [configuration.md](configuration.md). The log level control is drawn on the
@@ -42,7 +45,7 @@ static const bitbang_setting_t SETTINGS[] = {
 
 void app_main(void)
 {
-    /* ... nvs_flash_init, GPIO setup ... */
+    /* ... GPIO setup ... */
     bitbang_config_t cfg = BITBANG_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(bitbang_init(&cfg));
     httpd_handle_t page = page_start();
@@ -159,39 +162,17 @@ from the getter, and the page shows that. In the tour, `interval` has
 ### Mapping values
 
 The getter and setter are where the device's own representation is
-translated. In `examples/camera/main/camera_settings.c`, the sensor's JPEG
-quality is 4..63 with lower meaning better; the table declares 1..60 with
-higher meaning better:
+translated. The camera's sensor takes JPEG quality as 4..63, lower meaning
+better; `examples/camera/main/camera_settings.c` declares 1..60, higher
+meaning better, and flips it in both directions:
 
 ```c
-#define QUALITY_FLIP 64
-
-static long quality_get(void)
-{
-    sensor_t *s = esp_camera_sensor_get();
-    return s ? QUALITY_FLIP - (long) s->status.quality : 0;
-}
-
-static esp_err_t quality_set(long v, char *err, size_t errlen)
-{
-    sensor_t *s = esp_camera_sensor_get();
-    if (s == NULL) {
-        snprintf(err, errlen, "no camera");
-        return ESP_FAIL;
-    }
-    if (s->set_quality(s, (int) (QUALITY_FLIP - v)) < 0) {
-        snprintf(err, errlen, "the sensor refused it");
-        return ESP_FAIL;
-    }
-    return ESP_OK;
-}
+static long quality_get(void) { return 64 - (long) s->status.quality; }
+/* and quality_set calls s->set_quality(s, 64 - v) */
 ```
 
-The frame size is an ENUM whose names map to the driver's `framesize_t` in a
-table of their own (`FRAMESIZES`), so the driver's numbers never reach the
-page. For a size not in the list the getter returns `"unknown"` rather than a
-real name, so it never matches the default and the default is always applied
-at boot.
+Its frame size is an ENUM whose names map to the driver's `framesize_t`, so
+the driver's numbers never reach the page.
 
 ## Settings that change with conditions
 
@@ -640,54 +621,21 @@ panel; it is for tools and debugging.
 | `POST ?reset&g=Camera` | Resets that tab, or everything without `g`. No body. Answers with the re-read declaration for the group. |
 | `POST ?import` with an export document | `{"applied":N,"skipped":M}`. |
 
-Any other method gets 405. `g` accepts `+` and `%XX` escapes. A session
+`rev` moves on every successful write by any path (the page,
+`bitbang_settings_set`, reset, import, restore at boot) and on
+`bitbang_settings_touch`, and starts from zero at each boot. It doesn't move
+for `live` values. Any other method gets 405. `g` accepts `+` and `%XX` escapes. A session
 without `BB_ACCESS_SETTINGS_READ` gets 403 for everything, and the
 declaration holds only the rows the session may see (see [Access](#access)).
 
-### The version
-
-`rev` moves on every successful write by any path (the page,
-`bitbang_settings_set`, reset, import, restore at boot) and on
-`bitbang_settings_touch`. It starts from zero at each boot. A poller sends the
-`rev` it has and usually gets back just `{"rev":N}`, without the device
-calling a getter. It says nothing about `live` values; a client that wants
-those current fetches their group.
-
 ### Declaration entries
 
-Each entry has only the keys that apply to it.
-
-| Key | From | Meaning |
-|---|---|---|
-| `k` | `key` | The key. |
-| `t` | `type` | `bool`, `int`, `enum`, `str` or `action`. |
-| `g` | `group` | Tab. |
-| `p` | `panel` | Panel that draws it, when not the settings panel. |
-| `sec` | `section` | Heading within the tab. |
-| `n` | `name` (view) | Label. |
-| `u` | `unit` (view) | Unit. |
-| `r` | `render` (view) | Rendering hint. |
-| `hint` | `hint` | Tooltip text. |
-| `en` | view | `false` when disabled or busy. Absent means enabled. |
-| `why` | view | Why it is disabled. |
-| `busy` | view | `true` while something it started is running. |
-| `hide` | view | `true` when the row should not be shown. |
-| `d` | default | The default as text. Absent when there is none. |
-| `v` | getter | The current value. Absent for an action. |
-| `min`, `max` | view | INT range, sent when `min != max`. |
-| `step` | view | INT step, when nonzero. |
-| `o` | view | ENUM choices. |
-| `secret` | `secret` | `true` for a secret STR. |
-| `pv` | `get_pending_str` | Pending STR value, when it differs from `v`. |
-| `maxlen` | `maxlen` | STR length limit. |
-| `confirm` | `confirm` | ACTION confirmation question. |
-| `rb` | `reboot` | `true` when a change needs a restart. |
-| `live` | `live` | `true` for a value that moves on its own. |
-| `cfg` | `config` | `true` for a hardware setting. |
-| `ro` | readonly | `ro_reason` as a string, or `true`. |
-
-A secret's value is sent in `v` like any other string; the panel masks it,
-and only export leaves it out.
+The declaration is an array with one object per row the session may see,
+using short keys (`k` key, `t` type, `g` group, `v` value, `d` default,
+`o` choices, `ro` readonly, ...), each present only when it applies. The
+code that builds it, in `bitbang_settings.c`, is the reference. A secret's
+value is sent in `v` like any other string; the panel masks it, and only
+export leaves it out.
 
 ### Write replies
 
@@ -774,22 +722,14 @@ with it. And the custom properties `--accent`, `--dim`, `--line`, `--bad`,
 
 ### What the panel does
 
-- One tab per group, in the device's order. A single group shows no tab bar.
-- Section headings where `sec` changes.
-- A control per row, chosen by type and `render`. Readonly rows show text.
-- Rows with another `p` (such as the log level) are left out.
-- A row's error message is shown beside its control.
-- Export downloads `settings.json`. Import posts a chosen file to `?import`
-  and reports how many values were applied and skipped. Both are shown only to
-  a session with `BB_ACCESS_BACKUP`.
-- Restore defaults asks first, then posts `?reset` for the whole device. It
-  leaves `config` rows and rows with no default (such as Wi-Fi) alone, and is
-  shown only to a session with `BB_ACCESS_SETTINGS_ADMIN`.
-- While the page is visible and the panel is open, it polls every 4 seconds.
-  On a tab with a `live` row it fetches that tab; otherwise it asks `?rev=`.
-  While any row is `busy`, it polls every second.
-- It re-reads everything when the window regains focus, and re-reads what a
-  write's `reload` names.
+- One tab per group, in the device's order, with section headings. A single
+  group shows no tab bar. Rows with another `panel` (such as the log level)
+  are left out.
+- Export and Import are shown only to a session with `BB_ACCESS_BACKUP`, and
+  Restore defaults only with `BB_ACCESS_SETTINGS_ADMIN`. Restore defaults
+  leaves `config` rows and rows with no default (such as Wi-Fi) alone.
+- `live` rows refresh on their own, and a write's `reload` re-reads the rows
+  it names.
 
 ## Examples
 
