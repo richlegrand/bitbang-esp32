@@ -1,9 +1,10 @@
 # Configuration
 
 bitBang's options are in the "bitBang" menu on menuconfig's top screen.
-`sdkconfig.bitbang`, listed first in `SDKCONFIG_DEFAULTS`, sets the ESP-IDF
-options bitBang needs and the tuning it was measured with
-([below](#sdkconfigbitbang)).
+`sdkconfig.bitbang`, listed first in `SDKCONFIG_DEFAULTS`
+([setup](api.md#adding-bitbang-to-a-project)) so your own `sdkconfig.defaults`
+overrides any of it, sets the ESP-IDF options bitBang needs and the tuning it
+was measured with ([below](#sdkconfigbitbang)).
 
 ## Wi-Fi
 
@@ -13,16 +14,17 @@ Used only when bitBang owns Wi-Fi (`bitbang_config_t.netif` is NULL). See
 | Option | Default | |
 |---|---|---|
 | `BITBANG_WIFI_SSID` | empty | Network to try when none is stored, or the stored one isn't connecting. Whichever connects first is stored. Flashing a board with this set recovers it from a network that's gone, without erasing NVS. |
-| `BITBANG_WIFI_PASSWORD` | empty | |
+| `BITBANG_WIFI_PASSWORD` | empty | The password for `BITBANG_WIFI_SSID`. |
 | `BITBANG_WIFI_AP_TEST` | n | Erase the stored network at every boot and open the access point after 30 s instead of `ap_after_ms`. For testing provisioning. |
 | `BITBANG_SERIAL_SETUP` | y | Answer `bb> ` commands on the serial port; the web installer uses them to set the network. Turn off if the app reads the serial port without `bitbang_console_input_enable`. |
 
-## PIN
+## Links and PIN
 
 | Option | Default | |
 |---|---|---|
 | `BITBANG_SHARE_LINK` | y | A share link beside the owner's. Off: only the owner link exists, and nothing prints, shows or accepts a share link. On, the owner can still switch it off from the Device tab. |
 | `BITBANG_PIN` | empty | PIN every browser session must enter, in addition to the link. Three wrong tries close the session. The starting value: the owner can change it on the Device tab, and `bitbang_config_t.pin` overrides both. Stored in the image in plain text. See [PIN](api.md#pin). |
+| `BITBANG_URL_QR` | y | Print the owner link as a QR code at the first registration after boot. Serial only. Default for `bitbang_config_t.print_qr`. |
 
 ## Signaling
 
@@ -49,12 +51,6 @@ See [ota.md](ota.md).
 |---|---|---|
 | `BITBANG_OTA` | n | Firmware updates from the owner link. Needs two app slots (`partitions/ota_4mb.csv` or `ota_8mb.csv`) and `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`; the build fails without rollback. |
 
-## QR code
-
-| Option | Default | |
-|---|---|---|
-| `BITBANG_URL_QR` | y | Print the owner link as a QR code at the first registration after boot. Serial only. Default for `bitbang_config_t.print_qr`. |
-
 ## Diagnostics
 
 | Option | Default | |
@@ -66,12 +62,12 @@ See [ota.md](ota.md).
 ## KVS WebRTC options
 
 The KVS port's menus ("App WebRTC Configuration", "KVS WebRTC Configuration")
-have two options that matter to bitBang.
+have one option that matters to bitBang. `ENABLE_DATA_CHANNEL` is required too
+([below](#required)).
 
 | Option | Default | |
 |---|---|---|
 | `KVS_MAX_CONCURRENT_STREAMS` | 4 (`sdkconfig.bitbang`) | Sessions at once, 1 to 5. One more than the browsers served, since a reconnecting browser needs a slot before its old session is freed. About 240 KB of PSRAM per browser ([planning](bitbang_resources.md#planning-for-your-board)). |
-| `ENABLE_DATA_CHANNEL` | y | Required; the build fails without it. |
 
 ## sdkconfig.bitbang
 

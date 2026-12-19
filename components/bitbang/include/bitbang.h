@@ -385,8 +385,8 @@ esp_err_t bitbang_send_json(struct httpd_req *req, struct cJSON *o);
 esp_err_t bitbang_nvs_init(void);
 
 /* The running image's build: the first 16 hex digits of its ELF hash, which
- * changes on every link, unlike the boot banner's compile time. Compare it
- * with what `idf.py build` printed to know the flash took. */
+ * changes on every link, unlike the boot banner's compile time. Logged at
+ * boot, it shows whether a new flash took. */
 const char *bitbang_build_id(void);
 
 /* One line, at INFO under `tag`: internal RAM free of total and its largest
