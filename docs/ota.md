@@ -1,10 +1,14 @@
 # Firmware updates (OTA)
 
 With updates on, the owner link can upload new firmware from the browser,
-over the same connection that serves the device's pages. The new image boots
-on probation, and the bootloader puts the previous one back unless it comes
-online: bitBang accepts it when it first registers with the server. Add
-`/*ota` to the owner link to open the update page.
+over the same connection that serves the device's pages. Add `/*ota` to the
+owner link to open the update page.
+
+A new image boots **on probation**: if the device resets before the new image
+is accepted, the bootloader goes back to the previous image. bitBang accepts
+the new image when the device first registers with the signaling server,
+which proves the update didn't break the device's network or identity
+([Probation and acceptance](#probation-and-acceptance)).
 
 The option is described in [configuration.md](configuration.md#updates), and
 the component's header is `bitbang_ota.h`.
@@ -78,21 +82,24 @@ all of this; see its `sdkconfig.defaults` and `main/camera_main.c`.
 
 ## Probation and acceptance
 
-An image written by an update boots in `ESP_OTA_IMG_PENDING_VERIFY`. If it
-resets before it's accepted, the bootloader boots the previous image.
-bitBang handles both sides of that for every app:
+An image written by an update boots in ESP-IDF's
+`ESP_OTA_IMG_PENDING_VERIFY` state, which is what "on probation" means here.
+If the device resets before the image is accepted, the bootloader boots the
+previous image. bitBang handles both halves of that for every app, accepting
+a good image and making sure a bad one gets rolled back:
 
-- **It accepts the image the first time the device registers** with the
-  server. Registering exercises everything an update could break: Wi-Fi,
+- **bitBang accepts the image the first time the device registers** with the
+  signaling server, by calling `bitbang_ota_accept()`. Registering exercises everything an update could break: Wi-Fi,
   TLS, the identity in NVS. Later registrations are reconnects, and do
   nothing.
-- **It gives up after 10 minutes.** If the running image is on probation,
-  `bitbang_init` arms a one-shot timer that restarts the device unless the
+- **bitBang gives up after 10 minutes.** If the running image is on
+  probation, `bitbang_init` calls `bitbang_ota_watch_probation()`, which arms
+  a one-shot timer that restarts the device unless the
   image registers first. An image that runs but can't be reached never
   resets on its own; the restart is what lets the bootloader roll it back.
   Registering takes seconds; the long deadline keeps a network outage from
   reverting a good image.
-- **It can't loop.** The image the bootloader falls back to is already
+- **It can't loop.** The image the bootloader falls back to was already
   accepted, so if the network is really down, it keeps running.
 - **An image flashed over USB is never on probation,** so there's nothing to
   accept and no timer.
@@ -104,7 +111,20 @@ still accepts it.
 ### Your own test
 
 If registering isn't enough proof for your app (a sensor that must answer,
-say), set `own_acceptance` and do both yourself:
+say), set the `bitbang_config_t` field `own_acceptance`. bitBang then calls
+neither function, and the app calls both itself:
+
+```c
+void bitbang_ota_watch_probation(void);
+bool bitbang_ota_accept(void);
+```
+
+- `bitbang_ota_watch_probation` arms the 10-minute restart if the running
+  image is on probation. Call it early, before anything that could hang.
+- `bitbang_ota_accept` accepts the running image if it's on probation, and
+  stops the restart. It returns true if it accepted an image just now.
+
+For example:
 
 ```c
 #include "bitbang.h"
@@ -123,23 +143,25 @@ void app_main(void)
 }
 ```
 
-Both do nothing for an image that isn't on probation, and are safe to call
-more than once.
+Both functions do nothing for an image that isn't on probation, such as one
+flashed over USB, and both are safe to call more than once.
 
 ## Who can update
 
 Only the owner link. Both reading the status and uploading need the owner's
 access; a share link gets 403 ("the owner link can do that, this one
-can't"), and the update page tells it updates are for the owner link. Treat
+can't"), and the update page tells that browser updates are for the owner
+link. Treat
 the owner link, and anything that shows it (the serial log, its QR code), as
 access to the device's firmware.
 
-The endpoint is `/__bitbang/ota`, [a reserved path](api.md#reserved-paths). Your app's server never
-sees requests for it and can't shadow it.
+The update page talks to the device through the endpoint `/__bitbang/ota`,
+[a reserved path](api.md#reserved-paths). Your app's server never sees
+requests for it and can't shadow it.
 
 ## The update page
 
-`/*ota` after the owner code opens it:
+Add `/*ota` to the owner link to open the update page:
 
 ```
 https://<server>/<uid>#<code>/*ota
@@ -148,11 +170,12 @@ https://<server>/<uid>#<code>/*ota
 The page is part of the `bitbang_ota` component and is served by the device,
 so it is the version built into the running firmware.
 
-- **What is running**, from GET: version, project, build time, ESP-IDF
+- **What is running**, from the endpoint's GET: version, project, build time, ESP-IDF
   version, slot, and the probation state ("confirmed", "on probation", or
   "not from an update" after a USB flash).
-- **No upload area** when the device reports no target slot, or answers 404
-  (firmware without the endpoint). Either way it needs one USB flash.
+- **No upload area** when the device reports no slot to update into, or
+  answers 404 (firmware without the endpoint). Either way, the device needs
+  one USB flash of a build with updates on.
 - **Checking the file.** The page reads the `.bin` header before sending
   anything, and refuses a file that isn't an ESP image or has no app
   descriptor, an image built for another chip, or one larger than the slot.
@@ -192,14 +215,16 @@ the image as it arrives (never holding it all in memory), validates it, and
 replies `{"ok":true,"bytes":N,"partition":"ota_0","next":"rebooting"}`. It
 restarts into the new image 1.5 seconds later.
 
-The device doesn't compare project names; that warning is the page's.
+The device doesn't check which project the image is, any more than the page
+does.
 
 ## Standing down during an upload
 
 Writing flash stalls every task running from flash, and the upload shares
-one SCTP association with everything else the device sends, so an upload and
-a stream starve each other. An app that streams should poll
-`bitbang_ota_active()` and pause while it is true:
+one connection with everything else the device sends, so an upload and a
+stream starve each other. An app that streams should poll
+`bitbang_ota_active()`, which is true while an upload is in progress, and
+pause while it is:
 
 ```c
 #include "bitbang_ota.h"
@@ -244,9 +269,11 @@ the same error.
 
 After the restart, probation takes over:
 
-- The image registers and the app accepts it: done.
-- The image never registers: the app's deadline restarts the device, and the
-  bootloader boots the previous image.
+- The image registers and is accepted (by bitBang, or by the app with
+  `own_acceptance`): done.
+- The image never registers: the 10-minute restart
+  (`bitbang_ota_watch_probation`) restarts the device, and the bootloader
+  boots the previous image.
 - The image resets before it's accepted, by crashing for example: the
   bootloader boots the previous image.
 - The image registers but the app never accepts it: it runs until the next
@@ -254,13 +281,16 @@ After the restart, probation takes over:
 
 ## API
 
-`bitbang_ota.h`. Most apps need only `bitbang_ota_active()`.
+The public part of `bitbang_ota.h`. Most apps need only
+`bitbang_ota_active()`.
 
-| | |
+| Name | What it is |
 |---|---|
 | `BITBANG_OTA_PATH` | `"/__bitbang/ota"` |
 | `bool bitbang_ota_active(void)` | True from the start of an upload until it fails; on success, until the restart. Safe to poll from any task. |
-| `char *bitbang_ota_status_json(void)` | The GET reply. The caller frees it. NULL if out of memory. |
+| `char *bitbang_ota_status_json(void)` | The endpoint's GET reply, as a JSON string. The caller frees it. NULL if out of memory. |
+| `void bitbang_ota_watch_probation(void)` | Arms the 10-minute restart ([Your own test](#your-own-test)). |
+| `bool bitbang_ota_accept(void)` | Accepts the running image ([Your own test](#your-own-test)). |
 
 The rest of the header (`bitbang_ota_begin`, `_feed`, `_commit` and so on) is
 internal, called by the HTTP bridge for a POST.
