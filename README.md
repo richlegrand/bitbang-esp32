@@ -19,7 +19,8 @@ forwarding, no cloud account, no app to install.
 ## What bitBang includes
 
 - **Access your device with a browser from anywhere** That's the main thing
-  [bitBang](https://github.com/richlegrand/bitbang) does.
+  [bitBang](https://github.com/richlegrand/bitbang) does. If your program already serves pages with
+  `esp_http_server`, a few added lines make them reachable from anywhere.
 - **A console in the browser** Usually, when your ESP32 program prints
   something (for status or debugging), it goes out the serial or USB port,
   and you can read it only if you're in the same room. Now you can see the
@@ -116,7 +117,9 @@ The [owner link](docs/api.md#the-devices-links) includes privileged things like 
 
 ## Add bitBang to your project
 
-BitBang is an ESP-IDF component on the
+If your program already serves pages with `esp_http_server`, adding bitBang
+takes a few lines, and your handlers stay as they are. BitBang is an ESP-IDF
+component on the
 [component registry](https://components.espressif.com/components/richlegrand/bitbang),
 for ESP-IDF v5.5 or later and an ESP32 or ESP32-S3 with PSRAM.
 [Adding bitBang to a project](docs/api.md#adding-bitbang-to-a-project) has

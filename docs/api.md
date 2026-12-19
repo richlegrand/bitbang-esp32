@@ -8,6 +8,13 @@ their own: [settings.md](settings.md), [console.md](console.md),
 
 ## Adding bitBang to a project
 
+If your app already serves its pages with `esp_http_server`, adding bitBang
+doesn't change them. You add the component, call `bitbang_init` at startup,
+and pass your server's handle to `bitbang_start`, which hands browser
+requests straight to your handlers ([Serving pages](#serving-pages)). An app
+without a web server can still use the settings page and console that come
+with bitBang.
+
 You'll need:
 
 - ESP-IDF v5.5 or later.
