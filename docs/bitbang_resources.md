@@ -87,7 +87,7 @@ passes through. BitBang covers the same ground with no account:
 
 With no cloud service in the middle, nothing makes a round trip through a data
 center, and the connection is encrypted end to end; a relay, when one is
-needed, forwards packets it can't read. What it still depends on is the
+needed, forwards only encrypted traffic. What it still depends on is the
 signaling server: while that is unreachable, a browser can't make a new
 connection to the device.
 
@@ -146,13 +146,14 @@ because the linker merges every string into the first input section that has
 one. Which section that is can differ between two builds, so the string row is
 approximate.
 
-With the two-slot table in the component's README (1.88 MB slots on 4 MB of
+With the two-slot table from the
+[setup steps](api.md#adding-bitbang-to-a-project) (1.88 MB slots on 4 MB of
 flash, after the core dump partition), this image leaves 16% of a slot, about
 310 KB, for the program's own growth.
 
 ### Getting flash back
 
-**Already done, about 84 KB.** bitBang makes two choices for its own stack
+**Already done, about 84 KB.** BitBang makes two choices for its own stack
 that cost nothing measurable:
 
 - **usrsctp compiled for size,** about 34 KB. Its CMakeLists sets `-Os` on the
@@ -194,10 +195,10 @@ media, and SDP to describe it all. A browser won't talk to the device until
 every one of them works, so there's no leaving out the parts a program
 doesn't think it needs. Add mbedTLS, which both the DTLS handshake and the
 connection to the signaling server use, and that's about 525 KB of the
-871. The ESP32 is up to the task, with two cores, megabytes of PSRAM, and
+871. The ESP32 and ESP32-S3 are up to the task, with two cores, megabytes of PSRAM, and
 hardware for AES, SHA and the big-number math behind RSA, so the encryption
-doesn't have to be done the slow way. It's almost as if it were *designed*
-for this.
+doesn't have to be done the slow way. It's almost as if they were
+*designed* for this.
 
 For perspective, in the late '90s I remember thinking 100 KB of extra
 firmware was a steep price for putting a TCP/IP stack on a microcontroller.
@@ -230,8 +231,9 @@ and `heap_caps_get_minimum_free_size` adds up each region's own lowest point,
 reached at different moments, so the sum can sit far below anything the
 device went through. On the ESP32-S3-EYE camera it reported about 10 KB where
 the real low was about 42 KB. The internal lows and "free minus low" below
-come from that sum. The camera's heap line now reports the largest free
-internal block instead, the figure that decides whether an allocation fails.
+come from that sum. `bitbang_log_heap` ([api.md](api.md#utilities)) reports
+the largest free internal block instead, the figure that decides whether an
+allocation fails.
 
 ### Internal RAM
 
@@ -336,8 +338,10 @@ are on top of these numbers; see [streams.md](streams.md).
 
 ## Measuring your own program
 
-- Log the heap line above every few seconds, as `examples/hello` does, and
-  read it with no clients, then with each client you expect.
+- Call `bitbang_log_heap` every few seconds, as `examples/hello` does, and
+  read its line with no clients, then with each client you expect. It
+  reports internal RAM's largest free block rather than the summed low
+  described under [RAM](#ram) ([api.md](api.md#utilities)).
 - For a breakdown, set `CONFIG_BITBANG_MEMORY_REPORT=y`
   ([configuration.md](configuration.md#diagnostics)). Every minute it logs each
   heap, every task's stack size and its peak, and the largest internal blocks.
