@@ -8,6 +8,11 @@ and puts it back at the next boot. You write no HTML and no JSON.
 Add `/*settings` to a device's link to open its settings page, or put the
 panel in your own page ([Embedding the panel](#embedding-the-panel)).
 
+The page fetches the tables from the device as JSON, called the
+**declaration**: every row the browser may see, with its label, type, range
+and current value. Each time the page fetches it, bitBang calls each row's
+getter for the current value.
+
 This guide covers `bitbang_settings.h`, the HTTP endpoint behind the page, and
 the panel you can embed in your own page. Options are in
 [configuration.md](configuration.md). The log level control is drawn on the
@@ -48,7 +53,7 @@ void app_main(void)
     /* ... GPIO setup ... */
     bitbang_config_t cfg = BITBANG_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(bitbang_init(&cfg));
-    httpd_handle_t page = page_start();
+    httpd_handle_t page = page_start();   /* the app's esp_http_server */
     ESP_ERROR_CHECK(bitbang_settings_register(SETTINGS,
                                               sizeof SETTINGS / sizeof SETTINGS[0],
                                               BITBANG_SETTINGS_INIT_AS_FOUND));
@@ -56,15 +61,21 @@ void app_main(void)
 }
 ```
 
-The settings page gets a Hello tab with a Relay checkbox and a free memory
-readout, and the relay's state survives a reboot. `examples/hello` registers
-the same table without the relay.
+Each row of `SETTINGS` is one setting. The settings page gets a Hello tab
+(the rows' `group`) with a Relay checkbox and a free memory readout. The
+relay's row has a getter and a setter, so it's editable, and bitBang saves
+its value, so the relay's state survives a reboot. The free memory row has
+only a getter, so it's readonly. `page_start()` starts the app's own web
+server, as in [the hello example](api.md#the-hello-example), which registers
+the same free memory row.
 
 ## Declaring settings
 
-A setting is one `bitbang_setting_t`. The registry keeps a pointer to your
-table rather than a copy, so the table must outlive the call (it is normally
-`static const`). Fields you leave out are zero or NULL, which is the right
+A setting is one `bitbang_setting_t`, and an app registers an array of them,
+a table, with `bitbang_settings_register` ([Registering a table](#registering-a-table)).
+bitBang keeps a pointer to the table rather than a copy, so the table must
+outlive the call to `bitbang_settings_register` (it is normally `static
+const`). Fields you leave out are zero or NULL, which is the right
 default for almost all of them.
 
 | Field | Type | Meaning |
@@ -126,10 +137,27 @@ Only the getter and setter pair that matches `type` is used.
 A readonly setting of any type renders as plain text; a readonly bool reads
 "on" or "off".
 
+The getters and setters have these types, one pair per value type:
+
+```c
+bool        (*get_bool)(void);
+esp_err_t   (*set_bool)(bool v, char *err, size_t errlen);
+long        (*get_int)(void);
+esp_err_t   (*set_int)(long v, char *err, size_t errlen);
+const char *(*get_str)(void);                               /* ENUM and STR */
+esp_err_t   (*set_str)(const char *v, char *err, size_t errlen);
+esp_err_t   (*run)(char *err, size_t errlen);               /* ACTION */
+```
+
+A setter returns `ESP_OK` to accept the value, or writes a reason into `err`
+and returns an error to refuse it ([below](#getters-setters-and-errors)). bitBang
+copies the string a `get_str` returns as soon as it gets it, so a static
+buffer is fine; NULL is treated as no value.
+
 ## Getters, setters and errors
 
-A getter runs every time the page asks for the declaration, which can be every
-few seconds, so keep it cheap and don't log from it.
+A getter runs every time the page fetches the declaration, which can be every
+few seconds, so keep getters cheap and don't log from them.
 
 By the time a setter runs, the value has the right type and, for an INT, is
 inside `min..max` (when `min != max`); for an ENUM, is one of the current
@@ -150,10 +178,10 @@ static esp_err_t label_set(const char *v, char *err, size_t errlen)
 }
 ```
 
-The library passes a buffer of `BITBANG_SETTINGS_ERR_MAX` (96) bytes.
+`err` is a buffer of `BITBANG_SETTINGS_ERR_MAX` (96) bytes.
 
-Return `ESP_ERR_INVALID_STATE` when the value is fine but the moment is wrong;
-the HTTP side answers 409 rather than 400.
+A setter returns `ESP_ERR_INVALID_STATE` when the value is fine but the
+moment is wrong; the page's write is then answered 409 rather than 400.
 
 A setter may round or clamp. The reply to a write carries the value read back
 from the getter, and the page shows that. In the tour, `interval` has
@@ -167,6 +195,7 @@ better; `examples/camera/main/camera_settings.c` declares 1..60, higher
 meaning better, and flips it in both directions:
 
 ```c
+/* s is the camera sensor, from esp_camera_sensor_get() */
 static long quality_get(void) { return 64 - (long) s->status.quality; }
 /* and quality_set calls s->set_quality(s, 64 - v) */
 ```
@@ -177,9 +206,11 @@ the driver's numbers never reach the page.
 ## Settings that change with conditions
 
 A manual gain means nothing while automatic gain is on, and a range may
-narrow in another mode. The `refine` hook expresses this. When the
-declaration is built, the library fills a `bitbang_setting_view_t` from the
-table entry, passes it to `refine`, and sends what comes back:
+narrow in another mode. A row's `refine` field expresses this: a function,
+`void (*refine)(bitbang_setting_view_t *v)`, that adjusts how the row looks
+right now. Each time bitBang builds the declaration, it fills a
+`bitbang_setting_view_t` from the row's table entry, passes it to the row's
+`refine`, and sends what comes back:
 
 | View field | Meaning |
 |---|---|
@@ -191,8 +222,9 @@ table entry, passes it to `refine`, and sends what comes back:
 | `busy` | Something this started is still running and will end on its own. Implies disabled; the page shows it as waiting and checks back every second. |
 | `visible` | Starts true. Set false to remove the row. Prefer `enabled`. |
 
-`group`, `section`, `hint` and the type can't be moved. From the camera
-example:
+A `refine` function can't change `group`, `section`, `hint` or the type.
+From the camera example, the manual gain row greys itself out while automatic
+gain is on:
 
 ```c
 static void agc_gain_refine(bitbang_setting_view_t *v)
@@ -204,9 +236,9 @@ static void agc_gain_refine(bitbang_setting_view_t *v)
 }
 ```
 
-Rules for a hook:
+Rules for a `refine` function:
 
-- It runs under the settings lock while the declaration is built, and again
+- It runs under the settings registry's lock while the declaration is built, and again
   before each write. Keep it cheap and don't write settings from it. Reading
   other settings' state is what it is for.
 - Writes are checked against the refined range and choices. In the tour,
@@ -216,16 +248,20 @@ Rules for a hook:
   setting is accepted and stored, so a manual gain can be set while automatic
   gain is on, and a reset can restore every row. A setting that must refuse
   returns `ESP_ERR_INVALID_STATE` from its setter.
-- A hook describes the range; it doesn't change values. If a narrowed range
+- A `refine` function describes the range; it doesn't change values. If a narrowed range
   leaves the current value outside it, the setter that narrowed it should
   bring the value back in, as the tour's `mode_set` does with
   `bitbang_settings_set("quality", ...)`.
 
 ### Telling the page that other rows changed
 
-When a setter changes how other settings look, call
-`bitbang_settings_invalidate` from inside it, and the reply to that write
-tells the page to re-read:
+```c
+void bitbang_settings_invalidate(const char *group);
+```
+
+When a setter changes how other settings look (through their `refine`
+functions), it calls `bitbang_settings_invalidate` before returning, and the
+reply to that write tells the page to re-read those rows:
 
 ```c
 static esp_err_t agc_set_and_tell(bool v, char *err, size_t errlen)
@@ -236,22 +272,32 @@ static esp_err_t agc_set_and_tell(bool v, char *err, size_t errlen)
 }
 ```
 
-Pass a group name to re-read that tab only, or NULL for everything (one
-fetch, and always right). Call it after any `bitbang_settings_set` in the same
-setter, since each of those clears the request. It only makes the refresh
-immediate; the page also re-reads everything when its window regains focus.
+`group` names the tab to re-read, or NULL for every tab (one fetch, and
+always right). If the setter also calls `bitbang_settings_set`, call
+`bitbang_settings_invalidate` after it, because each `bitbang_settings_set`
+clears a pending invalidate. `bitbang_settings_invalidate` only makes the
+refresh immediate; the page also re-reads everything when its window regains
+focus.
 
 ### Changes that finish later
 
-`bitbang_settings_touch()` moves the version the page polls without a write.
-Use it when a change completes after the request that started it was
-answered. Wi-Fi's Apply answers at once and calls this when the new network is
-committed or rolled back.
+```c
+void bitbang_settings_touch(void);
+```
+
+The page polls a version number, `rev`, and re-reads the declaration when it
+changes ([Requests](#requests)). Every successful write moves `rev`.
+`bitbang_settings_touch` moves it without a write. Use it when a change
+completes after the write that started it was answered. Wi-Fi's "Apply and
+reconnect" answers at once, and calls `bitbang_settings_touch` when the new
+network is committed or rolled back.
 
 ### Staged values
 
-For a STR whose writes take effect only when an ACTION commits them, provide
-`get_pending_str`. While it returns something different from the getter, the
+For a STR whose writes take effect only when an ACTION commits them, give
+the row a `get_pending_str` function, `const char *(*get_pending_str)(void)`,
+which returns the value written but not yet in force, or NULL. While it
+returns something different from the row's getter, the
 page shows the pending value in the field and marks it pending (just
 "pending" for a secret). The Wi-Fi network and password work this way.
 
@@ -295,17 +341,22 @@ esp_err_t bitbang_settings_register_component(const bitbang_setting_t *settings,
                                               bitbang_settings_init_t init);
 ```
 
-Applications use `bitbang_settings_register`. `_register_component` is for
-tables whose keys are `<protocol>.<key>`. Registering a dotted key with the
-first, or an undotted one with the second, logs an error but registers the
-setting anyway.
+`settings` is the table, `count` the number of rows in it, and `init` what
+happens to rows with nothing saved ([Init modes](#init-modes)).
 
-Both return `ESP_ERR_INVALID_ARG` for a NULL table or a count of 0, and
-`ESP_ERR_NO_MEM` when eight tables are already registered (bitBang's own use
-up to three) or the lock can't be created. Problems with individual settings
+Applications use `bitbang_settings_register`.
+`bitbang_settings_register_component` is for bitBang's components, whose keys
+are `<protocol>.<key>`. Registering a dotted key with the first, or an
+undotted one with the second, logs an error but registers the setting anyway.
+
+Both functions return `ESP_ERR_INVALID_ARG` for a NULL table or a count of 0,
+and `ESP_ERR_NO_MEM` when eight tables are already registered (bitBang's own
+use up to three) or the registry's lock can't be created. Problems with individual settings
 are logged, never returned.
 
 ### What registration does
+
+`bitbang_settings_register` does, in order:
 
 1. Every saveable setting with no `defval` is read once, and that reading
    becomes its default.
@@ -343,8 +394,8 @@ there and is logged.
 
 ### Defaults
 
-A setting's default is its `defval`, or failing that the value it read as at
-registration. The page and reset treat the two the same, so write `defval`
+A setting's default is its `defval`, or failing that the value its getter
+returned at registration. The page and reset treat the two the same, so write `defval`
 only when you want a default other than what the device comes up with. The
 camera table declares defaults for `framesize` and `quality` only; its other
 20 rows take theirs from the sensor.
@@ -424,14 +475,19 @@ to flash 1.5 seconds after the last write. A dragged slider costs one flash
 write, not one per step. If the timer can't be armed, the value is written at
 once.
 
-Call `bitbang_settings_flush()` before anything that would lose that last 1.5
-seconds, such as `esp_restart()`, a partition switch, or a power-down the
+```c
+void bitbang_settings_flush(void);
+```
+
+`bitbang_settings_flush` writes every marked setting now. Call it before
+anything that would lose that last 1.5 seconds, such as `esp_restart()`, a partition switch, or a power-down the
 device can see coming. A failed flash write is logged and otherwise ignored.
 
 ## Using settings from code
 
-The registry works whether or not the settings page is served, and writes
-from code go through the same checks as writes from the page.
+An app can read and write any setting from C, its own or bitBang's. This
+works whether or not the settings page is served, and a write from code goes
+through the same checks as a write from the page.
 
 ### bitbang_settings_set
 
@@ -440,11 +496,20 @@ esp_err_t bitbang_settings_set(const char *key, const cJSON *value,
                                char *err, size_t errlen);
 ```
 
-Sets one setting of any type, with a cJSON item of the setting's type. For an
-ACTION, pass NULL and the action runs. A successful write is saved like one
-from the page.
+`bitbang_settings_set` sets the setting named `key` to `value`, a cJSON item
+of the setting's type. For an ACTION, pass NULL as `value`, and the action
+runs. A successful write is saved like one from the page.
 
-| Returns | When |
+```c
+cJSON *v = cJSON_CreateNumber(40);
+char err[BITBANG_SETTINGS_ERR_MAX];
+if (bitbang_settings_set("quality", v, err, sizeof err) != ESP_OK) {
+    ESP_LOGW(TAG, "quality: %s", err);
+}
+cJSON_Delete(v);
+```
+
+| `bitbang_settings_set` returns | When |
 |---|---|
 | `ESP_OK` | The setter accepted the value. |
 | `ESP_ERR_NOT_FOUND` | No such key. |
@@ -456,7 +521,8 @@ from the page.
 63", or the setter's own message. The tour's `set_int` and `set_str` helpers
 in `main/settings_table.c` wrap it.
 
-Calling it from a setter is safe, since the lock is recursive. Use it rather
+Calling `bitbang_settings_set` from a setter is safe, since the registry's
+lock is recursive. Use it rather
 than writing another setting's variable directly, or the change isn't
 checked, saved, or seen by the page.
 
@@ -466,15 +532,19 @@ checked, saved, or seen by the page.
 cJSON *bitbang_settings_get(const char *key);
 ```
 
-Returns the current value in its own type, or NULL for an unknown key or an
-ACTION. Free it with `cJSON_Delete`. It is for reading a setting you didn't
-declare, such as `console.log_level`.
+`bitbang_settings_get` returns the current value of the setting named `key`,
+as a cJSON item of its type, or NULL for an unknown key or an ACTION. The
+caller frees it with `cJSON_Delete`. It is for reading a setting you didn't
+declare yourself, such as `console.log_level`.
 
 ### bitbang_settings_reset
 
 ```c
 esp_err_t bitbang_settings_reset(const char *key, const char *group);
 ```
+
+`bitbang_settings_reset` sets settings back to their defaults
+([Defaults](#defaults)). Which ones depends on the arguments:
 
 | Call | Resets |
 |---|---|
@@ -510,7 +580,8 @@ cJSON *bitbang_settings_export(void);
 esp_err_t bitbang_settings_import(const cJSON *doc, int *applied, int *skipped);
 ```
 
-Export returns the current values as a flat object, which the caller frees:
+`bitbang_settings_export` returns the current values as a flat cJSON object,
+which the caller frees:
 
 ```json
 { "framesize": "VGA", "quality": 52, "hmirror": false, "device.server": "bitba.ng" }
@@ -519,7 +590,7 @@ Export returns the current values as a flat object, which the caller frees:
 It includes readonly values, as a record. It leaves out actions, secrets,
 `no_save` settings and `live` settings, so nothing about Wi-Fi is in it.
 
-Import applies such a document in registration order, not the document's
+`bitbang_settings_import` applies such a document in registration order, not the document's
 order, so a table controls the sequence when one setting affects what another
 accepts. It never fails as a whole:
 
@@ -529,8 +600,9 @@ accepts. It never fails as a whole:
   logged;
 - a key the document doesn't mention is left as it is.
 
-`applied` and `skipped` may be NULL. It returns `ESP_ERR_INVALID_ARG` only
-when `doc` isn't a JSON object. To reach a known state, reset first and then
+It writes the counts into `*applied` and `*skipped`, either of which may be
+NULL. `bitbang_settings_import` returns `ESP_ERR_INVALID_ARG` only when `doc`
+isn't a JSON object. To reach a known state, reset first and then
 import.
 
 ## Log level and log pins
@@ -541,7 +613,7 @@ import.
 `panel = "console"`, so it is drawn on the console; with `BITBANG_CONSOLE`
 off it appears on the Device tab instead. It is saved like any other setting.
 
-Its setter calls `esp_log_level_set("*", level)`. That is the runtime level
+The `console.log_level` setter calls `esp_log_level_set("*", level)`. That is the runtime level
 only; messages above `CONFIG_LOG_MAXIMUM_LEVEL` were compiled out. Because
 `"*"` overwrites every per-tag level, a tag you quietened at boot would come
 back the next time someone changes the level. Pin it instead:
@@ -550,9 +622,11 @@ back the next time someone changes the level. Pin it instead:
 esp_err_t bitbang_settings_log_pin(const char *tag, int ceiling);
 ```
 
-- The tag is held at or below `ceiling`, such as `ESP_LOG_WARN`, now and after
-  every later change of the log level. Its level is the lower of the ceiling
-  and the global level.
+`bitbang_settings_log_pin` pins the log tag `tag`:
+
+- The tag is held at or below the level `ceiling`, such as `ESP_LOG_WARN`,
+  now and after every later change of the log level. Its level is the lower
+  of the ceiling and the global level.
 - Pinning a tag again moves its ceiling.
 - A negative ceiling lifts the pin and returns the tag to the global level.
   Lifting a tag that isn't pinned returns `ESP_ERR_NOT_FOUND`.
@@ -621,10 +695,11 @@ panel; it is for tools and debugging.
 | `POST ?reset&g=Camera` | Resets that tab, or everything without `g`. No body. Answers with the re-read declaration for the group. |
 | `POST ?import` with an export document | `{"applied":N,"skipped":M}`. |
 
-`rev` moves on every successful write by any path (the page,
-`bitbang_settings_set`, reset, import, restore at boot) and on
-`bitbang_settings_touch`, and starts from zero at each boot. It doesn't move
-for `live` values. Any other method gets 405. `g` accepts `+` and `%XX` escapes. A session
+`rev` is the settings version. It moves on every successful write by any
+path (the page, `bitbang_settings_set`, reset, import, restore at boot) and
+on `bitbang_settings_touch`, and starts from zero at each boot. It doesn't
+move for `live` values. Any method other than GET and POST gets 405. `g`
+accepts `+` and `%XX` escapes. A session
 without `BB_ACCESS_SETTINGS_READ` gets 403 for everything, and the
 declaration holds only the rows the session may see (see [Access](#access)).
 
@@ -666,7 +741,9 @@ with a status:
 
 ## The settings panel
 
-The panel renders whatever the device declares and knows no keys of its own.
+The settings panel is the browser code that draws the settings page. It
+renders whatever the device's declaration holds, and knows no keys of its
+own.
 The device serves it, and the standalone page, from files built into the
 firmware under `/__bitbang__/`, when `cfg.settings` is on.
 
@@ -690,8 +767,8 @@ Add an element and the bitBang loader:
 ```
 
 `bitbang.js` loads the panel and mounts it in a shadow root inside the
-element. Load it this way rather than by the panel's file name. Or as a
-drawer, closed until a button opens it:
+element. Load it this way rather than by the panel's file name. The panel can
+also be a drawer, closed until a button opens it:
 
 ```html
 <button data-bitbang-open=settings></button>
@@ -729,7 +806,7 @@ with it. And the custom properties `--accent`, `--dim`, `--line`, `--bad`,
   Restore defaults only with `BB_ACCESS_SETTINGS_ADMIN`. Restore defaults
   leaves `config` rows and rows with no default (such as Wi-Fi) alone.
 - `live` rows refresh on their own, and a write's `reload` re-reads the rows
-  it names.
+  it names ([Write replies](#write-replies)).
 
 ## Examples
 
