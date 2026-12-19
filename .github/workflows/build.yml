@@ -56,11 +56,17 @@ jobs:
         shell: bash
         run: |
           git config --global --add safe.directory '*'
-          git submodule update --init --depth 1 third_party/kvs-webrtc-esp
-          git -C third_party/kvs-webrtc-esp submodule update --init --depth 1 \
-            esp_port/components/esp_usrsctp/usrsctp \
-            esp_port/components/libsrtp2/libsrtp \
-            esp_port/components/libwebsockets/libwebsockets
+          # A fetch from GitHub now and then stalls until it times out (5 min,
+          # usually libwebsockets), so each try is capped and retried.
+          for try in 1 2 3; do
+            timeout 180 git submodule update --init --depth 1 third_party/kvs-webrtc-esp &&
+            timeout 180 git -C third_party/kvs-webrtc-esp submodule update --init --depth 1 \
+              esp_port/components/esp_usrsctp/usrsctp \
+              esp_port/components/libsrtp2/libsrtp \
+              esp_port/components/libwebsockets/libwebsockets && break
+            [ "$try" = 3 ] && exit 1
+            echo "Submodule fetch failed; retrying in 20 s"; sleep 20
+          done
       - name: Build
         shell: bash
         run: |
