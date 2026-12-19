@@ -3,7 +3,8 @@
 With updates on, the owner link can upload new firmware from the browser,
 over the same connection that serves the device's pages. The new image boots
 on probation, and the bootloader puts the previous one back unless it comes
-online: bitBang accepts it when it first registers with the server.
+online: bitBang accepts it when it first registers with the server. Add
+`/*ota` to the owner link to open the update page.
 
 The option is described in [configuration.md](configuration.md#updates), and
 the component's header is `bitbang_ota.h`.
@@ -11,25 +12,17 @@ the component's header is `bitbang_ota.h`.
 ## What it costs
 
 Updates are off by default (`CONFIG_BITBANG_OTA`). Off, the device reports
-that it can't update itself and refuses uploads. On, they cost a second app
-slot (3 MB on an 8 MB part), which caps image size at one slot, plus a few
-KB of code and under 100 bytes of RAM. They also need rollback in the
-bootloader.
+that it can't update itself and refuses uploads. On, they cap the image at one app
+slot, need rollback in the bootloader, and cost a few KB of code and under
+100 bytes of RAM. bitBang's partition tables have the second slot either
+way.
 
 ## Partition tables
 
-The repo root has two:
-
-| Table | Flash | Slots |
-|---|---|---|
-| `partitions/ota_8mb.csv` | 8 MB | `ota_0` at 0x20000, `ota_1` at 0x320000, 0x300000 (3 MB) each |
-| `partitions/ota_4mb.csv` | 4 MB | `ota_0` at 0x20000, `ota_1` at 0x200000, 0x1E0000 (about 1.88 MB) each |
-
-Both start with `nvs` at 0x9000 (0x15000, 84 KB) and `otadata` at 0x1E000
-(0x2000), end the slots with a 128 KB `coredump` partition for crash reports
-([console.md](console.md#backtraces-when-the-project-writes-core-dumps)), and
-have no `phy_init`, which nothing reads unless
-`CONFIG_ESP_PHY_INIT_DATA_IN_PARTITION` is set.
+The repo's `partitions/` has two, both with two app slots:
+`ota_8mb.csv` (3 MB slots) and `ota_4mb.csv` (about 1.88 MB slots). Both put
+`nvs` at 0x9000 and end with a 128 KB `coredump` partition for crash reports
+([console.md](console.md#backtraces-when-the-project-writes-core-dumps)).
 
 - **nvs** is where it is in every bitBang example's single-slot table. The
   device's identity, and so its URL, lives there. If you write your own
@@ -50,8 +43,10 @@ have no `phy_init`, which nothing reads unless
     CONFIG_BITBANG_OTA=y
     ```
 
-2. **Use a two-slot table**, with a path relative to your project directory,
-   and set your flash size:
+2. **Use a two-slot table.** If you followed
+   [the setup steps](api.md#adding-bitbang-to-a-project), you already have
+   one. A project with its own table points at one of bitBang's, with a path
+   relative to the project directory, and sets its flash size:
 
     ```
     CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
@@ -74,14 +69,12 @@ have no `phy_init`, which nothing reads unless
 6. **Check the image size.** Compare `build/<project>.bin` with the slot
    size, leaving room for later images.
 
-Accepting a new image, and rolling back one that never comes online, is
-bitBang's job ([below](#probation-and-acceptance)).
-
-8. **Flash once over USB** to write the new table and the first image. After
+7. **Flash once over USB** to write the new table and the first image. After
    that, updates can go through the `/*ota` page.
 
-`examples/camera` does all of this; see its `sdkconfig.defaults` and
-`main/camera_main.c`.
+Accepting a new image, and rolling back one that never comes online, is
+bitBang's job ([below](#probation-and-acceptance)). `examples/camera` does
+all of this; see its `sdkconfig.defaults` and `main/camera_main.c`.
 
 ## Probation and acceptance
 
@@ -193,19 +186,11 @@ so it is the version built into the running firmware.
 - The rest is from the app descriptor. `sha256` is the ELF hash, as 64 hex
   digits.
 
-**POST** takes the raw image as the body. The device:
-
-1. Opens the inactive slot (`bitbang_ota_begin`) and raises
-   `bitbang_ota_active()`. Nothing is erased yet.
-2. Checks that the first byte is the ESP image magic, and only then erases
-   the slot. A wrong file leaves both slots intact.
-3. Writes the body to flash as it arrives, never holding the whole image in
-   memory.
-4. Validates the image, checksum included (`bitbang_ota_commit`), and selects
-   it for the next boot.
-5. Replies 200 with `{"ok":true,"bytes":N,"partition":"ota_0","next":"rebooting"}`,
-   waits 1.5 seconds for the reply to reach the browser, and restarts.
-   `bitbang_ota_active()` stays true until the restart.
+**POST** takes the raw `.bin` as the body. The device checks the image magic
+before erasing anything, so a wrong file leaves both slots intact, writes
+the image as it arrives (never holding it all in memory), validates it, and
+replies `{"ok":true,"bytes":N,"partition":"ota_0","next":"rebooting"}`. It
+restarts into the new image 1.5 seconds later.
 
 The device doesn't compare project names; that warning is the page's.
 
@@ -277,15 +262,5 @@ After the restart, probation takes over:
 | `bool bitbang_ota_active(void)` | True from the start of an upload until it fails; on success, until the restart. Safe to poll from any task. |
 | `char *bitbang_ota_status_json(void)` | The GET reply. The caller frees it. NULL if out of memory. |
 
-The rest are internal, called by the HTTP bridge for a POST:
-
-| | |
-|---|---|
-| `esp_err_t bitbang_ota_begin(char *err, size_t errlen)` | Opens the inactive slot without erasing it. `ESP_ERR_NOT_SUPPORTED` with one app slot or updates off. |
-| `esp_err_t bitbang_ota_feed(const void *data, size_t len, char *err, size_t errlen)` | The next piece, in order. The first call checks the image magic before erasing. |
-| `esp_err_t bitbang_ota_commit(char *err, size_t errlen)` | Validates and selects for the next boot. Ends the session either way. Doesn't restart. |
-| `void bitbang_ota_cancel(void)` | Ends the session without selecting anything. Safe with no session open. |
-| `size_t bitbang_ota_written(void)` | Bytes fed. Kept after the session ends, until the next begin. |
-| `const char *bitbang_ota_partition(void)` | The target slot's label, likewise. |
-
-There is one session at a time, since there is one inactive slot.
+The rest of the header (`bitbang_ota_begin`, `_feed`, `_commit` and so on) is
+internal, called by the HTTP bridge for a POST.
