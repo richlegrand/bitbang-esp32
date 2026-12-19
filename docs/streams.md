@@ -1,67 +1,109 @@
 # Media streams
 
 A stream carries live media or data from the device to every browser
-watching, such as the camera example's video and audio. The device hands
-`bitbang_stream_send` whole frames, and the library delivers them to each
-page that subscribed. In the page, an element with a `data-bitbang-stream`
-attribute plays them.
+watching, such as the camera example's video and audio. On the device, the
+app hands `bitbang_stream_send` whole frames (a JPEG, a block of audio), and
+bitBang delivers each frame to every page that subscribed. In the page, an
+element with a `data-bitbang-stream` attribute plays them.
+
+Each stream has two names:
+
+- a **presentation**, which groups the streams that play together, such as
+  the camera example's `cam`. A page element names the presentation it
+  plays, and streams in one presentation are kept in sync;
+- a **component**, which names one stream within its presentation, such as
+  `video` or `audio`.
+
+Together they make the stream's label, `cam/video`. Each stream travels on a
+WebRTC data channel of its own, with that label. Every browser session gets
+every stream's channel, but the device sends nothing on it until the page
+subscribes, which the page does for you. Streams check no
+[access bits](api.md#access-bits): anyone with either link, owner or share,
+can watch.
 
 The device side is the `bitbang_stream` component, header
 `bitbang_stream.h`. The browser side is JavaScript the device serves at
-`/__bitbang__/`, loaded by `bitbang.js`. The worked example is
-`examples/camera`.
-
-Each stream is one WebRTC data channel, labeled `<presentation>/<component>`
-(`cam/video`). Every session gets every channel, but nothing is sent to a
-page until it subscribes. Streams check no [access bits](api.md#access-bits): anyone with either
-link, owner or share, can watch.
+`/__bitbang__/`, which `bitbang.js` loads. The worked example is
+`examples/camera` ([The camera example](#the-camera-example)).
 
 ## Adding a stream
 
-Device:
+On the device, register the stream between `bitbang_init` and
+`bitbang_start`, then send frames from a task of your own:
 
-1. Pick a presentation and component. Share a presentation only with streams
-   that should be in sync.
-2. Fill a descriptor from `BITBANG_STREAM_DESC_DEFAULT()`: `presentation`,
-   `component`, `codec`, and `rate` for audio.
-3. Register between `bitbang_init` and `bitbang_start`, and keep the handle.
-4. In your own task, check `bitbang_stream_has_subscribers`, build a whole
-   frame, and send it with `bitbang_stream_now_ms()` (or a timestamp on that
-   clock) and `BITBANG_STREAM_FLAG_KEYFRAME`.
-5. Stop producing while `bitbang_ota_active()` is true.
+```c
+#include "bitbang_stream.h"
+#include "bitbang_ota.h"
+#include "esp_heap_caps.h"
 
-Page:
+static bitbang_stream_t *s_video;
 
-1. An element whose tag the codec's renderer supports, with
-   `data-bitbang-stream=<presentation>`. For audio, `<audio controls>`.
-2. `<script src=/__bitbang__/bitbang.js></script>`.
-3. Optionally, `bitbang-stream-start` and `bitbang-stream-stats` for status
-   text.
+static void video_task(void *arg)
+{
+    const size_t cap = 64 * 1024;              /* room for one JPEG */
+    uint8_t *buf = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM);
+    for (;;) {
+        if (bitbang_ota_active()) {            /* firmware being written */
+            vTaskDelay(pdMS_TO_TICKS(100));
+            continue;
+        }
+        if (!bitbang_stream_has_subscribers(s_video)) {
+            vTaskDelay(pdMS_TO_TICKS(100));    /* nobody watching */
+            continue;
+        }
+        uint32_t pts_ms = bitbang_stream_now_ms();       /* at capture */
+        size_t len = capture_jpeg(buf, cap);             /* yours */
+        bitbang_stream_send(s_video, buf, len, pts_ms,
+                            BITBANG_STREAM_FLAG_KEYFRAME);   /* blocks */
+    }
+}
+
+/* in app_main, between bitbang_init and bitbang_start */
+bitbang_stream_desc_t d = BITBANG_STREAM_DESC_DEFAULT();
+d.presentation = "cam";
+d.component    = "video";
+d.codec        = "mjpeg";
+ESP_ERROR_CHECK(bitbang_stream_register(&d, &s_video));
+xTaskCreate(video_task, "video", 8192, NULL, 5, NULL);
+```
+
+In the page, an element names the presentation, and `bitbang.js` does the
+rest:
+
+```html
+<canvas data-bitbang-stream=cam></canvas>
+<script src=/__bitbang__/bitbang.js></script>
+```
+
+For audio, register a second stream in the same presentation with
+`codec = "ulaw"` and its `rate`, and add `<audio data-bitbang-stream=cam
+controls></audio>` to the page. The two then play in sync.
 
 ## Device side
 
 ### Naming
 
-| Field | Example | |
+| Field | Example | Meaning |
 |---|---|---|
-| `presentation` | `"cam"` | What a page element names in `data-bitbang-stream`. Also the sync domain: streams in one presentation share a playback clock, and streams in different ones are never synced. |
+| `presentation` | `"cam"` | The group a page element names in `data-bitbang-stream`. Streams in one presentation share a playback clock; streams in different ones are never synced. |
 | `component` | `"video"` | Which stream within the presentation. |
 
-`bitbang_stream_register` joins them into the channel label `cam/video`.
-Name a second camera by role (`"rear"`), not by index (`"cam2"`). The label
-must fit in 63 characters. The strings are copied, so they needn't outlive the
-call.
+`bitbang_stream_register` joins the two into the label, `cam/video`. Name a
+second camera by its role (`"rear"`), not by an index (`"cam2"`). The label
+must fit in 63 characters. `bitbang_stream_register` copies the strings, so
+they needn't outlive the call.
 
 ### Codec and rate
 
-`codec` is the bare name, `"mjpeg"` or `"ulaw"`; the library adds the
-`bitbang-stream/` prefix. `rate`, when nonzero, is appended as `;rate=N`.
-Leave it 0 for MJPEG and set it for audio: the u-law renderer assumes 16000
-when it's absent, so an 8 kHz stream without it plays at double speed.
+The descriptor's `codec` field names the stream's format: `"mjpeg"` or
+`"ulaw"`. Its `rate` field is the sample rate, for audio. Leave `rate` 0 for
+MJPEG, and set it for audio: without it, the u-law renderer assumes 16000,
+so an 8 kHz stream would play at double speed.
 
-The browser loads the renderer `render-<codec>.js` from the device. Only
-`mjpeg` and `ulaw` exist. For any other codec the page must register its own
-renderer ([JS API](#js-api)).
+The page plays each codec with a renderer, `render-<codec>.js`, which the
+browser loads from the device. Only `render-mjpeg.js` and `render-ulaw.js`
+exist. For any other codec, the page must register a renderer of its own
+([JS API](#js-api)).
 
 ### The descriptor
 
@@ -81,15 +123,17 @@ typedef struct {
 } bitbang_stream_desc_t;
 ```
 
-Start from `BITBANG_STREAM_DESC_DEFAULT()`, which fills in:
+A `bitbang_stream_desc_t` describes one stream to `bitbang_stream_register`.
+Start from `BITBANG_STREAM_DESC_DEFAULT()`, set `presentation`, `component`
+and `codec` (and `rate` for audio), and leave the rest. The macro fills in:
 
-| Field | Default | |
+| Field | Default | Meaning |
 |---|---|---|
 | `chunk_payload` | `BITBANG_STREAM_CHUNK_DEFAULT` (3500) | Payload bytes per chunk, before the 16-byte header. 3500 plus the header is three 1172-byte SCTP fragments, which measured best. Keep it. |
 | `stall_ms` | `BITBANG_STREAM_STALL_DEFAULT` (5000) | [Stall detection](#stall-detection). `BITBANG_STREAM_STALL_NEVER` turns it off. |
-| `ordered` | false | |
-| `max_packet_lifetime_ms` | 0 | No limit. |
-| `max_retransmits` | 0 | No limit. |
+| `ordered` | false | Deliver chunks in order. |
+| `max_packet_lifetime_ms` | 0 | How long the transport keeps resending a chunk. 0: no limit. |
+| `max_retransmits` | 0 | How many times it resends a chunk. 0: no limit. |
 
 In a struct filled by hand, 0 in `chunk_payload` or `stall_ms` also means the
 default.
@@ -106,31 +150,26 @@ any path measured.
 ### Registering
 
 ```c
-static bitbang_stream_t *s_video;
-
-esp_err_t camera_server_register_streams(void)
-{
-    bitbang_stream_desc_t video = BITBANG_STREAM_DESC_DEFAULT();
-    video.presentation = "cam";
-    video.component    = "video";
-    video.codec        = "mjpeg";
-    return bitbang_stream_register(&video, &s_video);
-}
+esp_err_t bitbang_stream_register(const bitbang_stream_desc_t *desc,
+                                  bitbang_stream_t **out);
 ```
 
-`esp_err_t bitbang_stream_register(const bitbang_stream_desc_t *desc,
-bitbang_stream_t **out)`. Call it after `bitbang_init` and before
-`bitbang_start`, which declares every registered stream; a channel reaches the
-SDP only if it's declared before the first offer. Registering after
-`bitbang_start` succeeds, but the channel never appears.
+`bitbang_stream_register` registers the stream that `desc` describes, and
+writes its handle to `*out`; the app keeps the handle for sending. Call it
+after `bitbang_init` and before `bitbang_start`. `bitbang_start` declares one
+data channel per registered stream, and a channel must be declared before the
+first browser connects. A stream registered after `bitbang_start` is accepted,
+but never gets a channel, so no page ever sees it.
 
-| Error | |
+| `bitbang_stream_register` returns | When |
 |---|---|
-| `ESP_ERR_INVALID_ARG` | NULL `desc`, `presentation`, `component` or `codec`, or a label over 63 characters. |
-| `ESP_ERR_INVALID_STATE` | The label is already registered. |
-| `ESP_ERR_NO_MEM` | Already 4 streams (`BITBANG_STREAM_MAX` in `bitbang_stream.c`), or no PSRAM for the staging buffer (`16 + chunk_payload` bytes). |
+| `ESP_OK` | Registered. |
+| `ESP_ERR_INVALID_ARG` | `desc`, or its `presentation`, `component` or `codec`, is NULL, or the label is over 63 characters. |
+| `ESP_ERR_INVALID_STATE` | A stream with the same label is already registered. |
+| `ESP_ERR_NO_MEM` | There are already 4 streams (`BITBANG_STREAM_MAX`), or there's no PSRAM for the stream's staging buffer (`16 + chunk_payload` bytes). |
 
-The camera example's `app_main`, trimmed:
+The camera example's `app_main`, trimmed, registers its two streams between
+the two calls:
 
 ```c
 ESP_ERROR_CHECK(bitbang_init(&cfg));
@@ -142,18 +181,20 @@ ESP_ERROR_CHECK(bitbang_start(camera_server_handle));
 audio_stream_start();                                /* microphone tasks */
 ```
 
-### Events and subscribing
-
-`bitbang_start` wires the stream library to the WebRTC layer, and the page
-subscribes and unsubscribes for you ([Subscribing](#subscribing)), so an app
-does nothing here.
-
 ### Subscribers
 
-Each stream has one subscriber slot per session,
-`CONFIG_KVS_MAX_CONCURRENT_STREAMS` (4 in `sdkconfig.bitbang`).
-`bool bitbang_stream_has_subscribers(bitbang_stream_t *s)` is true if any
-page is subscribed. Check it before the work of making a frame.
+The app never handles subscriptions: the page subscribes to a stream when it
+has an element to play it, and unsubscribes when it doesn't
+([Subscribing](#subscribing)), and `bitbang_start` connects that to the
+stream library. Each stream can have one subscriber per browser session, up
+to `CONFIG_KVS_MAX_CONCURRENT_STREAMS` sessions (4 in `sdkconfig.bitbang`).
+
+```c
+bool bitbang_stream_has_subscribers(bitbang_stream_t *s);
+```
+
+`bitbang_stream_has_subscribers` returns true if any page is subscribed to
+the stream `s`. Check it before the work of capturing or encoding a frame.
 
 ### Sending
 
@@ -162,32 +203,35 @@ int bitbang_stream_send(bitbang_stream_t *s, const void *bytes, size_t len,
                         uint32_t pts_ms, uint16_t flags);
 ```
 
-`bytes` and `len` are one whole frame (a JPEG, a block of u-law). The library
-splits it into chunks and sends each chunk to every subscriber. A failure
-belongs to one subscriber: the rest of its frame is abandoned, and the others
-still get the whole frame.
+`bitbang_stream_send` sends one frame on the stream `s` to every
+subscriber. `bytes` and `len` are the whole frame (a JPEG, a block of u-law),
+`pts_ms` is when it was captured ([The timebase](#the-timebase)), and
+`flags` describes it ([Flags](#flags)). bitBang splits the frame into chunks
+and sends each chunk to every subscriber. A failure affects only one
+subscriber: the rest of the frame is abandoned for that subscriber, and the
+others still get the whole frame.
 
-Returns the number of subscribers that took the whole frame. 0 means none,
-usually because nobody is subscribed. Negative is a negated `esp_err_t`
-(`-ESP_ERR_INVALID_ARG` for a NULL stream).
+`bitbang_stream_send` returns the number of subscribers that got the whole
+frame. 0 means none, usually because nobody is subscribed. A negative value
+is a negated `esp_err_t` (`-ESP_ERR_INVALID_ARG` for a NULL `s`).
 
-It blocks, so call it from your own producer task, never from an event
-handler:
+`bitbang_stream_send` blocks, so call it from a task of your own, never from
+an event handler or callback:
 
-- A frame starts for a subscriber only if its send buffer has room for the
-  whole frame (a frame bigger than the buffer, once the buffer is at most a
-  quarter full). Otherwise the frame is skipped for that subscriber and
-  counted in `frames_skipped`.
-- Once started, each later chunk waits up to 1000 ms for room
+- A frame starts going to a subscriber only if that subscriber's send buffer
+  has room for the whole frame. A frame bigger than the whole buffer starts
+  once the buffer has mostly drained. Otherwise the frame is skipped for that
+  subscriber, and counted in `frames_skipped` ([Statistics](#statistics)).
+- Once a frame has started, each later chunk waits up to 1000 ms for room
   (`BITBANG_STREAM_ROOM_WAIT_MS`), then up to 250 ms more in the transport.
 
-That blocking is the backpressure; in the camera example it sets the frame
-rate. If capture has a deadline, as audio does, capture in one task and send
+That blocking is the backpressure: in the camera example, it's what sets the
+frame rate. If capture has a deadline, as audio does, capture in one task and send
 from another.
 
 ### Flags
 
-| Flag | Value | |
+| Flag | Value | Meaning |
 |---|---|---|
 | `BITBANG_STREAM_FLAG_KEYFRAME` | 0x0001 | The frame decodes on its own. Every MJPEG and u-law frame. |
 | `BITBANG_STREAM_FLAG_CONFIG` | 0x0002 | Decoder configuration, not a picture. Set by the library on the preamble. |
@@ -196,41 +240,59 @@ Pass `BITBANG_STREAM_FLAG_KEYFRAME` unless the codec has inter frames.
 
 ### The timebase
 
-`uint32_t bitbang_stream_now_ms(void)` returns `esp_timer_get_time() / 1000`.
-Every stream in a presentation must stamp `pts_ms` from this clock, at capture
-time, because the browser syncs them by comparing timestamps. A source that
+```c
+uint32_t bitbang_stream_now_ms(void);
+```
+
+`bitbang_stream_now_ms` returns `esp_timer_get_time() / 1000`, the time since
+boot in milliseconds. Every stream in a presentation must take its `pts_ms`
+from this clock, at capture time, because the browser syncs the streams by
+comparing their timestamps. A source that
 already stamps on it can be used directly: the camera driver's `fb->timestamp`
 is one.
 
 ### Preamble and keyframe requests
 
-For codecs such as H.264, where a new viewer can't decode anything without
-setup data. MJPEG and u-law need neither, and nothing in the tree uses them.
+These two are for codecs such as H.264, where a new viewer can't decode
+anything until it has some setup data and a keyframe. MJPEG and u-law need
+neither, and none of the examples use them.
 
-`int bitbang_stream_set_preamble(bitbang_stream_t *s, const void *bytes,
-size_t len)` stores a copy of the bytes every subscriber needs first. Each new
+```c
+int bitbang_stream_set_preamble(bitbang_stream_t *s, const void *bytes, size_t len);
+```
+
+`bitbang_stream_set_preamble` stores a copy of the setup bytes that every
+subscriber to `s` needs first. Each new
 subscriber gets it once, on the next `bitbang_stream_send`, as its own message
 flagged `BITBANG_STREAM_FLAG_CONFIG`, ahead of the frame. Setting it again
-sends the new copy to current subscribers as well; NULL clears it. Returns 0,
-or -1 if it's larger than `4 * chunk_payload` or there's no memory.
+sends the new copy to current subscribers as well; NULL `bytes` clears it.
+`bitbang_stream_set_preamble` returns 0, or -1 if the preamble is larger than
+`4 * chunk_payload` or there's no memory.
 
-`want_keyframe(user)` is called on every subscribe. It runs on the SDK's event
+The descriptor's `want_keyframe(user)` callback is called each time a page
+subscribes, so the encoder can produce a keyframe for the new viewer. It runs on the SDK's event
 thread with its callback list locked, so only set a flag your capture task
 reads; don't encode there. Leave it NULL if every frame is a keyframe.
 
 ### Stall detection
 
-A subscriber that takes no whole frame for `stall_ms` is checked. If its
+A subscriber that hasn't taken a whole frame for the descriptor's
+`stall_ms` is checked. If its
 peer has gone quiet, its slot is freed on every stream and its session is
 closed, rather than waiting 30 to 60 s for ICE to notice. If the peer is
 still alive and only slow, it keeps its slot and a warning is logged.
 
 ### Statistics
 
-`void bitbang_stream_take_stats(bitbang_stream_t *s, bitbang_stream_stats_t
-*out)` copies the counters and clears them, on whatever schedule you log.
+```c
+void bitbang_stream_take_stats(bitbang_stream_t *s, bitbang_stream_stats_t *out);
+```
 
-| Field | |
+`bitbang_stream_take_stats` copies the stream's counters into `*out` and
+resets them, so each call covers the time since the last one. Call it on
+whatever schedule you log.
+
+| Field | Meaning |
 |---|---|
 | `frames_sent` | Frames that reached at least one subscriber. |
 | `chunks_sent` | Chunks sent, summed over subscribers. |
@@ -242,7 +304,7 @@ still alive and only slow, it keeps its slot and a warning is logged.
 | `transport_worst_us` | Slowest single transport call. |
 | `sends` | Transport calls, for averaging `transport_us`. |
 
-The times are microseconds, summed over the window. They say whether a slow
+The times are microseconds, summed since the last call. They say whether a slow
 send waited on the lock or in the transport.
 
 ## The camera example
@@ -301,18 +363,21 @@ From the camera page (`examples/camera/main/web/index.html`):
 <script src=/__bitbang__/bitbang.js></script>
 ```
 
-`bitbang.js` scans the page once the DOM is ready. If any element has
-`data-bitbang-stream`, it loads `stream-shim.js`, which loads the renderers
-the page needs. Each element takes the component in that presentation whose
-codec has a renderer for the element's tag:
+`bitbang.js` scans the page once the DOM is ready. If any element has a
+`data-bitbang-stream` attribute, it loads `stream-shim.js`, bitBang's stream
+code for the page, which loads the renderers the page needs.
 
-| Codec | Tags |
+An element with `data-bitbang-stream=cam` plays the stream in the `cam`
+presentation that suits its tag: a `canvas` or `img` plays the MJPEG stream,
+and an `audio` element the u-law stream.
+
+| Codec | Plays on |
 |---|---|
 | `mjpeg` | `canvas`, `img` |
 | `ulaw` | `audio` |
 
-- The value is a presentation (`cam`) or a full label (`cam/video`), which
-  must match exactly.
+- The attribute's value is a presentation (`cam`), or a full label
+  (`cam/video`) to pick one stream. Either must match exactly.
 - An element binds to one component; a component can feed several elements.
 - Give `<audio>` the `controls` attribute: pressing play is the user gesture
   a browser needs before it plays audio.
@@ -326,9 +391,10 @@ data channels. The camera page checks `window.self === window.top` and shows
 
 ### Subscribing
 
-A component is subscribed while at least one of its elements wants frames.
-An element wants them by default; a renderer can say otherwise with
-`info.setActive(false)`. The u-law renderer does that while `<audio>` is
+The page subscribes to a stream while at least one element playing it wants
+frames, and unsubscribes when none does. An element wants frames by default;
+its renderer can say otherwise with `info.setActive(false)`
+([JS API](#js-api)). The u-law renderer does that while `<audio>` is
 paused, so pause stops the device sending. Subscribes go out only when that
 state changes, and again after a reconnect. Each is logged in the console as
 `[streams] subscribe cam/video`. When a stream disappears, its renderers are
@@ -341,7 +407,8 @@ delivered.
 
 ### Sync
 
-The shim keeps one clock per presentation in the device's `pts_ms` timebase.
+`stream-shim.js` keeps one clock per presentation, in the device's `pts_ms`
+timebase.
 While `<audio>` plays, the u-law renderer publishes its playback position
 (about eight times a second; `clock.get()` interpolates between). The MJPEG
 canvas renderer holds each frame, up to 30, until the clock reaches its
@@ -360,7 +427,7 @@ so pausing stops the device sending. It buffers about 0.5 s.
 
 ### Events
 
-The MJPEG renderer dispatches these on its element. Both bubble.
+The MJPEG renderer dispatches two events on its element. Both bubble.
 
 | Event | When | `detail` |
 |---|---|---|
@@ -374,7 +441,7 @@ addEventListener('bitbang-stream-stats', e => { fps = e.detail.fps; draw(); });
 
 ### JS API
 
-| Call | |
+| Call | What it does |
 |---|---|
 | `BitBang.streams.rescan()` | Bind elements added after load. |
 | `BitBang.streams.register({codec, tags, create})` | Register a renderer. One registered for a codec is used instead of fetching `render-<codec>.js`. |
@@ -384,7 +451,9 @@ addEventListener('bitbang-stream-stats', e => { fps = e.detail.fps; draw(); });
 `BitBang.streams` exists only once `bitbang.js` has loaded `stream-shim.js`,
 asynchronously. `__bitbang` is set on the page by the outer bitBang page.
 
-`create(el, info)` may be async. `info` has `key`, `presentation`,
+A renderer passed to `BitBang.streams.register` has three fields: `codec`,
+`tags` (the element tags it plays on), and `create(el, info)`, which is
+called for each element it plays on and may be async. `info` has `key`, `presentation`,
 `component`, `codec`, `rate`, `setActive(on)` and `clock` (`get()`, NaN with
 no clock; `set(ptsMs)`). It returns an object with `frame(bytes, meta)`, where
 `meta` is `{ptsMs, keyframe}`, and optionally `stop()`.
