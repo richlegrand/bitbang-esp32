@@ -1,26 +1,35 @@
 # The device console
 
 The console shows the device's log in a browser, and can take typed input
-like a serial terminal. Add `/*console` to the owner link to access the
-console, or put the panel in your own page
-([Embedding the panel](#embedding-the-panel-in-your-page)). It needs no code:
-`bitbang_start` starts it. A viewer that connects late still sees what was
-logged before it arrived, and the log survives a crash, so the next boot can
-show what led up to it.
+like a serial terminal. It's a mirror of the device's real console, the serial
+port you'd watch with `idf.py monitor`: the same output, line for line, not
+reformatted. With input on, what a viewer types goes into the same stdin as
+what's typed at the serial port. The few things that go to the serial port
+only are listed under [What is captured](#what-is-captured).
+
+Add `/*console` to the owner link to open the console, or put the panel in
+your own page ([Embedding the panel](#embedding-the-panel-in-your-page)). It
+needs no code: `bitbang_start` starts it. The console keeps the device's
+recent output in a ring buffer in PSRAM (the **ring**), so a viewer that
+connects late still sees what was logged before it arrived. The ring also
+survives a crash, so the next boot can show what led up to it.
 
 The component is `bitbang_console`, header `bitbang_console.h`. Its options
 are in [configuration.md](configuration.md#console). The log level control on
 the console's toolbar is a setting ([settings.md](settings.md)).
 
-[Only the owner link](api.md#access-bits) can read the console or type into it. A share link gets
-403 from its paths, and the panel shows no console for it.
+[Only the owner link](api.md#access-bits) can read the console or type into
+it: reading needs `BB_ACCESS_CONSOLE`, typing `BB_ACCESS_CONSOLE_INPUT`. A
+share link gets 403 from the console's paths, and the panel shows no console
+for it.
 
 ## Turning it on
 
-The console is on by default. `bitbang_start` starts it early, so the backlog
-begins near the top of the boot, and returns its error if init fails.
+The console is on by default. `bitbang_start` starts it early, by calling
+`bitbang_console_init()`, so the backlog begins near the top of the boot. If
+`bitbang_console_init()` fails, `bitbang_start` returns its error.
 
-| Switch | Off |
+| Switch | Effect of turning it off |
 |---|---|
 | `CONFIG_BITBANG_CONSOLE` | The console's code, page and ring leave the build: about 28 KB of flash, plus the ring's PSRAM. The log level control moves to the settings page's Device tab. |
 | `bitbang_config_t.console = false` | Built in but not started. The flash and the ring stay reserved. |
@@ -32,8 +41,13 @@ PSRAM and none of the internal heap. The build stops with an error without
 sets, so list it first in `SDKCONFIG_DEFAULTS`
 ([setup](api.md#adding-bitbang-to-a-project)).
 
-`bitbang_console_init` is safe to call twice; the second call does nothing.
-You don't normally call it yourself.
+```c
+esp_err_t bitbang_console_init(void);
+```
+
+`bitbang_console_init` allocates the ring and starts capturing. You don't
+normally call it yourself, since `bitbang_start` does. It is safe to call
+twice; the second call does nothing.
 
 ## Viewing it in a browser
 
@@ -61,7 +75,7 @@ From a page the device serves, a relative link to `/*console` reaches it.
 element. Embedded, the log is 18rem tall unless you set a height on the
 element.
 
-| Attribute | |
+| Attribute | Effect |
 |---|---|
 | `data-bitbang-collapsible` | A toggle that folds the console down to the toggle. Folded, the panel closes its stream; unfolding resumes where it left off. |
 | `data-bitbang-drawer` | Instead, a drawer up from the bottom, 18rem tall (full height on a phone), opened by a `<button data-bitbang-open="console">`. An empty button gets a terminal icon; a page without one gets one in the bottom right corner. A pin docks it at the bottom of the page, remembered per page by the browser. Closed, it closes its stream. |
@@ -88,14 +102,15 @@ sets them on its element.
 
 ## What is captured
 
-Init reopens stdout and stderr onto a VFS device, `/dev/bbconsole`. Every
+`bitbang_console_init` reopens stdout and stderr onto a VFS device,
+`/dev/bbconsole`. Every
 write goes into the ring and on to `/dev/console`, so the serial port sees
 what it did before. Every task follows the redirect, including tasks already
 running. stdout stays line buffered and stderr unbuffered.
 
 | Captured | Not captured |
 |---|---|
-| `ESP_LOGx` (its default output is `vprintf` to stdout) | Anything before init |
+| `ESP_LOGx` (its default output is `vprintf` to stdout) | Anything before `bitbang_console_init` |
 | `printf`, `puts`, anything written to stdout or stderr | `ESP_EARLY_LOGx` and output from an ISR (both go to ROM `ets_printf`) |
 | Arduino's `log_x`, with `CONFIG_ARDUHAL_ESP_LOG` | Output written straight to a serial driver |
 | | An `esp_log_set_vprintf` function that doesn't chain to `vprintf` |
@@ -103,22 +118,23 @@ running. stdout stays line buffered and stderr unbuffered.
 | | The panic handler's own output (see [backtraces](#backtraces-when-the-project-writes-core-dumps)) |
 | | The owner link and QR code bitBang prints, which go to the serial port only |
 
-Once capture works, init logs `capturing into a 65536 byte ring` (tag
-`bb_console`) and prints a boot banner into the ring and the serial port:
+Once capture works, `bitbang_console_init` logs `capturing into a 65536 byte
+ring` (tag `bb_console`) and prints a boot banner into the ring and the serial port:
 
 ```
 --- boot #44: panic (3 in a row) | app 1.2.0 (a1b2c3d4) ---
 ```
 
 The banner ends with `| log starts here` when the previous boot's ring wasn't
-kept. If init can't open `/dev/console`, it doesn't redirect at all and
-returns `ESP_FAIL`.
+kept. If `bitbang_console_init` can't open `/dev/console`, it doesn't redirect at
+all and returns `ESP_FAIL`.
 
 ## The ring buffer
 
 The ring holds bytes, not lines, so a partial line is stored at once. Every
 byte has a sequence number, counted from 0 when the ring was last started
-fresh; it never wraps in practice.
+fresh; at 64 bits, it never wraps in practice. Two functions give the ring's
+current extent in sequence numbers:
 
 ```c
 uint64_t bitbang_console_head(void);   /* total bytes written; the next byte's number */
@@ -138,9 +154,10 @@ the chip reset, so the last moments before a crash may be missing.
 void bitbang_console_write(const void *data, size_t len);
 ```
 
-Appends raw bytes to the ring without sending them to the serial port. It
-never blocks, allocates or logs. A write larger than the ring keeps its last
-`RING_BYTES` bytes. Before init it does nothing.
+`bitbang_console_write` appends `len` bytes from `data` to the ring, without
+sending them to the serial port. It never blocks, allocates or logs. A write
+larger than the ring keeps only its last `CONFIG_BITBANG_CONSOLE_RING_BYTES`
+bytes. Before `bitbang_console_init`, it does nothing.
 
 ### Reading with a cursor
 
@@ -149,10 +166,13 @@ size_t bitbang_console_read(uint64_t *cursor, void *out, size_t max,
                             uint64_t *dropped);
 ```
 
-Copies up to `max` bytes from `*cursor` and advances it; 0 means the cursor is
-current. If the cursor points at bytes already overwritten, it moves to
-`bitbang_console_first()` and the gap goes in `*dropped` (NULL if you don't
-care).
+`bitbang_console_read` reads the ring from a cursor of your own: a sequence
+number, kept between calls. It copies up to `max` bytes, starting at
+`*cursor`, into `out`, advances `*cursor` past them, and returns how many it
+copied; 0 means the cursor has caught up with the newest byte. If `*cursor`
+points at bytes the ring has already overwritten, `bitbang_console_read`
+moves it to `bitbang_console_first()` and writes the number of bytes skipped
+into `*dropped` (which may be NULL). A loop that drains the ring:
 
 ```c
 static uint64_t cur;
@@ -170,40 +190,46 @@ reading.
 
 ## Serving it to viewers
 
-Both ways in live under `/__bitbang/`, which bitBang answers before bridging
-anything to your server, so they work with `cfg.bridge = false` too.
+A viewer can read the console two ways: the backlog, all at once, or the
+live stream, which keeps going. Both are under `/__bitbang/`, which bitBang
+answers before passing anything to your server, so they work with
+`cfg.bridge = false` too.
 
 ### The backlog: GET /__bitbang/console
 
-`BITBANG_CONSOLE_PATH`. Returns the history, oldest first, as
-`text/plain; charset=utf-8`, and ends. `?tail=N` caps it at N bytes. The
+`GET /__bitbang/console` (the path is `BITBANG_CONSOLE_PATH`) returns the
+ring's contents, oldest first, as `text/plain; charset=utf-8`, and ends. `?tail=N` caps it at N bytes. The
 `X-BitBang-Console-Head` header gives the head sequence at the time of the
 request.
 
 ### The live stream
 
-A WebSocket on the same path, which the browser runtime carries as a
-`console` stream. `?tail=N` asks for N bytes of history first, and
+A viewer opens a WebSocket on the same path, which the browser runtime
+carries as a `console` stream. `?tail=N` asks for N bytes of history first, and
 `?since=<seq>` resumes from a sequence number, so a reconnect picks up where
 it left off. Up to 4 viewers at once; a fifth is refused. A viewer that falls
 behind is told how many bytes it lost. The panel speaks this for you.
 
 ## Input from viewers
 
-Input is off until the firmware turns it on, and nothing else turns it on.
+Input means a viewer typing into the console, onto the device's stdin, as
+at a serial terminal. It's off until the app calls
+`bitbang_console_input_enable`, and nothing else turns it on.
 
 ```c
 esp_err_t bitbang_console_input_enable(void);
-bool bitbang_console_input_enabled(void);
+bool bitbang_console_input_enabled(void);   /* whether it has been called */
 ```
 
 Remote stdin makes every serial command handler a remote capability. A
 handler written for someone at the bench, such as a `reset` that factory
-resets, then answers anyone with the owner link. The device logs a warning
-when input is enabled.
+resets, then answers anyone with the owner link. Only a viewer whose link
+carries `BB_ACCESS_CONSOLE_INPUT` can type; the owner link does, the share
+link doesn't. The device logs a warning when input is enabled.
 
-Call it after `bitbang_start` and before anything reads stdin. Without a
-running console it returns `ESP_ERR_INVALID_STATE`. It:
+Call `bitbang_console_input_enable` after `bitbang_start` and before anything
+reads stdin. Without a running console, it returns `ESP_ERR_INVALID_STATE`.
+`bitbang_console_input_enable`:
 
 - creates a 512-byte input queue,
 - reopens stdin onto `/dev/bbconsole`, unbuffered,
@@ -262,7 +288,29 @@ come back as `?`.
 none. `POST {"seen":true}` marks it seen, which stops the boot warning and the
 panel's offer. The text stays until the next crash replaces it.
 
-From C:
+From C, these functions read the saved crash:
+
+```c
+bool        bitbang_console_crash(bitbang_console_crash_t *out);
+char       *bitbang_console_crash_text(size_t *len);
+esp_err_t   bitbang_console_crash_seen(void);
+uint32_t    bitbang_console_boot(void);
+const char *bitbang_console_reason_name(uint32_t reason);
+```
+
+- `bitbang_console_crash` returns true when a crash is saved, and fills
+  `*out` with its details (`out` may be NULL).
+- `bitbang_console_crash_text` returns the excerpt as a NUL-terminated
+  string the caller frees, with its length in `*len`; NULL when none is
+  saved.
+- `bitbang_console_crash_seen` marks the crash seen, which stops the boot
+  warning and the panel's offer, as `POST {"seen":true}` does.
+- `bitbang_console_boot` returns this boot's number: 0 with the console off,
+  or when NVS wasn't available.
+- `bitbang_console_reason_name` names a reset reason (an
+  `esp_reset_reason_t`): "panic", "task watchdog", ...
+
+For example, to report a crash nobody has looked at yet:
 
 ```c
 bitbang_console_crash_t c;
@@ -275,19 +323,17 @@ if (bitbang_console_crash(&c) && !c.seen) {
 }
 ```
 
-`bitbang_console_crash_t` has `boot`, `reason` (an `esp_reset_reason_t`),
-`uptime_ms`, `in_a_row`, `seen`, `app` (the version) and `elf` (the first 8
-hex digits of its ELF SHA-256). `bitbang_console_boot()` returns this boot's
-number (0 with the console off), and `bitbang_console_reason_name()` names a
-reset reason ("panic", "task watchdog", ...).
+`bitbang_console_crash_t` has `boot` (the boot that crashed), `reason` (an
+`esp_reset_reason_t`), `uptime_ms`, `in_a_row`, `seen`, `app` (the crashed
+image's version) and `elf` (the first 8 hex digits of its ELF SHA-256).
 
 ### Backtraces, when the project writes core dumps
 
 The panic handler prints the reason, registers and backtrace straight to the
 UART, so they aren't in the ring. `sdkconfig.bitbang` writes core dumps to
 flash (`CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH`, ELF format), and bitBang's
-partition tables have a 128 KB `coredump` partition. With both, on an Xtensa
-chip, the boot after a panic or watchdog reads the dump's summary and appends
+partition tables have a 128 KB `coredump` partition. With both the setting and
+the partition, on an Xtensa chip (the ESP32 and ESP32-S3), the boot after a panic or watchdog reads the dump's summary and appends
 it to the crashed boot's output before saving the excerpt:
 
 ```
