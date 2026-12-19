@@ -6,17 +6,37 @@ watching, such as the camera example's video and audio. The device hands
 page that subscribed. In the page, an element with a `data-bitbang-stream`
 attribute plays them.
 
-The device side is the `bitbang_stream` component
-(`components/bitbang_stream/include/bitbang_stream.h`). The browser side is
-JavaScript the device serves at `/__bitbang__/` (`bitbang.js`,
-`stream-shim.js`, `render-mjpeg.js`, `render-ulaw.js`, `pcm-ring.js`, in the
-components' `web/` directories), plus `connection.js` in the bitBang server's
-outer page, which owns the WebRTC connection. The worked example is
+The device side is the `bitbang_stream` component, header
+`bitbang_stream.h`. The browser side is JavaScript the device serves at
+`/__bitbang__/`, loaded by `bitbang.js`. The worked example is
 `examples/camera`.
 
 Each stream is one WebRTC data channel, labeled `<presentation>/<component>`
-(`cam/video`), with the protocol `bitbang-stream/<codec>[;rate=N]`. Every
-session gets every channel, but nothing is sent to a page until it subscribes.
+(`cam/video`). Every session gets every channel, but nothing is sent to a
+page until it subscribes. Streams check no access bits: anyone with either
+link, owner or share, can watch.
+
+## Adding a stream
+
+Device:
+
+1. Pick a presentation and component. Share a presentation only with streams
+   that should be in sync.
+2. Fill a descriptor from `BITBANG_STREAM_DESC_DEFAULT()`: `presentation`,
+   `component`, `codec`, and `rate` for audio.
+3. Register between `bitbang_init` and `bitbang_start`, and keep the handle.
+4. In your own task, check `bitbang_stream_has_subscribers`, build a whole
+   frame, and send it with `bitbang_stream_now_ms()` (or a timestamp on that
+   clock) and `BITBANG_STREAM_FLAG_KEYFRAME`.
+5. Stop producing while `bitbang_ota_active()` is true.
+
+Page:
+
+1. An element whose tag the codec's renderer supports, with
+   `data-bitbang-stream=<presentation>`. For audio, `<audio controls>`.
+2. `<script src=/__bitbang__/bitbang.js></script>`.
+3. Optionally, `bitbang-stream-start` and `bitbang-stream-stats` for status
+   text.
 
 ## Device side
 
@@ -124,38 +144,16 @@ audio_stream_start();                                /* microphone tasks */
 
 ### Events and subscribing
 
-`bitbang_start` wires the stream library to the WebRTC layer, so an app does
-nothing here. It also declares the ordered, reliable `bitbang` control channel
-that pages, settings and subscribe messages travel on. Two of the hooks are
-single slots: an app that calls `bitbang_set_channel_open_handler` or
-`bitbang_swsp_set_control_handler` replaces stream handling. Peer-gone is
-a listener, one of several, so an app can add its own with
-`bitbang_add_peer_gone_handler`.
+`bitbang_start` wires the stream library to the WebRTC layer, and the page
+subscribes and unsubscribes for you ([Subscribing](#subscribing)), so an app
+does nothing here.
 
-A page subscribes or unsubscribes with a control message on the `bitbang`
-channel (SWSP stream 0), not on the stream's own channel, which may lose it:
+### Subscribers
 
-```json
-{"type":"stream","name":"cam/video","on":true}
-```
-
-`on` absent means subscribe. A name the device doesn't have is ignored.
-
-### Subscribers and fan-out
-
-Each stream has `CONFIG_KVS_MAX_CONCURRENT_STREAMS` subscriber slots, the
-session cap (4 in `sdkconfig.bitbang`).
-
-1. When a channel opens, the peer takes a free slot, not yet subscribed.
-   Every session gets every channel, so a page that only connected holds a
-   slot too. With no free slot, one whose peer never subscribed is reclaimed;
-   failing that, the log says "no free subscriber slot".
-2. A subscribe marks the slot subscribed and restarts its stall clock.
-3. An unsubscribe clears the mark. A peer that leaves frees its slot on every
-   stream.
-
+Each stream has one subscriber slot per session,
+`CONFIG_KVS_MAX_CONCURRENT_STREAMS` (4 in `sdkconfig.bitbang`).
 `bool bitbang_stream_has_subscribers(bitbang_stream_t *s)` is true if any
-slot is subscribed. Check it before the work of making a frame.
+page is subscribed. Check it before the work of making a frame.
 
 ### Sending
 
@@ -222,18 +220,10 @@ reads; don't encode there. Leave it NULL if every frame is a keyframe.
 
 ### Stall detection
 
-Whenever a frame misses a subscriber (skipped for lack of room, or a send that
-failed), the library checks whether that subscriber has taken no whole frame
-for `stall_ms`. The clock starts when the channel opens and restarts on each
-subscribe. A stalled subscriber is kept as slow, not gone, if the peer has
-been heard from within `stall_ms`, its receive window is at least the send
-buffer, and it has acknowledged data within 30 s
-(`APP_WEBRTC_ACK_DEAD_MS`); a warning is logged once per `stall_ms`.
-Otherwise its slot is freed on every stream and its session is closed, which
-frees the session at once instead of after the 30 to 60 s ICE consent timeout.
-
-A send that fails because the peer no longer has a session frees the slot
-immediately.
+A subscriber that takes no whole frame for `stall_ms` is checked. If its
+peer has gone quiet, its slot is freed on every stream and its session is
+closed, rather than waiting 30 to 60 s for ICE to notice. If the peer is
+still alive and only slow, it keeps its slot and a warning is logged.
 
 ### Statistics
 
@@ -255,42 +245,14 @@ immediately.
 The times are microseconds, summed over the window. They say whether a slow
 send waited on the lock or in the transport.
 
-### Wire format
-
-Each data channel message is one chunk: a 16-byte little-endian header, then
-payload.
-
-| Offset | Type | Field | |
-|---|---|---|---|
-| 0 | u32 | `frame_id` | Per stream, from 0, one per message (a preamble takes its own). |
-| 4 | u16 | `chunk_index` | 0 to `chunk_count - 1`. |
-| 6 | u16 | `chunk_count` | `ceil(len / chunk_payload)`, at least 1. |
-| 8 | u16 | `flags` | |
-| 10 | u16 | reserved | 0. |
-| 12 | u32 | `pts_ms` | |
-
-Every chunk of a frame carries the same `frame_id`, `flags` and `pts_ms`. An
-empty frame is one chunk with no payload. `connection.js`
-(`handleStreamChunk`) parses the same layout.
-
 ## The camera example
 
-`examples/camera` sends `cam/video` (MJPEG) and `cam/audio` (u-law).
+`examples/camera` sends `cam/video` (MJPEG) and `cam/audio` (u-law, on an
+ESP32-S3 board with a microphone and `CONFIG_BITBANG_AUDIO_STREAM`).
 
-### Video
-
-`camera_server.c`. Two tasks share a one-frame slot under a mutex:
-
-- `camera_task` (priority 6) loops on `esp_camera_fb_get`. With nobody
-  watching it returns the buffer and sleeps 100 ms. Otherwise it puts the
-  frame in the slot, returns any older frame still there to the driver, and
-  wakes the sender.
-- `video_task` (priority 5, 24 KB stack in PSRAM) takes the frame, sends it
-  and returns the buffer.
-
-The sender always gets the freshest frame, and the driver keeps cycling
-buffers while a send blocks. There is no frame rate cap; backpressure paces
-the loop. The core of `video_task`:
+**Video** (`camera_server.c`). A capture task loops on `esp_camera_fb_get`
+and puts each frame in a one-frame slot, returning any older frame still
+there; a send task takes the freshest frame and sends it:
 
 ```c
 camera_fb_t *fb = slot_take();
@@ -307,57 +269,25 @@ if (bitbang_stream_has_subscribers(s_video)) {
 esp_camera_fb_return(fb);
 ```
 
-Every 200 frames `video_task` logs frame rate, throughput, the stream's
-stats and the Wi-Fi link.
+There is no frame rate cap; backpressure from `bitbang_stream_send` paces
+the loop, and the driver keeps cycling buffers while a send blocks.
 
-The LAN `/stream` endpoint (multipart MJPEG over plain HTTP) allows one
-viewer, because the slot holds one frame. While a LAN viewer is connected, it
-takes the slot from `video_task`, and the WebRTC stream stops until it leaves.
-Over WebRTC, `video_task` feeds every subscriber.
+**Audio** (`audio_stream.c`). G.711 u-law, 16 kHz mono, in 60 ms frames of
+960 bytes, registered with `codec = "ulaw"` and `rate = 16000`.
 
-### Audio
+What the example learned, for any stream:
 
-`audio_stream.c`. Built only with `CONFIG_BITBANG_AUDIO_STREAM` on an
-ESP32-S3, and registered only if the board in `board.c` has a microphone (the
-ESP32-S3-EYE's I2S or the XIAO ESP32S3 Sense's PDM). Otherwise no channel
-appears.
+- **Capture and send in separate tasks.** A send blocks; capture on the same
+  task loses samples or frames. Queue between them without waiting, dropping
+  the oldest when full.
+- **Fill one SCTP fragment per small message,** up to 1156 bytes of payload.
+  The transport's cost is per message, and 20 ms audio frames lost far more
+  messages than 60 ms ones.
+- **Keep the queue short.** A deeper queue only adds delay, and with it A/V
+  skew.
 
-```c
-bitbang_stream_desc_t d = BITBANG_STREAM_DESC_DEFAULT();
-d.presentation = "cam";
-d.component    = "audio";
-d.codec        = "ulaw";
-d.rate         = SAMPLE_RATE;          /* 16000 */
-return bitbang_stream_register(&d, &s_stream);
-```
-
-| | |
-|---|---|
-| Format | G.711 u-law, 16 kHz mono, one byte per sample |
-| Frame | 60 ms, 960 bytes; 976 with the header, one SCTP fragment |
-| Queue | 240 ms between the tasks (`AUDIO_QUEUE_MS`) |
-
-The transport's cost is per message, so a small stream should fill one
-fragment: up to 1156 bytes of payload, about 72 ms of 16 kHz u-law. 20 ms
-frames lost 30 to 60% of messages with video running.
-
-- `audio_capture_task` (priority 6, 6 KB PSRAM stack) reads 20 ms at a time
-  from I2S, encodes three reads into a frame stamped at its first sample, and
-  queues it without waiting, dropping the oldest frame if the queue is full.
-  Capturing and sending in one task cut the real sample rate to 7200-9500 Hz.
-- `audio_send_task` (priority 5, 24 KB PSRAM stack) calls
-  `bitbang_stream_send`. At priority 3 it starved on the transport's lock and
-  fell behind with two viewers.
-
-A deeper queue only adds A/V skew (600 ms cost 150 to 200 ms of it). The
-capture task logs levels and send stats once a second, to tell a dead
-microphone from a transport problem.
-
-### Pausing for OTA
-
-Both producers stop while firmware is being written: the camera checks
-`bitbang_ota_active()` before taking a frame, and audio drops frames in its
-send task. See [ota.md](ota.md).
+Both producers stop while firmware is being written, checking
+`bitbang_ota_active()` ([ota.md](ota.md)).
 
 ## Browser side
 
@@ -406,12 +336,8 @@ stopped and its elements unbound.
 
 ### Reassembly
 
-`connection.js` passes on a frame only when all its chunks have arrived. A
-frame older than the newest one delivered is dropped, at most 3 partial frames
-are held, and a frame with no payload isn't delivered. A frame id more than
-1000 below the newest resets the state, for a device that restarted. Only the
-keyframe bit of `flags` reaches the renderer, as `meta.keyframe`; a preamble
-arrives as an ordinary frame with `keyframe` false.
+A renderer gets only complete frames, and never one older than the last
+delivered.
 
 ### Sync
 
@@ -425,15 +351,12 @@ audio paused, draws video as it comes.
 
 ### Renderers
 
-**MJPEG** (`render-mjpeg.js`). Decodes with `createImageBitmap` and never
-draws a frame older than the one shown. A canvas is resized to each frame's
-size. An `img` gets an object URL per frame. Syncs only on a canvas.
+**MJPEG** (`render-mjpeg.js`) draws on a `canvas` or an `img`, never showing
+a frame older than the one on screen. It syncs to audio only on a canvas.
 
-**u-law** (`render-ulaw.js`). Plays through an AudioWorklet (`pcm-ring.js`)
-into the element's `srcObject`, with a fixed makeup gain of 40 that the
-element's volume attenuates. Asks for an `AudioContext` at the stream's rate
-and resamples if the browser refuses. Buffers about 0.5 s. Play subscribes;
-pause unsubscribes. After a reconnect it resumes playing if it was playing.
+**u-law** (`render-ulaw.js`) plays through an `<audio controls>` element;
+its volume control works as usual. Play subscribes and pause unsubscribes,
+so pausing stops the device sending. It buffers about 0.5 s.
 
 ### Events
 
@@ -465,25 +388,3 @@ asynchronously. `__bitbang` is set on the page by the outer bitBang page.
 `component`, `codec`, `rate`, `setActive(on)` and `clock` (`get()`, NaN with
 no clock; `set(ptsMs)`). It returns an object with `frame(bytes, meta)`, where
 `meta` is `{ptsMs, keyframe}`, and optionally `stop()`.
-
-## Adding a stream
-
-Device:
-
-1. Pick a presentation and component. Share a presentation only with streams
-   that should be in sync.
-2. Fill a descriptor from `BITBANG_STREAM_DESC_DEFAULT()`: `presentation`,
-   `component`, `codec`, and `rate` for audio.
-3. Register between `bitbang_init` and `bitbang_start`, and keep the handle.
-4. In your own task, check `bitbang_stream_has_subscribers`, build a whole
-   frame, and send it with `bitbang_stream_now_ms()` (or a timestamp on that
-   clock) and `BITBANG_STREAM_FLAG_KEYFRAME`.
-5. Stop producing while `bitbang_ota_active()` is true.
-
-Page:
-
-1. An element whose tag the codec's renderer supports, with
-   `data-bitbang-stream=<presentation>`. For audio, `<audio controls>`.
-2. `<script src=/__bitbang__/bitbang.js></script>`.
-3. Optionally, `bitbang-stream-start` and `bitbang-stream-stats` for status
-   text.
