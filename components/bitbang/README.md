@@ -66,8 +66,8 @@ program registers its settings tables and streams.
 
 ## Wi-Fi
 
-The first time, the device has no network to join, so it opens an access
-point named `bitbang-` and four characters of its ID. Join it from a phone
+The first time, the device has no network to join, so it opens [an access
+point](https://github.com/richlegrand/bitbang-esp32/blob/main/docs/api.md#wi-fi-provisioning) named `bitbang-` and four characters of its ID. Join it from a phone
 and a page asks for your network. The network that connects is stored.
 
 For a build that connects without that step, set the default network in
@@ -86,7 +86,7 @@ each boot a QR code of the owner link, for a phone to scan. The **owner link**
 can do anything, settings and firmware updates included, so keep it to
 yourself. The **share link** uses the device and changes only the settings you
 mark for guests; it's the one to hand out. Anyone who has a link can open the
-device, so treat both like passwords. For a second factor, set a PIN (bitBang >
+device, so treat both like passwords. For a second factor, [set a PIN](https://github.com/richlegrand/bitbang-esp32/blob/main/docs/api.md#pin) (bitBang >
 PIN in menuconfig).
 [The device's links](https://github.com/richlegrand/bitbang-esp32/blob/main/docs/api.md#the-devices-links)
 has the details.
@@ -96,7 +96,7 @@ Erasing NVS gives the device new links.
 
 ## Updates from the browser
 
-Off by default. With the partition table above, add:
+Off by default. With the [partition table](https://github.com/richlegrand/bitbang-esp32/blob/main/docs/api.md#adding-bitbang-to-a-project), add:
 
 ```
 CONFIG_BITBANG_OTA=y

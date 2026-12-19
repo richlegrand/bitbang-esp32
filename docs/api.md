@@ -34,7 +34,8 @@ Then:
    `sdkconfig.bitbang` has the settings bitBang can't work without, and the
    tuning it was measured with; `sdkconfig.bitbang.esp32s3` is read by itself
    on an S3. The partition table has two app slots, so the device can be
-   updated from the browser, and a core dump partition for crash reports. On
+   [updated from the browser](ota.md), and a core dump partition for
+   [crash reports](console.md#the-crash-after-a-reset). On
    8 MB of flash, take `ota_8mb.csv` instead.
 
 3. **List the settings first** in your top-level `CMakeLists.txt`, before
@@ -152,7 +153,7 @@ must outlive the call.
    (an RSA-2048 key).
 3. Brings up the network. With `cfg->netif` NULL, bitBang starts Wi-Fi itself,
    and opens the setup access point if it can't get online
-   ([Wi-Fi](#wi-fi)). With `cfg->netif` set, it uses the network the app
+   ([Wi-Fi provisioning](#wi-fi-provisioning)). With `cfg->netif` set, it uses the network the app
    already started.
 
 `bitbang_init` returns once the device has an IP address. When bitBang owns
@@ -297,7 +298,7 @@ The `bitbang_config_t` field `netif` decides who runs the network:
   `esp_netif_create_default_wifi_sta` itself, so don't create the default
   event loop first. It joins the stored network, adds the Wi-Fi rows to the
   Device tab, and opens a setup access point when it can't get online
-  ([Wi-Fi](#wi-fi)). Every example works this way.
+  ([Wi-Fi provisioning](#wi-fi-provisioning)). Every example works this way.
 - **`netif` set to your `esp_netif_t`**: the network is already up, such as Ethernet or Wi-Fi
   your app provisions itself, and bitBang touches nothing. It's a pointer
   rather than a flag because ESP-IDF's default Wi-Fi station can only be
@@ -415,7 +416,7 @@ What happens with a PIN set:
 - A change to the PIN applies to browsers that connect afterwards. Sessions
   already open aren't asked again.
 
-There is one PIN per device; the CLI's per-path PINs aren't supported.
+There is one PIN per device; the CLI's per-path PINs aren't supported currently.
 
 ## Utilities
 
@@ -676,7 +677,7 @@ There are two networks it can try:
 
 Whichever network connects becomes the stored one.
 
-### Provisioning
+### Wi-Fi provisioning
 
 If there is no network to try, or none connects within `cfg.ap_after_ms`, the
 device opens its setup access point (channel 1, up to four phones at once)

@@ -12,7 +12,7 @@ The component is `bitbang_console`, header `bitbang_console.h`. Its options
 are in [configuration.md](configuration.md#console). The log level control on
 the console's toolbar is a setting ([settings.md](settings.md)).
 
-Only the owner link can read the console or type into it. A share link gets
+[Only the owner link](api.md#access-bits) can read the console or type into it. A share link gets
 403 from its paths, and the panel shows no console for it.
 
 ## Turning it on

@@ -1,7 +1,7 @@
 # repl
 
 An `esp_console` command line you can reach from anywhere. Type at the serial
-port on the bench or into the device's page in a browser -- both at once, into
+port on the bench or into [the device's page](../../docs/console.md#walkthrough-examplesrepl) in a browser -- both at once, into
 the same line, as two people on one serial cable would.
 
 ## Configure, build, flash, and run
@@ -9,7 +9,7 @@ the same line, as two people on one serial cable would.
 For Wi-Fi, you can either configure your network in menuconfig 
 (`idf.py menuconfig`) under `bitBang→Wi-Fi`
 
-or leave it out. With no network to join, the device opens an access point
+or leave it out. With no network to join, the device opens [an access point](../../docs/api.md#wi-fi-provisioning)
 named `bitbang-` and four characters of its ID. Join it from a phone, pick a
 network on the page that opens, and the device remembers it.
 
@@ -18,7 +18,7 @@ Set your chip (`esp32s3` or `esp32`), then build:
     idf.py set-target esp32s3
     idf.py build flash monitor
 
-The monitor prints the device's two links and a QR code in a box once it registers,
+The monitor prints [the device's two links](../../docs/api.md#the-devices-links) and a QR code in a box once it registers,
 
     +---------------------------------------------------------------------------------+
     |  Owner link (yours, can change anything):  https://bitba.ng/<uid>#<owner code>  |

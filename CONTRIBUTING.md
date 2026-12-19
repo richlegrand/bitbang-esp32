@@ -3,7 +3,7 @@
 Thanks for helping out. This page is for working on bitBang itself: where to
 ask, how to build from a clone, what to check before a pull request, and how
 our fork of the KVS WebRTC SDK is kept. To use bitBang in your own project,
-start with the [README](README.md).
+start with [the setup steps](docs/api.md#adding-bitbang-to-a-project).
 
 ## Questions, bugs and ideas
 

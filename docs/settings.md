@@ -260,7 +260,7 @@ page shows the pending value in the field and marks it pending (just
 Each browser session has a permission mask from the link it came in on (see
 [The device's links](api.md#the-devices-links)). The owner link has every
 bit. The share link can read the settings page and change only rows marked
-`guest`. The bits are in `bitbang_access.h`.
+`guest`. [The bits](api.md#access-bits) are in `bitbang_access.h`.
 
 | Field | Default | Effect |
 |---|---|---|

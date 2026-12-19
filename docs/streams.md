@@ -13,7 +13,7 @@ The device side is the `bitbang_stream` component, header
 
 Each stream is one WebRTC data channel, labeled `<presentation>/<component>`
 (`cam/video`). Every session gets every channel, but nothing is sent to a
-page until it subscribes. Streams check no access bits: anyone with either
+page until it subscribes. Streams check no [access bits](api.md#access-bits): anyone with either
 link, owner or share, can watch.
 
 ## Adding a stream

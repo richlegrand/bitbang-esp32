@@ -36,7 +36,7 @@ forwarding, no cloud account, no app to install.
   temporarily useless (e.g. it can't reach its network from your garage, or it's
   somewhere new). As a fail-safe, it creates an access point with a captive
   portal, so you can give it the new network credentials from your phone (browser).
-  [Wi-Fi](docs/api.md#wi-fi)
+  [Wi-Fi](docs/api.md#wi-fi-provisioning)
 - **Crash reports** If your device crashes for some reason (and restarts as it should),
   you want to know that it crashed, and why. 
   A crash report is 
@@ -69,7 +69,7 @@ line
     idf.py -B build-esp32 -D SDKCONFIG=$PWD/sdkconfig.board-esp32 -D IDF_TARGET=esp32 build flash monitor
 
 The first time it boots, the board has no Wi-Fi network to join, so it opens
-an access point named `bitbang-` plus four characters. Join it from your
+[an access point](docs/api.md#wi-fi-provisioning) named `bitbang-` plus four characters. Join it from your
 phone and choose your network. It will write the Wi-Fi 
 credentials to flash and use them for subsequent boot cycles. To get the device's URL you
 will need to use the ESP-IDF tool `idf.py monitor` or go to [https://espressif.github.io/esptool-js/](https://espressif.github.io/esptool-js/), connect with your device, and click on reset. The monitor will print
@@ -101,7 +101,7 @@ Owner link, to scan:
 ```
 Open the owner URL, or scan the QR code with your phone. The URLs are stored in flash and stay the same as long as the flash isn't erased. 
 
-The owner link includes privileged things like a restart button, console, device settings, and OTA firmware update. You can hand the share link to a friend and expect that they won't break anything. 
+The [owner link](docs/api.md#the-devices-links) includes privileged things like a restart button, console, device settings, and OTA firmware update. You can hand the share link to a friend and expect that they won't break anything. 
 
 ## Examples
 

@@ -134,7 +134,7 @@ can't"), and the update page tells it updates are for the owner link. Treat
 the owner link, and anything that shows it (the serial log, its QR code), as
 access to the device's firmware.
 
-The endpoint is `/__bitbang/ota`, a reserved path. Your app's server never
+The endpoint is `/__bitbang/ota`, [a reserved path](api.md#reserved-paths). Your app's server never
 sees requests for it and can't shadow it.
 
 ## The update page

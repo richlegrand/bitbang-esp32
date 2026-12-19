@@ -76,5 +76,5 @@ instrumentation) live on a
 where you're free to browse the code, file an issue, submit a PR, etc. It's a
 full, generic WebRTC stack for the ESP32. It's robust, uses a reasonable
 amount of memory and CPU
-([the numbers](https://github.com/richlegrand/bitbang-esp32/blob/main/docs/bitbang_resources.md)),
+([the numbers](https://github.com/richlegrand/bitbang-esp32/blob/main/docs/bitbang_resources.md#in-short)),
 and it isn't tied to bitBang. Enjoy! :)
