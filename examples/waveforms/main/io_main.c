@@ -394,7 +394,7 @@ static esp_err_t trigger_post(httpd_req_t *req)
 static httpd_handle_t page_start(void)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-    cfg.max_uri_handlers = 7;
+    cfg.max_uri_handlers = 7 + 1;   /* + bitBang's /favicon.ico */
     /* BitBang's bridge runs the handlers on this task, and the history's
      * formats a reply and logs on top of its own frame: the default 4 KB
      * overflowed (a crash inside a log call, with nothing on the canary). */

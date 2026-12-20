@@ -496,10 +496,13 @@ in direct mode from one in the app.
 pages, such as the settings page or the console: set `cfg.bridge = false` and
 call `bitbang_start(NULL)`.
 
-In direct mode, `bitbang_start` also registers a `/favicon.ico` handler on
-the app's server, which answers 204 so browsers stop asking. A favicon
-handler the app registers before calling `bitbang_start` wins. To add one
-after, `httpd_unregister_uri` bitBang's first.
+In direct mode, `bitbang_start` also registers a `/favicon.ico` handler on the
+app's server, which answers 204 so browsers stop asking. A favicon handler the
+app registers before calling `bitbang_start` wins. To add one after,
+`httpd_unregister_uri` bitBang's first. The handler takes one of the server's
+`max_uri_handlers` slots, so size the table one bigger than the app's own
+handlers; without a free slot, ESP-IDF logs "no slots left for registering
+handler" and `/favicon.ico` answers 404.
 
 ### Your own files, compressed
 

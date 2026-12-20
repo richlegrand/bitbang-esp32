@@ -52,7 +52,7 @@ static esp_err_t state_get(httpd_req_t *req)
 esp_err_t landing_server_start(httpd_handle_t *out)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-    cfg.max_uri_handlers = 2;
+    cfg.max_uri_handlers = 2 + 1;   /* + bitBang's /favicon.ico */
 
     /* The bridge injects requests rather than accepting them, so the listen
      * socket is only reachable on the LAN. Left on: reaching this device by IP

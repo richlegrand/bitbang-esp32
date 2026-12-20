@@ -265,7 +265,7 @@ static esp_err_t root_get(httpd_req_t *req)
 static httpd_handle_t page_server_start(void)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-    cfg.max_uri_handlers = 1;
+    cfg.max_uri_handlers = 1 + 1;   /* + bitBang's /favicon.ico */
     httpd_handle_t server = NULL;
     ESP_ERROR_CHECK(httpd_start(&server, &cfg));
     const httpd_uri_t root = { .uri = "/", .method = HTTP_GET, .handler = root_get };
