@@ -45,9 +45,9 @@ static const char *TAG = "camera";
 static void on_message(const char *json, size_t len, void *user)
 {
     (void) user;
-    /* Nothing is wired to a peer connection yet, so just show what arrives.
-     * A connector opening the URL should produce a "request" here. */
-    ESP_LOGI(TAG, "<- %.*s", (int) (len > 400 ? 400 : len), json);
+    /* Every signaling message, candidates and all: for debugging, so at
+     * DEBUG rather than in every console. */
+    ESP_LOGD(TAG, "<- %.*s", (int) (len > 400 ? 400 : len), json);
 }
 
 static void on_state(bitbang_state_t state, void *user)
