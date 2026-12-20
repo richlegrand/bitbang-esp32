@@ -108,12 +108,12 @@ The [owner link](docs/api.md#the-devices-links) includes privileged things like 
 
 | Example | What it does |
 |---|---|
-| [hello](examples/hello) | The simplest (minimal) example |
 | [camera](examples/camera) | Stream live video and audio to your browser |
-| [settings_tour](examples/settings_tour) | Shows the different settings and modes the settings module offers |
 | [waveforms](examples/waveforms) | Lets you manipulate all the available GPIOs remotely, with a "scope" to watch them |
-| [file_server](examples/file_server) | ESP-IDF's own `file_serving` example, but bitBang-ified |
+| [settings_tour](examples/settings_tour) | Shows the different settings and modes the settings module offers |
 | [repl](examples/repl) | An `esp_console` command line (like a shell) you can reach from a browser |
+| [file_server](examples/file_server) | ESP-IDF's own `file_serving` example, but bitBang-ified |
+| [hello](examples/hello) | The simplest (minimal) example |
 
 ## Add bitBang to your project
 
@@ -146,8 +146,10 @@ the steps.
 ## Contributing
 
 Building from a clone, working on our KVS fork, and how the pieces fit are in
-[CONTRIBUTING.md](CONTRIBUTING.md). Questions go in
-[Discussions](https://github.com/richlegrand/bitbang/discussions), and bugs in
+[CONTRIBUTING.md](CONTRIBUTING.md).
+
+Please ask questions in
+[Discussions](https://github.com/richlegrand/bitbang/discussions), and report bugs in
 [issues](https://github.com/richlegrand/bitbang-esp32/issues).
 
 ## License
