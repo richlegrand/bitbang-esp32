@@ -346,6 +346,8 @@ function install(file) {
             fill.style.width = '100%';
             say(`${bytes(reply.bytes || file.size)} written to ${esc(reply.partition || '')}. `
               + 'The device is restarting.', 'ok');
+            remember({ running: status && status.running, version: status && status.version },
+                     Date.now() + RETURN_MS);
             waitForReturn();
             return;
         }
@@ -380,10 +382,10 @@ function offerRetry() {
    has registered again and the browser has a new one. Keep asking, and say
    plainly when it is taking longer than it should rather than spinning
    forever with no explanation. */
-async function waitForReturn() {
+async function waitForReturn(pending) {
     const started = performance.now();
-    const deadline = started + 180000;
-    const before = status;
+    const deadline = started + (pending ? pending.until - Date.now() : RETURN_MS);
+    const before = pending ? pending.before : status;
     $('incoming').innerHTML = '';
     $('bar').classList.add('hide');
 
@@ -399,7 +401,12 @@ async function waitForReturn() {
         try {
             await loadStatus();
         } catch (e) {
-            if (e.status) {
+            /* Only the device's own 404 means it booted without an update
+               endpoint. Anything else -- bitBang's 500 or 503 while the device
+               can't be reached, as an image on probation often can't -- is
+               still waiting. */
+            if (e.status === 404) {
+                forget();
                 /* It booted and it is reachable, so the update "worked" -- but
                    this image cannot receive the next one. Say what to do while
                    it is still worth doing: an image that has not accepted
@@ -412,7 +419,9 @@ async function waitForReturn() {
                 return;
             }
             const secs = Math.round((performance.now() - started) / 1000);
-            say(`Waiting for the device to come back (${secs}s)...`);
+            say(`Waiting for the device to come back (${secs}s)...`
+              + (secs < 60 ? '' : ' If the new image can\'t reach the server, the '
+                + 'device goes back to the previous one after 10 minutes.'));
             continue;
         }
 
@@ -427,6 +436,7 @@ async function waitForReturn() {
               + 'already registered and is not going to: the bootloader will '
               + 'put the previous image back at the next reset.', 'err');
             $('drop').classList.remove('hide');
+            forget();
             return;
         }
         stillOnProbation = 0;
@@ -444,10 +454,35 @@ async function waitForReturn() {
                   + `${esc(status.running)}.`, 'ok');
             }
             $('drop').classList.remove('hide');
+            forget();
             return;
         }
     }
+    forget();
     say('The device has not come back. Reload this page once it is online.', 'err');
+}
+
+/* bitBang reloads this page when the device comes back from its restart,
+   which ends waitForReturn with it. So what it waits for is kept in
+   sessionStorage, and a page that loads with it picks the wait back up and
+   still says how the update went. */
+const WAIT_KEY = 'bb-ota-wait';
+/* Long enough to see a rollback: an image that never registers is undone
+   10 minutes after it boots (bitbang_ota_watch_probation). */
+const RETURN_MS = 12 * 60 * 1000;
+function remember(before, until) {
+    try { sessionStorage.setItem(WAIT_KEY, JSON.stringify({ before, until })); } catch (_) { /* private mode */ }
+}
+function forget() {
+    try { sessionStorage.removeItem(WAIT_KEY); } catch (_) { /* private mode */ }
+}
+function pendingWait() {
+    try {
+        const p = JSON.parse(sessionStorage.getItem(WAIT_KEY) || 'null');
+        if (p && p.until > Date.now()) return p;
+    } catch (_) { /* nothing usable */ }
+    forget();
+    return null;
 }
 
 /* -- picking a file --------------------------------------------------- */
@@ -464,7 +499,13 @@ drop.ondrop = e => {
     if (e.dataTransfer.files[0]) choose(e.dataTransfer.files[0]);
 };
 
-loadStatus().catch(e => {
+/* Loaded again by bitBang after the device's restart, with an update still
+   to report on: wait for its verdict, as the page that sent it would have. */
+const resumed = pendingWait();
+if (resumed) {
+    say('Checking how the update went...');
+    waitForReturn(resumed);
+} else loadStatus().catch(e => {
     if (e.status === 404) {
         /* Reached it, and it has no /__bitbang/ota. Firmware too old for
            updates over BitBang rather than anything wrong here. */

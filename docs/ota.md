@@ -181,9 +181,11 @@ so it is the version built into the running firmware.
   descriptor, an image built for another chip, or one larger than the slot.
   Which project or version it is isn't checked: it's normal to move a
   board to another program, or back to an older version.
-- **Afterwards**, the page polls every 3 seconds for up to 3 minutes. It
-  reports success, a rollback (same slot and version as before), or an image
-  still on probation on two polls in a row. That last one has registered but
+- **Afterwards**, the page polls every 3 seconds for up to 12 minutes, long
+  enough to see a rollback, and keeps waiting across bitBang's reload of the
+  page when the device comes back. It reports success, a rollback (same slot
+  and version as before), or an image still on probation on two polls in a
+  row. That last one has registered but
   wasn't accepted, and the next reset reverts it: an app with
   `own_acceptance` set that never called `bitbang_ota_accept()`, or firmware
   from before bitBang accepted updates itself.
