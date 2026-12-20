@@ -1,7 +1,7 @@
 # Contributing to bitBang for the ESP32
 
-Thanks for helping out. This page is for working on bitBang itself: where to
-ask, how to build from a clone, what to check before a pull request, and how
+This doc covers where to
+ask questions, how to build from a clone, what to check before a pull request, and how
 our fork of the KVS WebRTC SDK is kept. To use bitBang in your own project,
 start with [the setup steps](docs/api.md#adding-bitbang-to-a-project).
 
@@ -29,17 +29,8 @@ In a clone made without `--recursive`, run
 `git submodule update --init --recursive`.
 
 The examples build against the components in this checkout rather than the
-registry's. They do it by including `bitbang.cmake` from their top-level
-`CMakeLists.txt`, before `project.cmake`. It adds our components and the
-fork's, and names `sdkconfig.bitbang` for `SDKCONFIG_DEFAULTS`, listed first
-so the project's own defaults win:
-
-    include(path/to/bitbang-esp32/bitbang.cmake)
-    set(SDKCONFIG_DEFAULTS "${BITBANG_SDKCONFIG_DEFAULTS}" "sdkconfig.defaults")
-    include($ENV{IDF_PATH}/tools/cmake/project.cmake)
-
-A project of your own can do the same, to build against a checkout instead of
-the registry.
+registry's, through `bitbang.cmake`. To build a project of your own against
+this checkout, see [From a clone](docs/api.md#from-a-clone).
 
 To skip the access point while you work, give the examples a network in an
 untracked file:
@@ -84,14 +75,10 @@ Keep a pull request to one change. Small ones get merged faster.
 
 ## Knowing what's on the chip
 
-The boot banner's "Compile time" is stale: ESP-IDF only regenerates the app
-descriptor when its own source changes, so it can name an older build than
-the one running. The examples log their ELF hash instead:
-
-    I (815) hello: bitBang hello, build 577736eb783e3452
-
-`idf.py build` prints the same value, so a flash that didn't take is one line
-to spot rather than an hour.
+The boot banner's "Compile time" can name an older build than the one
+running. The examples log their build id at boot instead, which changes
+every time the image is linked, so comparing it across a flash shows whether
+the flash took ([`bitbang_build_id`](docs/api.md#utilities)).
 
 ## Working on the fork
 
