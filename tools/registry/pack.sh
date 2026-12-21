@@ -39,7 +39,7 @@ TARGETS=esp32,esp32s3
 # from the three bitbang.cmake adds.
 KVS_COMPONENTS="app_webrtc kvs_webrtc kvs_utils esp_webrtc_utils libsrtp2 esp_usrsctp
                 media_stream_if credential state_machine libwebsockets"
-BB_COMPONENTS="bitbang bitbang_signaling bitbang_httpd bitbang_settings bitbang_console
+BB_COMPONENTS="bitbang bitbang_access bitbang_signaling bitbang_httpd bitbang_settings bitbang_console
                bitbang_ota bitbang_stream"
 
 mkdir -p "$OUT"
@@ -136,10 +136,13 @@ bb() {  # bb <name> <description> [our components it requires...]
     manifest "$name" "$ROOT/components/$name/idf_component.yml" "bitBang: $desc" MIT "$BB_URL" \
         ${deps[@]+"${deps[@]}"}
 }
+bb bitbang_access    "the permission bits each link grants"
 bb bitbang_ota       "firmware updates over the browser link"
 bb bitbang_stream    "live media streams to the browser" app_webrtc
-bb bitbang_signaling "the device's identity and its link to the signaling server" app_webrtc
-bb bitbang_settings  "settings a device declares and the browser renders" bitbang_signaling
+bb bitbang_signaling "the device's identity and its link to the signaling server" \
+    app_webrtc bitbang_access
+bb bitbang_settings  "settings a device declares and the browser renders" \
+    bitbang_access bitbang_signaling
 bb bitbang_console   "the device console, readable from the browser" bitbang_signaling
 bb bitbang_httpd     "browser requests to the device's own esp_http_server" \
     bitbang_signaling bitbang_settings bitbang_ota bitbang_console

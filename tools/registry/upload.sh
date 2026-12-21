@@ -23,7 +23,7 @@ DIST=$OUT/dist
 # Dependencies first: the KVS port from the bottom up, then ours.
 ORDER="media_stream_if esp_usrsctp libsrtp2 libwebsockets esp_webrtc_utils
        kvs_utils credential state_machine app_webrtc kvs_webrtc
-       bitbang_ota bitbang_signaling bitbang_stream bitbang_settings
+       bitbang_access bitbang_ota bitbang_signaling bitbang_stream bitbang_settings
        bitbang_console bitbang_httpd bitbang"
 
 # The order has to name exactly what pack.sh packed: a component added there
