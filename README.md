@@ -8,9 +8,6 @@
 
 This is part of the [bitBang](https://github.com/richlegrand/bitbang) project.
 
-> **Not released yet.** This code is pre-release: it works, but its APIs
-> and settings may still change before the first release.
-
 Give your ESP32 a URL and open it from any browser, anywhere. No port
 forwarding, no cloud account, no app to install.
 
